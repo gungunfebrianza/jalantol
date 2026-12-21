@@ -1,0 +1,50 @@
+*{box-sizing:border-box}
+[hidden],.symbols{display:none!important}
+body{margin:0;background:#f6f7f3;color:#182f2b;font:15px/1.5 system-ui,sans-serif}
+header,.bar,.brand,button,nav,.row{display:flex;align-items:center;gap:10px}
+header,.bar{justify-content:space-between}
+header{height:76px;padding:0 5%;border-bottom:1px solid #dfe5de;background:white}
+.brand{font-size:22px;letter-spacing:-1px;font-weight:760}
+button,input{font:inherit;border-radius:9px;padding:10px 15px}
+button{justify-content:center;cursor:pointer;font-weight:600;background:none;color:#195749;border:0}
+button:hover{background:#eef5f1}
+input{width:100%;border:1px solid #cbd6d0}
+input:focus,button:focus-visible{outline:3px solid #8ed6bd}
+button.primary{background:#09634f;color:white;padding:12px 18px}
+button.primary:hover{background:#074438}
+button:disabled{opacity:.6;cursor:wait}
+.icon{width:20px;height:20px;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
+h1{font-size:28px;letter-spacing:-1px;line-height:1.15;margin:0;overflow-wrap:anywhere}
+p{margin:12px 0 24px;color:#586a66}
+#gate,.panel{overflow:hidden;border-radius:20px;background:white;box-shadow:0 12px 40px #213a3210,0 1px 3px #213a3210;border:1px solid #dee6de}
+#gate{max-width:460px;margin:clamp(24px,10vh,120px) auto}
+.scene{width:100%;display:block}
+#connect{padding:clamp(24px,5vw,38px)}
+.host{font:600 14px ui-monospace,monospace;color:#226b5c}
+#connect button{margin-top:18px;width:100%}
+#error{margin:8px 0 0;color:#ad3423}
+#error:empty{display:none}
+label{display:block;margin-bottom:6px;font-weight:600;font-size:14px}
+main{width:min(92%,940px);margin:auto}
+#browser{padding:6vh 0}
+#browser h1{font-size:34px;margin:8px 0 0}
+#mode{font-size:13px;color:#556860;margin-left:8px}
+#upload{flex:none}
+.panel{margin-top:26px;border-radius:14px}
+.panel .bar,footer{padding:12px 20px;background:#fbfcf9}
+nav{flex-wrap:wrap;gap:2px;color:#82918e}
+nav button{padding:5px 8px;overflow-wrap:anywhere}
+nav button:last-child{color:#182f2b}
+.row,footer{border-top:1px solid #e6ebe6}
+.row{width:100%;border-radius:0;padding:17px 26px;text-align:left;color:inherit}
+.row span:first-of-type{flex:1;overflow-wrap:anywhere}
+.row .icon:first-child{width:24px;height:24px;color:#688882}
+.row span+span,footer{font-size:13px;font-weight:400;color:#657670}
+.row .icon:last-child{margin-left:12px;color:#277766}
+#rows p{margin:40px;text-align:center}
+@media(max-width:550px){
+  header{height:64px}
+  #browser>.bar{align-items:flex-start;flex-direction:column}
+  .row,.panel .bar,footer{padding:14px 12px}
+  .row .icon:last-child{margin:0}
+}
