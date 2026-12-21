@@ -1,14 +1,14 @@
 use crate::{
-    check_ip,
     files::{self, Listing},
     key,
 };
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::{Client, RequestBuilder, Response};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    net::{Ipv4Addr, SocketAddrV4},
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -30,12 +30,7 @@ fn checked(req: RequestBuilder) -> Result<Response> {
 
 impl Peer {
     pub fn new(host: String) -> Result<Self> {
-        let addr: SocketAddrV4 = if host.contains(':') {
-            host.parse()?
-        } else {
-            SocketAddrV4::new(host.parse::<Ipv4Addr>()?, 7433)
-        };
-        check_ip(*addr.ip())?;
+        let addr = crate::devices::resolve(&host)?;
         Ok(Self {
             client: Client::builder()
                 .no_proxy()
@@ -100,13 +95,24 @@ impl Peer {
         )?;
         let size = response.content_length().context("missing file size")?;
         let mut tmp = files::stage(dest)?;
-        ensure!(
-            response.copy_to(tmp.as_file_mut())? == size,
-            "incomplete transfer"
-        );
+        let mut digest = Sha256::new();
+        let mut buf = vec![0; 256 * 1024];
+        let mut count = 0;
+        loop {
+            let n = response.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if expected.is_some() {
+                digest.update(&buf[..n]);
+            }
+            tmp.write_all(&buf[..n])?;
+            count += n as u64;
+        }
+        ensure!(count == size, "incomplete transfer");
         if let Some(hash) = expected {
             ensure!(
-                files::hash(tmp.path())? == hash,
+                hex::encode(digest.finalize()) == hash,
                 "source changed during transfer"
             );
         }
@@ -143,10 +149,106 @@ impl Peer {
         Ok(())
     }
 
-    pub fn sync(&self, folder: &Path, push: bool, replace: bool, dry_run: bool) -> Result<()> {
+    fn reconcile(&self, root: &Path, local: Listing, remote: Listing, dry: bool) -> Result<()> {
+        type Hashes = BTreeMap<String, String>;
+        fn hashes(list: Listing) -> Result<Hashes> {
+            list.entries
+                .into_iter()
+                .map(|entry| {
+                    files::validate(&entry.path)?;
+                    Ok((entry.path, entry.hash.context("missing file hash")?))
+                })
+                .collect()
+        }
+        let id = remote
+            .share_id
+            .as_deref()
+            .context("upgrade the host to support two-way sync")?;
+        let pair = hex::encode(Sha256::digest(format!("{}:{id}", self.url)));
+        let state = root.join(format!(".jalantol-{pair}.json"));
+        let previous: Hashes = match state.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "invalid sync history");
+                serde_json::from_reader(std::io::BufReader::new(File::open(&state)?))
+                    .context("invalid sync history. Back up both folders before resetting it")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Hashes::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let local = hashes(local)?;
+        let remote = hashes(remote)?;
+        let paths: std::collections::BTreeSet<_> = local.keys().chain(remote.keys()).collect();
+        let mut next = Hashes::new();
+        let (mut sent, mut received, mut conflicts) = (0, 0, 0);
+        for path in paths {
+            let baseline = previous.get(path);
+            let here = local.get(path);
+            let there = remote.get(path);
+            // Reconcile only when at most one side has changed since agreement.
+            // Missing files are restored, never interpreted as deletion requests.
+            let (push, hash, old) = match (here, there) {
+                (Some(a), Some(b)) if a == b => {
+                    next.insert(path.clone(), a.clone());
+                    continue;
+                }
+                (Some(a), None) => (true, a, None),
+                (None, Some(b)) => (false, b, None),
+                (Some(a), Some(b)) if baseline == Some(b) => (true, a, Some(b.as_str())),
+                (Some(a), Some(b)) if baseline == Some(a) => (false, b, Some(a.as_str())),
+                _ => {
+                    println!("CONFLICT  {path}  (both versions kept)");
+                    conflicts += 1;
+                    // Keep a conflict unresolved until both contents agree.
+                    continue;
+                }
+            };
+            let direction = if push {
+                sent += 1;
+                "SEND"
+            } else {
+                received += 1;
+                "GET"
+            };
+            println!("{direction}  {path}");
+            if !dry {
+                let file = files::resolve(root, path)?;
+                if push {
+                    self.upload(&file, path, hash, old)
+                } else {
+                    self.download(path, &file, Some(hash), old)
+                }
+                .with_context(|| format!("transferring {path}"))?;
+            }
+            next.insert(path.clone(), hash.clone());
+        }
+        if !dry && next != previous {
+            let mut tmp = files::stage(&state)?;
+            serde_json::to_writer(tmp.as_file_mut(), &next)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(state)?;
+        }
+        println!(
+            "{}: {sent} send, {received} receive, {conflicts} conflicts",
+            if dry { "Plan" } else { "Sync" }
+        );
+        ensure!(
+            dry || conflicts == 0,
+            "resolve conflicts by making both versions identical, then sync again"
+        );
+        Ok(())
+    }
+
+    pub fn sync(
+        &self,
+        folder: &Path,
+        push: bool,
+        replace: bool,
+        dry_run: bool,
+        two_way: bool,
+    ) -> Result<()> {
         let remote = self.list("", true)?;
         ensure!(
-            !push || remote.write || dry_run,
+            !(push || two_way) || remote.write || dry_run,
             "read-only share. Restart with --write to upload"
         );
         let exists = folder.try_exists()?;
@@ -162,6 +264,7 @@ impl Peer {
             (
                 folder.to_owned(),
                 Listing {
+                    share_id: None,
                     folder: String::new(),
                     write: true,
                     entries: vec![],
@@ -174,6 +277,9 @@ impl Peer {
                 "Hidden or unsupported entries skipped: {} local, {} remote",
                 local.skipped, remote.skipped
             );
+        }
+        if two_way {
+            return self.reconcile(&root, local, remote, dry_run);
         }
         let (src, dst) = if push {
             (local, remote)

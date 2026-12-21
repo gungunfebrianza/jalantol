@@ -10,6 +10,8 @@ use tempfile::NamedTempFile;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
+    #[serde(default)]
+    pub modified: Option<u64>,
     pub path: String,
     pub dir: bool,
     pub size: u64,
@@ -18,6 +20,8 @@ pub struct Entry {
 
 #[derive(Serialize, Deserialize)]
 pub struct Listing {
+    #[serde(default)]
+    pub share_id: Option<String>,
     pub folder: String,
     pub write: bool,
     pub entries: Vec<Entry>,
@@ -132,6 +136,11 @@ pub fn list(root: &Path, sub: &str, recursive: bool, write: bool) -> Result<List
                     None
                 };
                 entries.push(Entry {
+                    modified: m
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_secs()),
                     path,
                     dir,
                     size: m.len(),
@@ -142,6 +151,9 @@ pub fn list(root: &Path, sub: &str, recursive: bool, write: bool) -> Result<List
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.path.cmp(&b.path)));
     Ok(Listing {
+        share_id: Some(hex::encode(Sha256::digest(
+            root.as_os_str().as_encoded_bytes(),
+        ))),
         folder: root
             .file_name()
             .unwrap_or_default()

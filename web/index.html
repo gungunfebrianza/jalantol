@@ -55,14 +55,36 @@
       <button id="upload" class="primary" hidden><svg class="icon"><use href="#up"/></svg>Upload files</button>
       <input id="picker" type="file" multiple hidden>
     </div>
+    <div class="tools">
+      <input type="search" placeholder="Search this folder" id="filter" aria-label="Search this folder">
+      <select id="sort" aria-label="Sort files">
+        <option value="name">Name A–Z</option>
+        <option value="modified">Newest first</option>
+        <option value="size">Largest first</option>
+      </select>
+    </div>
+    <div id="drop" hidden>Drop files here to upload to this folder</div>
+    <div id="transfers" hidden>
+      <div class="bar">
+        <strong id="progressLabel" role="status"></strong>
+        <button id="cancel">Cancel</button>
+        <button id="retry" hidden>Retry failed</button>
+      </div>
+      <progress id="progress" max="1" value="0" aria-label="Upload progress"></progress>
+      <div id="failures"></div>
+    </div>
+    <p id="status" role="status"></p>
     <div class="panel">
       <div class="bar"><nav id="crumbs" aria-label="Folder path"></nav>
         <button id="reload" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#refresh"/></svg></button>
       </div>
       <div id="rows"></div>
-      <footer id="count"></footer>
+      <footer class="bar"><span id="count"></span>
+        <div id="pages" hidden>
+          <button id="previous">Previous</button><button id="next">Next</button>
+        </div>
+      </footer>
     </div>
-    <p id="status" role="status"></p>
     <form id="save" method="post" action="/download" hidden><input name="path"><input name="key" type="password" autocomplete="off"></form>
   </section>
 </main>

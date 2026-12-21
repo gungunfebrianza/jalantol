@@ -7,13 +7,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - os: windows-latest
+            flags: --features tray
+          - os: macos-latest
+            flags: --features tray
+          - os: ubuntu-latest
+            flags: --features tray
+          - os: ubuntu-24.04-arm
+            flags: ''
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: cargo +stable test --locked
-      - run: cargo +stable build --locked --release
+      - if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+      - run: cargo +stable test --locked ${{ matrix.flags }}
+      - run: cargo +stable build --locked --release ${{ matrix.flags }}
       - uses: actions/upload-artifact@v4
         with:
           name: jalantol-${{ matrix.os }}

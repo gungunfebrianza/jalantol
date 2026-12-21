@@ -42,7 +42,26 @@ nav button:last-child{color:#182f2b}
 .row span+span,footer{font-size:13px;font-weight:400;color:#657670}
 .row .icon:last-child{margin-left:12px;color:#277766}
 #rows p{margin:40px;text-align:center}
+.tools,#pages{display:flex;gap:10px}
+.tools{margin-top:24px}
+.tools input{min-width:0}
+select{font:inherit;background:white;color:inherit;padding:8px;border:1px solid #cbd6d0;border-radius:9px}
+#status:empty{display:none}
+#drop,#transfers{margin:14px 0 0;border-radius:12px;padding:12px 18px;font-size:14px}
+#drop{text-align:center;color:#256354;border:1px dashed #95b9ab}
+#drop.active{background:#d5f4dd;border-color:#09634f}
+#transfers{background:white;border:1px solid #dee6de;overflow-wrap:anywhere}
+#failures{white-space:pre-line;max-height:140px;overflow:auto;color:#963724}
+progress{width:100%;accent-color:#09634f}
+.row time{font-size:13px;font-weight:400;color:#657670;min-width:145px;text-align:right}
+.row .bytes{min-width:76px;text-align:right}
+footer{flex-wrap:wrap}
+footer button{padding:4px 8px}
+.panel{margin-top:14px}
 @media(max-width:550px){
+  .row time{display:none}
+  .tools{font-size:13px}
+  .tools input{padding:8px}
   header{height:64px}
   #browser>.bar{align-items:flex-start;flex-direction:column}
   .row,.panel .bar,footer{padding:14px 12px}

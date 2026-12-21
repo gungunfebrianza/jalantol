@@ -1,6 +1,9 @@
 mod client;
+mod devices;
 mod files;
 mod server;
+#[cfg(feature = "tray")]
+mod tray;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -10,7 +13,7 @@ use std::{io, net::Ipv4Addr, path::PathBuf, process::Command};
 #[command(
     version,
     about,
-    after_help = "HOST is a Tailscale IPv4 address or 127.0.0.1, optionally followed by :PORT (default 7433). Clients read JALANTOL_TOKEN or prompt for the access key."
+    after_help = "HOST is a Tailscale device name, Tailscale IPv4 or 127.0.0.1, optionally followed by :PORT (default 7433). Clients read JALANTOL_TOKEN or prompt for the access key."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -19,6 +22,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Discover peers by name using the Tailscale CLI.
+    Devices,
     /// Share one folder until Ctrl+C. Local preview by default.
     Serve {
         folder: PathBuf,
@@ -33,6 +38,10 @@ enum Action {
         /// Allow authenticated uploads and explicit replacements.
         #[arg(long)]
         write: bool,
+        /// Add a desktop tray menu for this share.
+        #[cfg(feature = "tray")]
+        #[arg(long)]
+        tray: bool,
     },
     /// List a remote folder.
     Ls {
@@ -59,6 +68,9 @@ enum Action {
         /// Reverse direction and send local files to the share.
         #[arg(long)]
         push: bool,
+        /// Exchange files and sync edits since the last successful comparison.
+        #[arg(long,conflicts_with_all=["push","replace"])]
+        two_way: bool,
         /// Update changed destination files. Never delete extras.
         #[arg(long)]
         replace: bool,
@@ -118,12 +130,15 @@ fn key(server: bool) -> Result<String> {
 fn main() -> Result<()> {
     use client::Peer;
     match Cli::parse().action {
+        Action::Devices => devices::show(),
         Action::Serve {
             folder,
             tailscale,
             bind,
             port,
             write,
+            #[cfg(feature = "tray")]
+            tray,
         } => {
             let ip = if tailscale {
                 tailscale_ip()?
@@ -133,12 +148,18 @@ fn main() -> Result<()> {
             check_ip(ip)?;
             let root = folder.canonicalize().context("select an existing folder")?;
             ensure!(root.is_dir(), "select a folder");
-            tokio::runtime::Runtime::new()?.block_on(server::serve(
-                root,
-                (ip, port),
-                key(true)?,
-                write,
-            ))
+            let runtime = tokio::runtime::Runtime::new()?;
+            let listener = runtime.block_on(tokio::net::TcpListener::bind((ip, port)))?;
+            let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let token = key(true)?;
+            #[cfg(feature = "tray")]
+            if tray {
+                let url = format!("http://{}/", listener.local_addr()?);
+                let task =
+                    runtime.spawn(server::serve(root, listener, token, write, paused.clone()));
+                return tray::run(folder, url, paused, task);
+            }
+            runtime.block_on(server::serve(root, listener, token, write, paused))
         }
         Action::Ls { host, path } => Peer::new(host)?.ls(&path),
         Action::Get { host, path, output } => Peer::new(host)?.get(&path, output),
@@ -147,13 +168,14 @@ fn main() -> Result<()> {
             host,
             folder,
             push,
+            two_way,
             replace,
             dry_run,
             every,
         } => {
             let peer = Peer::new(host)?;
             loop {
-                peer.sync(&folder, push, replace, dry_run)?;
+                peer.sync(&folder, push, replace, dry_run, two_way)?;
                 let Some(seconds) = every else { return Ok(()) };
                 std::thread::sleep(std::time::Duration::from_secs(seconds));
             }

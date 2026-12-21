@@ -1,8 +1,11 @@
 [package]
 name = "jalantol"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A private folder share and one-way file sync for Tailscale"
+
+[features]
+tray = ["dep:tao", "dep:tray-icon", "dep:open"]
 
 [dependencies]
 anyhow = "1"
@@ -14,6 +17,10 @@ http-body-util = "0.1"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = { version = "0.37", optional = true }
+tray-icon = { version = "0.25", optional = true, default-features = false, features = ["libappindicator"] }
+open = { version = "5", optional = true }
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"

@@ -13,12 +13,19 @@ use http_body_util::BodyExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use subtle::ConstantTimeEq;
 use tokio::{fs::File, io::AsyncWriteExt, task::spawn_blocking};
 use tokio_util::io::ReaderStream;
 
 struct Share {
+    paused: Arc<AtomicBool>,
     root: PathBuf,
     token: String,
     write: bool,
@@ -36,8 +43,13 @@ const CONFLICT: Failure = (
     "Destination already exists or has changed",
 );
 
-pub async fn serve(root: PathBuf, addr: (Ipv4Addr, u16), token: String, write: bool) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+pub async fn serve(
+    root: PathBuf,
+    listener: tokio::net::TcpListener,
+    token: String,
+    write: bool,
+    paused: Arc<AtomicBool>,
+) -> Result<()> {
     let local = listener.local_addr()?;
     let host = if local.port() == 80 {
         local.ip().to_string()
@@ -50,6 +62,7 @@ pub async fn serve(root: PathBuf, addr: (Ipv4Addr, u16), token: String, write: b
         root.display()
     );
     let state = Arc::new(Share {
+        paused,
         root,
         token,
         write,
@@ -87,6 +100,12 @@ pub async fn serve(root: PathBuf, addr: (Ipv4Addr, u16), token: String, write: b
 }
 
 async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Result<Response, Failure> {
+    if s.paused.load(Ordering::Acquire) {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sharing paused on the host",
+        ));
+    }
     let headers = req.headers();
     if headers
         .get(header::HOST)

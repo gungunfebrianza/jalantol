@@ -59,6 +59,67 @@ impl Server {
 }
 
 #[test]
+fn two_way_sync_handles_new_edits_and_conflicts() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let folder = cwd.join("pair");
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    let server = Server::start(remote, true);
+    fs::write(remote.join("hello"), "first").unwrap();
+    let args = ["pair", "--two-way"];
+    server.run(cwd, "sync", &["pair", "--two-way", "--dry-run"], true);
+    assert!(!folder.exists());
+    server.run(cwd, "sync", &args, true);
+    assert_eq!(fs::read_to_string(folder.join("hello")).unwrap(), "first");
+    fs::write(folder.join("hello"), "local").unwrap();
+    fs::write(folder.join("new"), "from client").unwrap();
+    server.run(cwd, "sync", &args, true);
+    assert_eq!(fs::read_to_string(remote.join("hello")).unwrap(), "local");
+    assert_eq!(
+        fs::read_to_string(remote.join("new")).unwrap(),
+        "from client"
+    );
+    fs::write(remote.join("hello"), "remote").unwrap();
+    fs::remove_file(folder.join("new")).unwrap();
+    server.run(cwd, "sync", &args, true);
+    assert!(folder.join("new").exists());
+    assert_eq!(fs::read_to_string(folder.join("hello")).unwrap(), "remote");
+    fs::write(remote.join("hello"), "their edit").unwrap();
+    fs::write(folder.join("hello"), "my edit").unwrap();
+    for _ in 0..2 {
+        assert!(server.run(cwd, "sync", &args, false).contains("CONFLICT"));
+        assert_eq!(
+            fs::read_to_string(remote.join("hello")).unwrap(),
+            "their edit"
+        );
+        assert_eq!(fs::read_to_string(folder.join("hello")).unwrap(), "my edit");
+    }
+    fs::write(folder.join("hello"), "their edit").unwrap();
+    server.run(cwd, "sync", &args, true);
+    assert_eq!(fs::read_dir(remote).unwrap().count(), 2);
+    server.run(cwd, "sync", &["pair", "--two-way", "--replace"], false);
+}
+
+#[test]
+fn two_way_first_run_preserves_both_versions() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    fs::write(local.path().join("sample"), "here").unwrap();
+    fs::write(host.path().join("sample"), "there").unwrap();
+    let s = Server::start(host.path(), true);
+    s.run(local.path(), "sync", &[".", "--two-way"], false);
+    assert_eq!(
+        fs::read_to_string(local.path().join("sample")).unwrap(),
+        "here"
+    );
+    assert_eq!(
+        fs::read_to_string(host.path().join("sample")).unwrap(),
+        "there"
+    );
+}
+
+#[test]
 fn browser_and_read_only() {
     let tmp = tempdir().unwrap();
     fs::write(tmp.path().join("Hi there.txt"), "example").unwrap();
