@@ -1,106 +1,185 @@
-# Jalantol
+<h1 align="center"><img src="docs/banner.svg" alt="Jalantol" width="100%"></h1>
 
-A single Rust executable for sharing one folder over Tailscale. Use a browser on the Mac to browse, download and optionally upload. Run the same executable on the DGX Spark or Mac for command-line transfers and recurring one-way sync. Any machine can host a folder. No central server, database, or separate web build is required.
+<p align="center">
+  <strong>Share a folder over Tailscale. Open it in a browser or sync it from the terminal.</strong><br>
+  One Rust executable for Windows, macOS and Linux, including ARM64.
+</p>
 
-## Start on Windows
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#get-jalantol">Get Jalantol</a> ·
+  <a href="#file-transfers">File transfers</a> ·
+  <a href="#folder-sync">Folder sync</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
-1. Connect the Windows PC, Mac and DGX to the same tailnet. Choose a dedicated data folder. Keep private files outside it.
-2. In PowerShell from the project directory, replace the example path with your existing folder.
+![Jalantol showing a writable Studio folder with datasets, renders, and files ready to download](docs/screenshots/studio.png)
+
+Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a dataset onto a DGX Spark. Any machine can host. Only the host needs Jalantol for browser access. For command-line transfers and recurring sync, install Jalantol on the second machine too.
+
+## Quick start
+
+### Share from Windows
+
+Connect both devices to the same Tailscale network. [Get the Windows executable](#get-jalantol), open PowerShell in its folder, and pick an existing directory to share.
 
 ```powershell
-cargo build --release --locked --features tray
-.\target\release\jalantol.exe serve "D:\Data" --tailscale --tray
+.\jalantol.exe serve "D:\Studio" --tailscale
 ```
 
-3. On the Mac, open the URL printed by the Windows terminal, including the port. Enter the access key printed below it. Click a folder to open it or a file to download it. Search within the current folder or sort by name, size or date. Large folders show 100 items per page. On writable shares, drop files onto the page or use **Upload files**. Cancel stops the current upload and queue. Retry resends unfinished files to the original folder. Completed files stay in place.
-4. Leave the host running and awake. Press Ctrl+C to end the share. To allow uploads, restart with `--write` and use the new key.
+This starts a **read-only** share. Keep the terminal open and the PC awake. Press **Ctrl+C** to stop. For a local preview on the host, omit `--tailscale`.
 
-If you already have the Windows executable, skip the build step. For a local-only preview, omit `--tailscale` and open the printed loopback URL on the same computer. If the Tailscale command isn't on your PATH, substitute `--bind 100.100.100.100` using your PC's actual Tailscale IPv4 address.
+### Open from a Mac
 
-### Desktop tray
+Open the exact URL printed by the host in a browser and paste the access key from the same terminal. Click a folder to browse or a file to download. Search works within the current folder. Sort by name, size, or modification time.
 
-The optional `--tray` menu opens the browser or shared folder, pauses new requests, resumes or quits. Active transfers can finish while paused. Keep the terminal open. This does not install a background service. On macOS, use the same build flags and run `./target/release/jalantol serve ~/Data --tailscale --tray`. On Ubuntu Desktop the optional tray build requires GTK 3 and AppIndicator support (`libgtk-3-dev`, `libayatana-appindicator3-dev` and a desktop with an indicator area). Omit both `--features tray` and `--tray` for a headless DGX build.
+To send files back, stop the host and restart it with `--write`. Use the new key, then drop files into the destination folder or choose **Upload files**.
 
-## Use the Mac or DGX terminal
+```powershell
+.\jalantol.exe serve "D:\Studio" --tailscale --write
+```
 
-For the CLI, copy this source project to the machine. With current stable Rust and native build tools installed, run `cargo install --path . --locked` there. This builds for the host CPU, including Apple Silicon or Ubuntu ARM64. Alternatively run `cargo build --release --locked` and use `./target/release/jalantol` directly.
+<p align="center">
+  <img src="docs/screenshots/connect.png" width="43%" alt="Connection screen asking for the access key printed on the host">
+  &nbsp;
+  <img src="docs/screenshots/upload.png" width="43%" alt="A photo uploading to Studio's Inbox with progress and a Cancel button">
+</p>
 
-Run `jalantol devices` to discover Tailscale peers and their online status. This reads the local Tailscale CLI's device list and does not test for active Jalantol servers. Use a unique device name like `spark` or the address from the host terminal without the HTTP prefix or trailing slash. Names require the Tailscale CLI. Verify the hostname and address before entering a key. These examples use a placeholder address. Port 7433 is the default.
+<p align="center"><em>Local demo at a narrow browser width. On another device, use the host’s Tailscale URL.</em></p>
+
+**Write access applies to the whole share.** Browser uploads and `send` refuse duplicate names, but anyone with the key and network access can replace files through sync. Share a dedicated inbox if you only want to receive files there.
+
+## Get Jalantol
+
+Open [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml), select a successful run on `main`, and download the artifact for your machine. Sign in to GitHub if prompted. Extract the archive before running the executable.
+
+| Machine | Build artifact | Tray |
+| --- | --- | --- |
+| Windows PC | `jalantol-windows-latest` | Yes |
+| Mac | `jalantol-macos-latest` | Yes |
+| Ubuntu desktop | `jalantol-ubuntu-latest` | Yes |
+| DGX Spark / Ubuntu ARM64 | `jalantol-ubuntu-24.04-arm` | Headless |
+
+On macOS and Linux, run `chmod +x ./jalantol` after extraction. The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder.
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+With stable Rust and native build tools installed, run these commands from the repository root.
 
 ```sh
-PC=100.100.100.100
-jalantol ls "$PC"
-jalantol ls "$PC" "datasets"
-jalantol get "$PC" "datasets/sample.csv" ./sample.csv
-jalantol send "$PC" ./results.csv "inbox/results.csv"
+# CLI and browser server, including headless Linux
+cargo install --path . --locked
+
+# Desktop build with the optional tray menu
+cargo build --release --locked --features tray
 ```
 
-The CLI prompts for the key with visible input. For repeated commands in a Bash or Zsh terminal, you can set it for the current shell without putting it in shell history.
+The desktop build lands in `target/release/`. On Ubuntu Desktop, install `libgtk-3-dev` and `libayatana-appindicator3-dev` and use a desktop with an indicator area. The browser assets are embedded in the binary. Rebuild after editing `web/`.
+
+</details>
+
+<details>
+<summary><strong>Host from macOS or Linux</strong></summary>
+
+```sh
+jalantol serve ~/Studio --tailscale
+```
+
+On a desktop build, add `--tray` to open the folder or browser, pause new requests, resume, or quit from the tray menu. Active transfers can finish while paused. Keep the terminal open.
+
+</details>
+
+## File transfers
+
+Use `jalantol devices` to see your Tailscale peers. The **online** label describes the peer's Tailscale status. The host must also be running `jalantol serve`.
+
+In these shell examples, replace `studio-pc` with the verified host name or Tailscale IPv4 address. Add a port if you changed the default of `7433`. Use forward slashes for remote paths.
+
+```sh
+jalantol devices
+PC=studio-pc
+
+jalantol ls "$PC"
+jalantol get "$PC" "Shot list.csv" ./shots.csv
+jalantol send "$PC" ./preview.jpg "Inbox/preview.jpg"
+```
+
+The CLI prompts for the host key and displays typed input. For repeated transfers, you can supply the key through the environment.
+
+<details>
+<summary><strong>Enter the key privately in Bash or Zsh</strong></summary>
 
 ```sh
 printf 'Access key: '
 read -rs JALANTOL_TOKEN
 echo
 export JALANTOL_TOKEN
-# Run the commands you need, then clear it
+# Run your transfer commands, then clear the key
 unset JALANTOL_TOKEN
 ```
 
-`serve` also honors this variable. Leave it unset on the server for a new random key each time. A manually supplied key must be 32–128 ASCII letters or digits. Keep it private and use a random value. Anyone with the key and network access has the share's full permissions.
+The server also reads `JALANTOL_TOKEN`. Leave it unset on the host to generate a fresh random key at startup. A custom key must contain 32–128 ASCII letters or digits. Use a random value and keep it private.
 
-## Sync a folder
+</details>
 
-For a DGX dataset, start with a read-only share of the dataset folder on Windows. On the DGX, preview the copy, pull it once, then optionally refresh it every hour.
+## Folder sync
 
-```sh
-jalantol sync "$PC" ~/datasets/pc --dry-run
-jalantol sync "$PC" ~/datasets/pc
-jalantol sync "$PC" ~/datasets/pc --replace --every 3600
-```
-
-To publish DGX outputs to a separate writable Windows folder, host that folder with `--write --port 7434` and use its key.
+Sync covers the **entire shared folder**. To copy only datasets to a DGX Spark, host `D:\Studio\Datasets` as its own share. On the DGX, set `PC` to the host as above and preview the transfer.
 
 ```sh
-jalantol sync "$PC:7434" ~/results --push --dry-run
-jalantol sync "$PC:7434" ~/results --push
+jalantol sync "$PC" ~/datasets --dry-run
+jalantol sync "$PC" ~/datasets
 ```
 
-| Option | Behavior |
+By default, Jalantol adds missing files, skips differing copies, and keeps extra files at the destination. **Deletions never propagate.**
+
+| Goal | Command |
 | --- | --- |
-| Default | Copy missing files from the entire share into the local folder. Report and skip different files at existing paths. |
-| `--push` | Reverse the direction. The local folder becomes the source. |
-| `--two-way` | Exchange new files and edits on a writable share. Cannot combine with `--push` or `--replace`. |
-| `--replace` | Replace differing destination files, even if the destination is newer. Review a dry run with this flag first. |
-| `--dry-run` | Print the plan without creating folders or writing files. |
-| `--every N` | Repeat after each successful scan and a wait of N seconds. Errors end the command. |
+| Preview updates, including replacements | `jalantol sync "$PC" ~/datasets --replace --dry-run` |
+| Refresh from the PC every hour | `jalantol sync "$PC" ~/datasets --replace --every 3600` |
+| Send results to a writable share on port 7434 | `jalantol sync "$PC:7434" ~/results --push` |
+| Preview changes in both directions | `jalantol sync "$PC" ~/Studio --two-way --dry-run` |
+| Exchange edits every five minutes | `jalantol sync "$PC" ~/Studio --two-way --every 300` |
 
-Extra destination files are kept. Sync compares SHA-256 hashes and reads both trees each pass. Large datasets may take time to scan. Changed files transfer in full. Downloads are verified against the sync scan while streaming, avoiding an extra read of the downloaded file. Transfers use temporary files beside their destinations. Rerun after an interruption to skip completed files. No partial resume, snapshot, metadata replication, or empty folder sync. Stop writing to a dataset before syncing it.
+`--replace` overwrites differing destination files even if they are newer. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each successful scan and stops on error.
 
-### Edit on both machines
+### When both machines edit a file
 
-Share a dedicated folder on Windows with `--write`. On your Mac, run the following commands after setting `PC` as above. Start with a backup and check the preview.
+Two-way sync remembers the last version the two folders agreed on. Run it from the same client each time. Keep a backup before the first run.
 
-```sh
-jalantol sync "$PC" ~/Shared --two-way --dry-run
-jalantol sync "$PC" ~/Shared --two-way --every 300
-```
+| What changed | What happens |
+| --- | --- |
+| One side edited a file | The edit replaces the unchanged copy. |
+| A file exists on only one side | It gets copied to the other side. A deletion or rename can bring back the old path. |
+| Both sides edited a file differently, or the initial copies disagree | Jalantol reports a conflict and leaves both versions in place. Other files still sync. |
 
-Run sync from the same client each time. Each client folder keeps a hidden `.jalantol-<pair>.json` file with the last agreed hashes for that host address, port and shared path. The file stays local. A dry run never updates this history. If you move the share, change the port or remove the history, differing versions need manual review again.
+A conflict stops the timer. Preserve both versions, merge them or make both copies identical, then run sync again. Two-way sync cannot be combined with `--push` or `--replace`.
 
-- A file found on only one machine is copied to the other. Renames and local deletions can bring back the old path. Deletions never propagate.
-- An edit on one side replaces the unchanged copy on the other. Timestamps do not decide which edit wins.
-- Different first-run versions and competing edits are left untouched. Other files still sync. A real run with conflicts exits with an error and stops the timer. Back up both versions, merge them or copy the version you want to the other side, then run sync again. Avoid simultaneous sync jobs for the same folder.
+<details>
+<summary><strong>Sync history, performance and file limits</strong></summary>
 
-Use forward slashes for remote paths. Dot-prefixed entries, symlinks, Windows reparse points, special files and names outside the portable UTF-8 filename rules are skipped. Avoid names that differ only by case or Unicode normalization. The Windows hidden attribute alone does not exclude a file. Use trusted folders with no untrusted local writers or hard links to sensitive files. A writable share lets anyone holding the key add or replace files and consume disk space.
+- The client keeps agreed SHA-256 hashes in a local `.jalantol-<pair>.json` file. Changing the host address, port or shared path, or removing this file, starts a new comparison. Dry runs leave history untouched.
+- Each scan reads both trees. Changed files transfer in full. Sync verifies downloads as they stream and stages transfers beside the destination. Rerunning skips completed files. Partial files cannot resume.
+- Empty folders and file metadata are not replicated. Avoid concurrent jobs or active writes to the same dataset.
+- Jalantol skips dot-prefixed entries, symlinks, Windows reparse points, special files and unsupported names. Use portable UTF-8 names and avoid differences only in case or Unicode normalization. The Windows hidden attribute alone does not exclude a file.
+- Use trusted folders without untrusted local writers or hard links to sensitive files. A writable share can consume the host's available disk space.
 
-## Network and troubleshooting
+</details>
 
-Jalantol uses HTTP inside [Tailscale's encrypted connections](https://tailscale.com/docs/reference/connection-types). Tailscale can connect directly over home Wi-Fi or use a relay. Jalantol has no built-in TLS. Only use verified Tailscale routes or loopback. The [100.64.0.0/10 address range](https://tailscale.com/docs/concepts/tailscale-ip-addresses) alone cannot prove a connection is on your tailnet. Keep Tailscale connected, bypass browser proxies for this address and do not expose the port publicly. Plain LAN addresses, arbitrary DNS names and IPv6 are unsupported.
+## Troubleshooting
 
-- **Cannot reach the PC?** Check the host is awake and run `tailscale ping 100.100.100.100` with its actual address from the client. Check your tailnet policy and host firewall allow the chosen TCP port from your devices.
-- **Invalid access key?** Check the current server terminal. Restarting normally generates a new key.
-- **Upload missing?** The default is read-only. Restart with `--write`. Browser uploads and `send` always refuse existing names.
-- **Need a mounted drive?** This version provides browser and command-line file access. It does not mount a Finder volume.
+Jalantol uses HTTP inside [Tailscale’s encrypted connections](https://tailscale.com/docs/reference/connection-types). It has no built-in TLS. Keep Tailscale connected, bypass browser proxies for the share and never forward its port to the public internet. The [address range](https://tailscale.com/docs/concepts/tailscale-ip-addresses) alone cannot verify that a route uses Tailscale.
+
+| Symptom | What to check |
+| --- | --- |
+| The URL starts with `127.0.0.1` | Restart with `--tailscale` for remote access. Plain Wi-Fi addresses and IPv6 are unsupported. |
+| Device name fails | Names require the Tailscale CLI. Use the host's verified Tailscale IPv4 address instead. A host without the CLI can use `--bind` followed by its Tailscale IPv4 address. |
+| The browser cannot connect | Check that the host is awake and sharing. Run `tailscale ping studio-pc` with the actual name and check the tailnet policy and firewall for TCP port 7433 or your chosen port. |
+| Invalid key | Check the current terminal on the host. Restarting normally generates a new key. |
+| Upload button is missing | Restart the share with `--write`. Cancel stops the current upload and queue. Retry resends unfinished files to the original folder. |
+
+Jalantol provides browser and terminal access. It does not mount a drive in Finder or File Explorer.
 
 ## Development
 
@@ -110,4 +189,4 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The integration tests run real client and server processes on a random loopback port with temporary folders. The browser assets in `web/` are embedded at compile time. Rebuild after editing them.
+Integration tests run real client and server processes against temporary folders on a random loopback port.

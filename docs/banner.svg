@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="name">
+  <title id="name">Jalantol</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#ace1d8"/>
+      <stop offset=".72" stop-color="#fff1bc"/>
+    </linearGradient>
+    <clipPath id="clip"><rect width="1200" height="260" rx="22"/></clipPath>
+    <path id="pine" d="M0 0h-10l6-12h-5l6-12h-4l7-17 7 17H3l6 12H4L10 0z"/>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(0 0) scale(.75)"/>
+      <use xlink:href="#pine" transform="translate(16 0) scale(1.25)"/>
+      <use xlink:href="#pine" transform="translate(33 0) scale(.88)"/>
+      <use xlink:href="#pine" transform="translate(46 0) scale(.62)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#clip)">
+    <path fill="url(#sky)" d="M0 0h1200v260H0z"/>
+    <circle cx="922" cy="93" r="61" fill="#fff4c1" opacity=".6"/>
+    <circle cx="922" cy="93" r="48" fill="#ffbc51"/>
+    <path d="M760 43h58m-24 9h52m-154 20h25m276 1h83m-33-10h55" stroke="#fff9dd" stroke-width="5" stroke-linecap="round"/>
+    <path fill="#93bf9f" d="M440 140 593 72l32 8 56-12 85 38 46-13 120 51 47-17 84-46 45 12 92-55v222H440Z"/>
+    <path fill="#529583" d="M410 105 592 54l128 60 70 16 61 24 122-20 134-37 93-12v175H410z"/>
+    <path fill="#297863" d="M500 70q64 7 171 44t205 46q154-15 182-31t142-37v168H500z"/>
+    <path fill="#b4ce78" d="M440 119q350 52 457 43t303-39v137H440z"/>
+    <path fill="#639e63" d="M550 138q168 14 330 122H540zm650-3q-184 8-258 46t-72 79h330z"/>
+    <g fill="#32795b">
+      <use xlink:href="#grove" transform="translate(724 166) scale(.61)"/>
+      <use xlink:href="#grove" transform="translate(986 158) scale(.5)"/>
+      <use xlink:href="#grove" transform="translate(1020 154) scale(.7)"/>
+    </g>
+    <path fill="#18634e" d="M1200 126q-142 7-240 77L800 260h400zM540 106q143 14 287 110l55 44H540Z"/>
+    <g fill="#0b4d40">
+      <use xlink:href="#grove" transform="translate(1087 178) scale(1.55)"/>
+      <use xlink:href="#grove" transform="translate(1152 159) scale(2.05)"/>
+      <use xlink:href="#grove" transform="translate(631 161) scale(1.21)"/>
+    </g>
+    <path fill="#073e36" d="M0 0h529q49 37 90 92 59 77 141 117l129 51H0Zm1200 143q-131 10-271 117h271z"/>
+    <g fill="#073e36">
+      <use xlink:href="#grove" transform="translate(562 127) scale(1.83)"/>
+      <use xlink:href="#grove" transform="translate(635 175) scale(1.45)"/>
+      <use xlink:href="#grove" transform="translate(680 195) scale(1.21)"/>
+      <use xlink:href="#grove" transform="translate(1044 210) scale(1.64)"/>
+    </g>
+    <path fill="#ffda86" d="M884 162c-94 7-91 15-35 26 101 20-33 42-173 72h341c54-73-208-79-189-89q8-5 65-9z"/>
+    <path fill="#293f46" d="M886 162c-96 9-70 16-28 26 97 21-8 42-155 72h290c64-70-192-77-168-89q11-5 66-9z"/>
+    <path fill="none" stroke="#ffedb8" stroke-width="4" stroke-dasharray="36 19 19 15 12 10 9 8 6 7 5 5 4 4 3 4 2 4 2 4" d="M851 264q161-49 14-77"/>
+    <path d="M858 185q-96-16 28-23" stroke="#ffedb8" stroke-width="1.6" stroke-dasharray="5 5 4 6 3 6" fill="none"/>
+    <g transform="translate(66 76) scale(3.1)">
+      <rect width="34" height="34" rx="10" fill="#0f705b"/>
+      <path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/>
+      <path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/>
+    </g>
+    <text x="195" y="161" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="96" font-weight="750" letter-spacing="-4" fill="#fffef4">Jalantol</text>
+  </g>
+</svg>
