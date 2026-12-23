@@ -1,4 +1,6 @@
 /target/
+/desktop/target/
+/desktop/gen/
 /.env
 .DS_Store
 client_secret*.json

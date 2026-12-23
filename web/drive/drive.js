@@ -49,7 +49,13 @@ let series = [],
   lastTime = 0,
   wasBusy = false;
 const prefs = () => overview.prefs;
+const nativeDrive = window.__TAURI__?.core?.invoke;
 async function api(op, params = {}) {
+  if (nativeDrive) {
+    const result = await nativeDrive("drive_request", { body: { ...params, op } }).catch(e => { throw Error(String(e)); });
+    if (result.error) throw Error(result.error);
+    return result;
+  }
   const res = await fetch("/api", {
     method: "POST",
     headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
@@ -386,6 +392,7 @@ $("login").onsubmit = async (e) => {
 };
 function go(t) {
   selected.clear();
+  if (t === "Storage" && tab !== t) lastScan = 0;
   tab = t;
   document.body.classList.remove("mobileMenu");
   filter = "All";
@@ -402,7 +409,8 @@ $("reset").onclick = async () => {
   try {
     await api("lock");
   } finally {
-    location.reload();
+    if (nativeDrive) location.replace("setup.html?locked");
+    else location.reload();
   }
 };
 $("prev").onclick = () => {
@@ -474,6 +482,7 @@ function settings() {
     metered: "Pause on detected metered networks",
     notify: "Notify when the queue empties",
     monthly: "Verify a random backup each month",
+    dedup: "Reuse verified content across paired devices. Duplicate paths share one Drive object and require the catalog for restore.",
   };
   modal(
     "Upload settings",

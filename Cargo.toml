@@ -1,15 +1,16 @@
 [package]
 name = "jalantol"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Private folder sharing, two-way sync and Google Drive backups"
 
 [features]
 tray = ["dep:tao", "dep:tray-icon", "dep:open"]
 default = ["drive"]
-drive = ["dep:notify", "dep:same-file", "dep:fs2", "dep:tokio-stream", "dep:tar", "dep:open", "dep:rusqlite", "dep:chacha20poly1305", "dep:chrono", "dep:dirs", "dep:keyring", "dep:base64", "dep:url", "reqwest/rustls-tls"]
+drive = ["dep:trash", "dep:notify", "dep:same-file", "dep:fs2", "dep:tokio-stream", "dep:tar", "dep:open", "dep:rusqlite", "dep:chacha20poly1305", "dep:chrono", "dep:dirs", "dep:keyring", "dep:base64", "dep:url", "reqwest/rustls-tls"]
 
 [dependencies]
+trash = { version = "5", optional = true }
 notify = {version="8", optional=true}
 same-file = {version="1", optional=true}
 fs2 = {version="0.4", optional=true}

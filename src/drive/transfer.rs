@@ -49,6 +49,8 @@ pub struct Job {
     pub done: u64,
     pub checksum: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation: Option<(String, u64, u64)>,
     pub retries: u32,
     pub modified: u64,
@@ -86,7 +88,10 @@ impl Job {
             && m["size"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(self.total())
     }
     pub fn same(&self, m: &Value) -> bool {
-        let filename = self.path.rsplit('/').next().unwrap_or_default();
+        let filename = self
+            .original_name
+            .as_deref()
+            .unwrap_or_else(|| self.path.rsplit('/').next().unwrap_or_default());
         let name = if self.encrypted {
             format!("{filename}.jtenc")
         } else {
@@ -243,6 +248,25 @@ impl Job {
         let mut file = scan::open_checked(&h.root, &self.path)?;
         self.unchanged(&file)?;
         let total = self.total();
+        if self.original_name.is_some() {
+            // Logical aliases never create, modify or replace a remote object.
+            let meta = h
+                .google
+                .meta(&self.remote)?
+                .context("Shared Drive copy missing. Remove job and rescan")?;
+            ensure!(
+                self.same(&meta),
+                "Shared Drive copy changed. Remove job and rescan"
+            );
+            let mut hash = Sha256::new();
+            std::io::copy(&mut file, &mut hash)?;
+            self.unchanged(&file)?;
+            ensure!(
+                hex::encode(hash.finalize()) == self.hash,
+                "Source changed. Rescan"
+            );
+            return self.finish(h, id, meta, None);
+        }
         let (sub, name) = self.path.rsplit_once('/').unwrap_or(("", &self.path));
         let mut folder = format!("Jalantol/{}/{}", h.device, self.dest);
         if !sub.is_empty() {

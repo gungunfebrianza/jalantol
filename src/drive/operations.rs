@@ -120,6 +120,7 @@ impl Hub {
                     "source too large or changing"
                 );
                 j.remote.clear();
+                j.original_name = None;
                 j.parent.clear();
                 j.checksum.clear();
                 j.retries = 0;

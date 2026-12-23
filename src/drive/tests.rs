@@ -19,6 +19,7 @@ struct Store {
     expired: bool,
     lost: bool,
     corrupt: bool,
+    corrupt_download: bool,
 }
 type Data = Arc<Mutex<Store>>;
 
@@ -116,6 +117,9 @@ async fn simulate(
         return StatusCode::NOT_FOUND.into_response();
     }
     if uri.query() == Some("alt=media") {
+        if s.corrupt_download {
+            return b"wrong".to_vec().into_response();
+        }
         return s.files[id].clone().into_response();
     }
     metadata(&s, id)
@@ -440,6 +444,25 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(fs::read(path)?, b"abc");
+    // Non-participating devices do not share their content index.
+    let enabled = serde_json::to_string(&Prefs {
+        dedup: true,
+        ..Default::default()
+    })?;
+    coordinator.set("prefs", &enabled)?;
+    fs::write(coordinator.root.join("other.txt"), "abc")?;
+    assert_eq!(
+        coordinator.scan("", "archive", "once", false, "")?["reused"],
+        0
+    );
+    satellite.set("prefs", &enabled)?;
+    let plan = coordinator.scan("", "archive", "once", false, "")?;
+    assert_eq!(plan["reused"], 1, "{plan}");
+    coordinator.scan("", "archive", "once", true, plan["token"].as_str().unwrap())?;
+    coordinator.work()?;
+    assert_eq!(coordinator.version(1)?.remote, satellite.version(1)?.remote);
+    assert_eq!(other_data.lock().unwrap().id, 0);
+    assert_eq!(coordinator.usage()?, 3);
     assert!(call(&json!({"op":"receive","device":"master","job":{}}))?["error"].is_string());
     call(&json!({"op":"revoke","device":"studio"}))?;
     assert!(call(&json!({"op":"status","device":"studio"}))?["error"].is_string());
@@ -448,6 +471,117 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
             .call(&url1, &json!({"op":"reserve","bytes":10}))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn verified_reuse_preserves_each_recovery_path() -> Result<()> {
+    for encrypted in [false, true] {
+        let (_temp, h, data) = fixture(encrypted);
+        let enabled = serde_json::to_string(&Prefs {
+            dedup: true,
+            ..Default::default()
+        })?;
+        h.set("prefs", &enabled)?;
+        fs::write(h.root.join("one.txt"), "hello")?;
+        h.scan("", "archive", "once", true, "")?;
+        h.work()?;
+        let original = h.version(1)?;
+        fs::write(h.root.join("two.txt"), "hello")?;
+        let plan = h.scan("", "archive", "once", false, "")?;
+        assert_eq!(plan["identical"], 1);
+        assert_eq!(plan["reused"], 1, "{plan}");
+        assert_eq!(plan["avoided"], original.total());
+        assert_eq!(plan["bytes"], 0);
+        h.set("prefs", "{}")?;
+        assert!(
+            h.scan("", "archive", "once", true, plan["token"].as_str().unwrap())
+                .is_err()
+        );
+        h.set("prefs", &enabled)?;
+        h.scan("", "archive", "once", true, plan["token"].as_str().unwrap())?;
+        h.work()?;
+        let alias = h.version(2)?;
+        assert_eq!(alias.path, "two.txt");
+        assert_eq!(alias.remote, original.remote);
+        let mut out = Vec::new();
+        alias.read_back(&h, &mut out)?;
+        assert_eq!(out, b"hello");
+        assert_eq!(data.lock().unwrap().id, 1);
+        assert_eq!(h.inventory(0)?["items"].as_array().unwrap().len(), 2);
+        assert_eq!(h.inventory(1)?["items"][0]["alias"], true);
+        data.lock().unwrap().corrupt = true;
+        fs::write(h.root.join("three.txt"), "hello")?;
+        assert_eq!(h.scan("", "archive", "once", false, "")?["reused"], 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn retention_preserves_recent_models_and_recovery_sets() -> Result<()> {
+    let (_temp, h, _data) = fixture(false);
+    let p = Prefs {
+        keep_models: 1,
+        ..Default::default()
+    };
+    h.set("prefs", &serde_json::to_string(&p)?)?;
+    for (i, path) in ["old.pt", "new.pt", "model-1-of-2.pt", "Baper-copy.bapsnap"]
+        .iter()
+        .enumerate()
+    {
+        let file = h.root.join(path);
+        fs::write(&file, b"hello")?;
+        fs::File::options()
+            .write(true)
+            .open(file)?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000 + i as u64))?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert_eq!(h.retention_review(&p)?, (1, 5));
+    for item in h.inventory(0)?["items"].as_array().unwrap() {
+        let review = h.archive(&json!({"op":"review_archive","device":"studio","id":item["id"]}));
+        assert_eq!(review.is_ok(), item["path"] == "old.pt");
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_requires_review_and_intact_copies() -> Result<()> {
+    let (_temp, h, data) = fixture(true);
+    let source = h.root.join("sample.txt");
+    let write = |content: &str| -> Result<()> {
+        fs::write(&source, content)?;
+        fs::File::options()
+            .write(true)
+            .open(&source)?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000))?;
+        Ok(())
+    };
+    write("hello")?;
+    h.scan("", "archive", "once", true, "")?;
+    h.work()?;
+    let review = || h.archive(&json!({"op":"review_archive","device":"studio","id":1}));
+    let apply = |v: Value| {
+        h.archive(&json!({"op":"archive_local","device":"studio","id":1,"token":v["token"]}))
+    };
+    assert!(apply(json!({})).is_err());
+    let first = review()?;
+    data.lock().unwrap().corrupt_download = true;
+    assert!(apply(first.clone()).is_err());
+    data.lock().unwrap().corrupt_download = false;
+    assert!(apply(first).is_err());
+    let next = review()?;
+    write("world")?;
+    assert!(apply(next).is_err());
+    assert_eq!(fs::read(&source)?, b"world");
+    write("hello")?;
+    assert_eq!(apply(review()?)?["archived"], true);
+    assert!(!source.exists());
+    assert_eq!(h.inventory(0)?["items"][0]["archived"], true);
+    let mut out = Vec::new();
+    h.version(1)?.read_back(&h, &mut out)?;
+    assert_eq!(out, b"hello");
     Ok(())
 }
 

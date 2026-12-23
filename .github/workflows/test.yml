@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev librsvg2-dev
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -40,10 +40,23 @@ jobs:
           binary=$(cargo +stable test --locked --features tray --no-run --message-format=json | jq -r 'select(.target.name=="jalantol" and .profile.test and .executable != null) | .executable' | head -1)
           node scripts/drive-ui.cjs "$binary"
       - run: cargo +stable build --locked --release ${{ matrix.flags }}
+      - name: Build Jalantol desktop and place it beside the agent
+        if: matrix.os != 'ubuntu-24.04-arm'
+        shell: bash
+        run: |
+          cargo +stable fmt --manifest-path desktop/Cargo.toml --check
+          cargo +stable clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+          cargo +stable test --locked --manifest-path desktop/Cargo.toml
+          cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
+          cp "desktop/target/release/jalantol-desktop$ext" target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: jalantol-${{ matrix.os }}
           path: |
             target/release/jalantol
             target/release/jalantol.exe
+            target/release/jalantol-desktop
+            target/release/jalantol-desktop.exe
           if-no-files-found: error

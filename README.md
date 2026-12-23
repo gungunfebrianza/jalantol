@@ -52,7 +52,13 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 ## Google Drive
 
-Jalantol 0.4 includes a **Drive backup dashboard** with encrypted local catalogs, resumable transfers and folder snapshots. Each agent uploads directly to Google. The coordinator manages the queue, schedules, storage insights and a shared bandwidth and daily budget. File-sharing keys do not grant Drive access.
+Jalantol 0.5 adds **Jalantol Desktop** and **Storage manager** to the Drive backup dashboard. Each agent uploads directly to Google. The coordinator manages the queue, schedules, storage insights and a shared bandwidth and daily budget. File-sharing keys do not grant Drive access.
+
+Keep both executables together. Open **jalantol-desktop**, choose your Google Desktop OAuth JSON or reuse a saved sign-in, then choose separate backup and restore folders. The desktop app opens the dashboard, shows progress in the tray and can launch at sign-in.
+
+[Desktop setup preview](docs/drive/setup.png) · [Storage manager preview](docs/drive/storage.png) · [Setup and recovery guide](docs/drive/README.md)
+
+**Storage** maps your latest backed-up paths by folder, device or type. Compare duplicates, review older files and protect recent model checkpoints. Optional content reuse lets multiple paths share a verified Drive object. Keep your recovery catalog and keys. Archiving a local copy requires confirmation and a full download check.
 
 ![Jalantol Drive dashboard showing paused transfers and storage information from the local simulator](docs/drive/dashboard.png)
 
@@ -86,7 +92,7 @@ Open [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workfl
 | Ubuntu desktop | `jalantol-ubuntu-latest` | Yes |
 | DGX Spark / Ubuntu ARM64 | `jalantol-ubuntu-24.04-arm` | Headless |
 
-On macOS and Linux, run `chmod +x ./jalantol` after extraction. The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder.
+On macOS and Linux, run `chmod +x ./jalantol` after extraction, plus `chmod +x ./jalantol-desktop` for a desktop build. The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder.
 
 <details>
 <summary><strong>Build from source</strong></summary>

@@ -82,6 +82,7 @@ pub struct Preview {
     pub excluded: u64,
     pub excludes: Vec<String>,
     pub settle: u64,
+    pub dedup: bool,
     pub watermark: i64,
     pub token: String,
     pub selection: (String, String, String),
@@ -310,6 +311,7 @@ impl Hub {
                                 session: String::new(),
                                 done: 0,
                                 checksum: String::new(),
+                                original_name: None,
                                 reservation: None,
                                 retries: 0,
                                 modified: stamp,
@@ -339,17 +341,23 @@ impl Hub {
         let b = batch.into_inner().unwrap();
         b.plan.execute_batch("COMMIT")?;
         let token = hex::encode(auth::random::<24>()?);
-        let info = json!({"token":token,"count":b.count,"bytes":b.bytes,"identical":b.identical,"saved":b.saved,"excluded":b.excluded,"examples":b.examples,"reasons":b.reasons});
+        let (reused, avoided) = if prefs.dedup {
+            self.reuse_plan(&b.plan)?
+        } else {
+            (0, 0)
+        };
+        let info = json!({"token":token,"count":b.count,"bytes":b.bytes.saturating_sub(avoided),"reused":reused,"avoided":avoided,"identical":b.identical,"saved":b.saved,"excluded":b.excluded,"examples":b.examples,"reasons":b.reasons});
         Ok((
             Preview {
                 excluded: b.excluded,
                 excludes: prefs.excludes,
                 settle: prefs.settle,
+                dedup: prefs.dedup,
                 watermark,
                 selection,
                 plan: b.plan,
                 _file: file,
-                saved: b.saved,
+                saved: b.saved + avoided,
                 created: Instant::now(),
                 token,
             },

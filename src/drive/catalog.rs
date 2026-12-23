@@ -123,8 +123,8 @@ impl Hub {
             {
                 self.google.forget_folders();
             }
-            let found:Option<(i64,String)>=tx.prepare_cached("SELECT id,data FROM jobs WHERE json_extract(data,'$.remote')=? AND state IN ('done','restoring')")?.query_row([remote],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            if let Some((id, data)) = found {
+            let found=tx.prepare_cached("SELECT id,data FROM jobs WHERE json_extract(data,'$.remote')=? AND state IN ('done','restoring')")?.query_map([remote],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, data) in found {
                 let j: Job = serde_json::from_str(&data)?;
                 if change["removed"] == true || !j.same(m) {
                     Self::invalidate(&tx, id, "Drive copy missing, moved or changed")?;

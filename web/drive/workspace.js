@@ -76,6 +76,14 @@ $("bell").onclick = () => {
   go("Activity log");
 };
 async function events() {
+  if (nativeDrive) {
+    while (owner) {
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      try { await refresh(); }
+      catch (err) { report(err); }
+    }
+    return;
+  }
   let backoff = 1000;
   while (owner) {
     try {
@@ -126,6 +134,8 @@ function settingsFields(p) {
     number("hashers", "Scan workers", 8) +
     number("settle", "Skip files written in the last N seconds", 86400, 0) +
     number("gpu", "Pause at GPU usage (%) · 0 disables", 100, 0) +
+    number("archive_days", "Review files unchanged for this many days", 3650) +
+    number("keep_models", "Keep newest checkpoints per folder", 1000) +
     '<label>Exclude path fragments, comma separated<input id="excludes" value="' +
     esc(p.excludes.join(", ")) +
     '" placeholder="build/, scratch/, .bak"></label>' +
@@ -164,7 +174,7 @@ function readSettings() {
   for (const key of ["Compact", "Sound"]) localStorage["jt" + key] = $(key).checked ? "1" : "0";
   appearance();
   return {
-    ...Object.fromEntries(["workers", "readers", "hashers", "gpu", "settle"].map((k) => [k, +$(k).value])),
+    ...Object.fromEntries(["workers", "readers", "hashers", "gpu", "settle", "archive_days", "keep_models"].map((k) => [k, +$(k).value])),
     excludes: $("excludes")
       .value.split(",")
       .map((x) => x.trim())
@@ -187,6 +197,7 @@ function planDetails(r) {
   const p = prefs(),
     secs = r.bytes / 1e6 / (p.quiet ? Math.min(2, p.speed) : p.speed);
   return (
+    (r.reused ? "<small>" + r.reused + " verified references · " + bytes(r.avoided) + " of upload traffic and Drive space avoided</small>" : "") +
     "<small>At least " +
     duration(secs) +
     " at the configured limit · " +
@@ -295,7 +306,7 @@ function workspace(list) {
     Backups: "Folder snapshots by date. Compare files before restoring.",
     Recovery: "Verify Drive copies and export an encrypted recovery catalog.",
     Analytics: "Storage growth and transfer accounting.",
-    Storage: "Account storage and non-destructive retention estimates.",
+    Storage: "Explore managed files and review space savings.",
     "Activity log": "Recent operations, alerts and verification results.",
   }[tab];
   $("section").textContent = tab;
@@ -355,6 +366,7 @@ function workspace(list) {
         button("speedTest", "Dashboard speed test") + button("diagnostics", "Redacted diagnostics");
   }
   if (tab === "Storage" || tab === "Analytics") {
+    if (tab === "Storage") parts.push(storagePanel());
     const left = Math.max(0, +q.limit - q.usage);
     parts.push(
       entry(
@@ -372,6 +384,11 @@ function workspace(list) {
     );
     const samples = acc.samples.slice().reverse(),
       max = Math.max(1, ...samples.map((x) => x[1]));
+    const estimate = days => bytes(Math.max(0, Number(q.usage) + overview.growth * days));
+    parts.push(entry("Projected account usage", samples.length < 2 || q.usage == null
+      ? "Collecting daily quota readings. Check again after a second day."
+      : "30 days · " + estimate(30) + "   /   90 days · " + estimate(90)
+        + "   /   Based on the recent daily change across your Google account."));
     parts.push(
       entry(
         "Storage history",
@@ -403,7 +420,7 @@ function workspace(list) {
           " unconfirmed",
       ),
     );
-    for (const d of onlineDevices())
+    if (tab === "Analytics") for (const d of onlineDevices())
       parts.push(
         entry(
           d.device + " · retention preview",

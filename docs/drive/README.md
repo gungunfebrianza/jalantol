@@ -6,6 +6,27 @@ Jalantol uploads a selected tree to **My Drive / Jalantol / device / destination
 
 This is an early implementation. The automated integration tests use a loopback Drive simulator. Test a small folder against your account and restore it before trusting the application with your only copy.
 
+## Desktop quick start
+
+1. Keep `jalantol-desktop` and `jalantol` together. Both names end in `.exe` on Windows. For a source build, run `cargo build --locked --release` and `cargo build --locked --release --manifest-path desktop/Cargo.toml`, then copy the desktop executable from `desktop/target/release` into `target/release`. Windows uses WebView2. Ubuntu desktop builds need WebKitGTK 4.1, GTK 3, librsvg and Ayatana AppIndicator development packages. The ARM64 headless build uses the CLI below.
+2. Stop a previous agent for the same device before switching. Start **jalantol-desktop**. If no sign-in is saved, select or drop a Google Desktop OAuth JSON, then approve access in your system browser. Keep this file outside your backup folders. See section 1 for client setup.
+3. Select a source and a separate restore folder. Keep the original device name, source, account, encryption mode and key for an existing catalog. For a paired coordinator, enter peers such as `mac=macbook:7440,spark=spark:7440` under **Encryption and paired devices**. This enables the peer endpoint on the coordinator's Tailscale IP at port 7440. Section 3 describes the required keys and satellite commands. Make keys available to the process at launch, including when using startup.
+4. Choose **Open dashboard**. The local agent uses port 7440 when available and selects a free local port otherwise. The desktop window connects automatically. **Desktop settings** shows the port and diagnostics. The keyring check uses the current OS session and may unlock without a separate prompt. Lock your OS session when you leave the machine.
+5. Closing the window hides it when a tray is available. The tray shows pending work and offers **Quit and stop agent**. Automatic launch at sign-in is optional. After a successful start, the app saves device and folder settings locally in `.jalantol/Drive/desktop.json`. It reopens that configuration and resumes schedules on launch. It tries to restart a failed child agent up to three times.
+
+![Setup in a simulated desktop session](setup.png)
+
+## Manage storage
+
+**Storage → Analyze storage** reads the latest verified paths in Jalantol catalogs. The treemap shows original file sizes. Click a tile to filter the list. Account totals include older versions and other Google services. Estimates for 30 and 90 days use recent net quota growth after two days of readings. Offline devices and a limit of 100,000 displayed paths can make an analysis partial.
+
+- **Duplicates** groups paths by SHA-256. Compare up to 20 paths at once, including thumbnails for small local images. Enable **Reuse verified content** in upload settings to consult paired catalogs when planning future uploads. The preview estimates avoided traffic and storage. A matching completed object must pass a Drive metadata check and use compatible encryption. Encrypted references also require a download check. Existing duplicate objects stay in Drive.
+- With reuse enabled, multiple logical paths can depend on one physical object under its original Drive name. Losing that object affects every reference. Keep a recovery kit and backup keys outside this computer. This feature shares content digests and matching object metadata with trusted paired agents.
+- **Review** applies your age threshold and checkpoint retention settings. The defaults are 90 days since modification and the newest three standalone model files per device, destination and folder. Shards and Baper recovery folders are protected. A daily catalog review records candidates in Activity when the agent is active. Recommendations use catalog data and can include files you have already moved.
+- **Review archive** is available only for local files on the coordinator. Check the path and size, then explicitly confirm within five minutes. Jalantol downloads the entire object, verifies its contents, rechecks the source and asks the OS to move the local file to trash. Leave space for the trash and keep an independent backup. The Drive object stays in place. Use **Archived → Restore** to recover into a new restore folder. A satellite must run locally as a standalone coordinator to archive its own files.
+
+![Storage manager with simulated account data](storage.png)
+
 ## 1 · Connect Google
 
 1. Use a Google Cloud project with the Drive API enabled. Configure the OAuth consent screen, add yourself as a test user if applicable and download an OAuth client JSON of type **Desktop app**. See [Google's desktop setup](https://developers.google.com/workspace/drive/api/quickstart/python). Use the same app and Google account for all agents. Keep the JSON outside the repository and backup roots.

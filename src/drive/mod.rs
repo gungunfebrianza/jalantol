@@ -6,6 +6,7 @@ mod google;
 mod operations;
 mod queue;
 mod scan;
+mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -27,6 +28,8 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Check the local OS vault without printing Google credentials.
+    Unlock,
     /// Authorize a Google Desktop OAuth client on this machine.
     Login {
         client_json: PathBuf,
@@ -116,6 +119,9 @@ pub struct Options {
     /// Open the local dashboard at startup.
     #[arg(long)]
     open: bool,
+    /// The desktop supervisor owns a pipe for the lifetime of this agent.
+    #[arg(long, hide = true)]
+    desktop_child: bool,
 }
 
 fn now() -> i64 {
@@ -158,6 +164,9 @@ struct Prefs {
     metered: bool,
     monthly: bool,
     notify: bool,
+    dedup: bool,
+    archive_days: u64,
+    keep_models: usize,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -179,6 +188,9 @@ impl Default for Prefs {
             metered: true,
             monthly: false,
             notify: true,
+            dedup: false,
+            archive_days: 90,
+            keep_models: 3,
         }
     }
 }
@@ -213,6 +225,7 @@ struct Runtime {
     recheck: Mutex<()>,
     audit: Mutex<()>,
     restore: Mutex<()>,
+    archive: Mutex<Option<(i64, String, Instant)>>,
     scan_count: std::sync::atomic::AtomicU64,
     change: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
 }
@@ -266,6 +279,7 @@ impl Hub {
       CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY,source TEXT,dest TEXT,rule TEXT,next INTEGER,error TEXT DEFAULT '', UNIQUE(source,dest));
       CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY,sent INTEGER DEFAULT 0);
       CREATE INDEX IF NOT EXISTS remote ON jobs(json_extract(data,'$.remote'));
+      CREATE INDEX IF NOT EXISTS content_hash ON jobs(json_extract(data,'$.hash'),state);
       CREATE INDEX IF NOT EXISTS waiting ON jobs((state='uploading') DESC,(state='review') DESC,id)
       WHERE state NOT IN ('done','restoring','cancelled');
       CREATE TABLE IF NOT EXISTS backlog(id INTEGER PRIMARY KEY, n INTEGER, remaining INTEGER);
@@ -279,6 +293,7 @@ impl Hub {
           -(old.state IN ('queued','review','uploading'))*max(0,json_extract(old.data,'$.size')-json_extract(old.data,'$.done')); END;
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at INTEGER,op TEXT,detail TEXT);
       CREATE TABLE IF NOT EXISTS invalid(job INTEGER PRIMARY KEY, reason TEXT);
+      CREATE TABLE IF NOT EXISTS archived(job INTEGER PRIMARY KEY,at INTEGER);
       CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,at INTEGER,source TEXT,dest TEXT);
       CREATE TABLE IF NOT EXISTS snap_summary(snap INTEGER PRIMARY KEY,files INTEGER,excluded INTEGER);
       CREATE TABLE IF NOT EXISTS members(snap INTEGER,job INTEGER, PRIMARY KEY(snap,job)) WITHOUT ROWID;
@@ -428,6 +443,11 @@ pub fn run(action: Action) -> Result<()> {
     }
     let base = data_path()?;
     let opts = match action {
+        Action::Unlock => {
+            let vault = auth::vault(false)?;
+            auth::Credentials::load(&base, &vault)?;
+            return Ok(());
+        }
         Action::Login {
             client_json,
             no_browser,
@@ -472,6 +492,12 @@ pub fn run(action: Action) -> Result<()> {
         _ => unreachable!(),
     };
     validate_device(&opts.device)?;
+    if opts.desktop_child {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            std::process::exit(0);
+        });
+    }
     let root = opts.source.canonicalize()?;
     ensure!(root.is_dir(), "choose an existing folder");
     fs::create_dir_all(&opts.restore_dir)?;
@@ -558,6 +584,16 @@ pub fn run(action: Action) -> Result<()> {
     crate::check_ip(ip)?;
     let listener = std::net::TcpListener::bind((ip, opts.port))?;
     listener.set_nonblocking(true)?;
+    let peer_listener = if opts.desktop_child && !hub.peers.is_empty() {
+        let addr = crate::tailscale_ip()?;
+        crate::check_ip(addr)?;
+        let l = std::net::TcpListener::bind((addr, 7440))
+            .context("Cannot listen for paired agents on Tailscale port 7440")?;
+        l.set_nonblocking(true)?;
+        Some(l)
+    } else {
+        None
+    };
     let owner = hex::encode(auth::random::<32>()?);
     println!(
         "Drive agent: {} · {}",
@@ -581,5 +617,14 @@ pub fn run(action: Action) -> Result<()> {
     if opts.tray {
         return desktop::tray(listener, owner, hub, url);
     }
-    tokio::runtime::Runtime::new()?.block_on(web::serve(listener, owner, hub))
+    tokio::runtime::Runtime::new()?.block_on(async {
+        if let Some(peer) = peer_listener {
+            tokio::select! {
+                result=web::serve_routes(peer,String::new(),hub.clone(),true) => result,
+                result=web::serve(listener,owner,hub.clone()) => result,
+            }
+        } else {
+            web::serve(listener, owner, hub).await
+        }
+    })
 }

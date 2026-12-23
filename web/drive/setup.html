@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jalantol · Connect Drive</title><link rel="stylesheet" href="setup.css"></head>
+<body>
+<header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#095942"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span><span id="status" role="status">Checking this computer…</span></header>
+<main>
+<aside><span class="eyebrow">DRIVE BACKUP</span><h1>Your files.<br>Your way home.</h1>
+<p>Back up a folder to your Google Drive and restore a copy whenever you need it.</p>
+<svg viewBox="0 0 380 210" aria-hidden="true"><circle cx="282" cy="54" r="31" fill="#ffce76"/><path fill="#aad4b2" d="M0 150Q78 16 193 105Q276 40 380 90V210H0Z"/><path d="M0 139Q97 77 203 141Q289 90 380 122V210H0Z" fill="#56a786"/><path fill="#176f57" d="M0 173Q144 162 236 148Q340 116 380 140V210H0Z"/><path d="M145 210Q346 141 198 131Q111 124 209 103Q136 126 211 127Q410 136 302 210Z" fill="#f8eed1"/><path d="M218 210Q357 145 208 129Q131 123 209 103" fill="none" stroke="#317c62" stroke-dasharray="10 7" stroke-width="2"/></svg>
+<details><summary>Connection diagnostics</summary><p id="checks"></p><button id="recheck">Check again</button></details></aside>
+<section>
+<div id="setup">
+<h2><b>1</b> Google Drive</h2>
+<p id="hint">Choose the Desktop app OAuth JSON from Google Cloud. Sign in on Google’s page in your browser.</p>
+<div id="drop"><button id="sign">Connect Google Drive</button><small>or drop your client JSON here</small></div>
+<div id="verified" hidden>✓ Saved Google sign-in <button id="change">Reconnect</button></div>
+<h2><b>2</b> Choose folders</h2>
+<label for="device">Device name</label><input id="device" maxlength="32" autocomplete="off">
+<label for="source">Backup source</label><div class="path"><input id="source" readonly placeholder="Choose the folder you want to back up"><button id="chooseSource">Browse</button></div>
+<label for="restore">Restore destination</label><div class="path"><input id="restore" readonly placeholder="Choose a separate folder"><button id="chooseRestore">Browse</button></div>
+<details><summary>Encryption and paired devices</summary>
+<label class="check"><input type="checkbox" id="encrypt">Encrypt uploads with the configured backup key</label>
+<label for="peers">Paired agents, separated by commas</label><input id="peers" placeholder="spark=spark:7440, mac=mac:7440">
+<small>Set keys in the environment before launch. Adding agents enables paired requests on Tailscale port 7440. Leave empty for one computer.</small></details>
+<label class="check"><input type="checkbox" id="startup">Launch Jalantol when I sign in</label>
+<button class="primary" id="start">Open dashboard →</button>
+<small>New uploads require a preview. Existing schedules resume when the agent starts.</small>
+</div>
+<div id="running" hidden><h2>Drive agent</h2><p id="agentStatus"></p><button class="primary" id="open">Open dashboard →</button>
+<label class="check"><input type="checkbox" id="launch">Launch Jalantol when I sign in</label></div>
+<p id="message" role="alert"></p></section></main>
+<script src="setup.js"></script></body></html>

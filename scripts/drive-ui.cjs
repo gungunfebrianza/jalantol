@@ -66,6 +66,45 @@ const { createInterface } = require("node:readline");
     for (const view of ["Overview", "Storage", "Analytics", "Devices", "Recovery"]) {
       await click('[data-tab="' + view + '"]');
       await page.waitForSelector(".entry");
+      if (view === "Storage") {
+        await page.waitForSelector(".st-map");
+        await click('[data-storage=groupBy][data-name=Type]');
+        await click('[data-storage=group]');
+        await page.waitForSelector('[data-storage=clear]');
+        await click('[data-storage=clear]');
+        await click("[data-storage=recover]");
+        await page.waitForSelector("#target");
+        await click("#close");
+        assert.deepEqual(await page.evaluate(() => {
+          const files = ["old.pt","new.pt","piece-01-of-02.pt","Baper-example/f"].map((path,i) =>
+            ({path, id:i, modified:100+i, hash:"same", remote:i%2, size:12}));
+          const s=storageStats(files,{archive_days:1, keep_models:1});
+          return [s.logical,s.unique,s.redundant,...files.map(s.eligible)];
+        }),[48,24,12,true,false,false,false]);
+        await page.setViewportSize({width:390,height:840});
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Storage overflow");
+        await page.setViewportSize({width:1280,height:940});
+        // Illustrate the treemap and shared references using a synthetic catalog only.
+        await page.evaluate(()=>{
+          window.fixtureInventory=inventory;
+          inventory=[
+            ["studio","Footage/Sunrise.mov",86,0],["mac","Exports/Final.mp4",49,1],
+            ["spark","Training/epoch-30.safetensors",36,2],["studio","Photos/RAW.zip",28,3],
+            ["mac","Audio/Studio.wav",18,4],["studio","Audio/Studio.wav",18,4],
+            ["spark","Data/samples.parquet",14,5],["studio","Render/Forest.blend",10,6],
+          ].map(([device,path,size,id],index)=>({device,path,id,index,modified:1767186000,
+            dest:"Archive",size:size*1e9,hash:"hash"+id,remote:"remote"+id,alias:index===5}));
+          document.getElementById("notice").hidden=true;
+          render();
+          window.scrollTo(0,0);
+        });
+        await click("[data-storage=compare]");
+        await page.getByText("Compare matching files").waitFor();
+        await click("#close");
+        await page.evaluate(()=>window.scrollTo(0,0));
+        await page.screenshot({path: "target/readme/storage.png", fullPage: true});
+        await page.evaluate(()=>{inventory=window.fixtureInventory;render();});
+      }
     }
     await click("[data-do=audit]");
     await click("#submit");
@@ -111,6 +150,55 @@ const { createInterface } = require("node:readline");
     }
     await click("#reset");
     await page.waitForSelector("#owner");
+    // Exercise the bundled setup and dashboard with a simulated native bridge.
+    const desktop = await browser.newPage({viewport:{width:1130,height:800}});
+    desktop.setDefaultTimeout(8000);
+    desktop.on("pageerror",e=>errors.push(e.message));
+    await desktop.route("**/*", async route => {
+      const name = new URL(route.request().url()).pathname.slice(1);
+      if (!/^(setup\.(html|js|css)|index\.html|drive\.js|workspace\.(js|css)|storage\.js)$/.test(name)) return route.abort();
+      await route.fulfill({path:"web/drive/"+name});
+    });
+    let signedIn=false, port=0, locked=false, startup=false;
+    const paths=["/source","/restore"];
+    await desktop.exposeFunction("invoke",async (cmd,args={})=>{
+      switch(cmd) {
+        case "diagnostics": return {available:true,device:"studio",signedIn,port,locked,startup,restarts:0};
+        case "startup": startup=args.enable; return;
+        case "pick": return paths.shift();
+        case "connect_google": assert.equal(args.path,"/test.json"); signedIn=true; return;
+        case "start_drive":
+          assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[]});
+          port=7543;return;
+        case "unlock":locked=false;return;
+        case "drive_request":
+          if(args.body.op==="login")return {session:"desktop"};
+          if(args.body.op==="lock"){locked=true;return {};}
+          assert(!locked);
+          return (await page.request.post(url+"/api",{headers:{Authorization:"Bearer demo"},data:args.body})).json();
+        default:throw Error(cmd);
+      }
+    });
+    await desktop.addInitScript(()=>{
+      window.__TAURI__={core:{invoke:window.invoke},webview:{getCurrentWebview:()=>({
+        onDragDropEvent:cb=>{window.drop=cb;}
+      })}};
+    });
+    await desktop.goto("http://desktop.test/setup.html");
+    await desktop.waitForSelector("#sign:enabled");
+    await desktop.screenshot({path:"target/readme/setup.png",fullPage:true});
+    await desktop.evaluate(()=>window.drop({payload:{type:"drop",paths:["/test.json"]}}));
+    await desktop.waitForSelector("#verified");
+    for(const selector of ["#chooseSource","#chooseRestore","#startup","#start"]) await desktop.click(selector);
+    await desktop.waitForSelector("#main");
+    assert(startup);
+    await desktop.click("#reset");
+    await desktop.getByText(/Dashboard locked/).waitFor();
+    assert(locked);
+    await desktop.click("#open");
+    await desktop.waitForSelector("#main");
+    assert(!locked);
+    await desktop.close();
     assert.deepEqual(errors, []);
     console.log("Browser flow passed");
   } catch (e) {

@@ -1,0 +1,15 @@
+:root{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#14392f;background:#f4f6f2;--green:#096848;--muted:#577069;--line:#dce6de}
+*{box-sizing:border-box}body{margin:0}header,.brand,.path,.check{display:flex;align-items:center;gap:10px}header{padding:20px 5%;justify-content:space-between;border-bottom:1px solid var(--line);background:white}
+.brand{font-size:23px;font-weight:700;letter-spacing:-1px}.brand svg{width:36px}#status{font-size:13px;background:#e3f4e8;padding:6px 14px;border-radius:20px}
+main{width:min(1000px,94%);margin:4vh auto;display:grid;grid-template-columns:40% 60%;background:white;border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 15px 60px #113b2810}
+aside,section{padding:clamp(20px,3vw,40px);min-width:0}aside{background:#e2efe6;display:flex;flex-direction:column}aside>svg{margin:auto 0 25px;border-radius:18px}h1{font-size:clamp(30px,4.1vw,48px);line-height:1.04;letter-spacing:-2px;margin:14px 0}
+.eyebrow{font-weight:700;letter-spacing:2px;font-size:11px;color:var(--green)}
+h2{margin:0;font-size:20px;letter-spacing:-.6px}b{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#e3f4e8;color:var(--green);font-size:15px;margin-right:6px}
+p,small{color:var(--muted);overflow-wrap:anywhere;margin:8px 0 16px}small{display:block;font-size:12px;margin:7px 0}
+button,input{border-radius:10px;padding:10px 13px;font:inherit;font-size:14px;border:1px solid #cbdcd0;color:inherit;background:#fff}input{width:100%;min-width:0}button,summary{cursor:pointer;font-weight:600}button:hover{background:#eff8f2}button:disabled{opacity:.55;cursor:wait}
+label{display:block;margin:12px 0 5px;font-size:13px;font-weight:600}input[type=checkbox]{width:17px;height:17px;accent-color:var(--green)}.check{margin:15px 0}
+#drop,#verified{border:1px dashed #89b39d;border-radius:14px;background:#f4fbf6;text-align:center;padding:12px;margin:0 0 23px;color:var(--green)}
+#verified{border-style:solid}#verified button{margin-left:12px;padding:5px 10px}#drop.active{outline:3px solid #47a87d}
+.primary{width:100%;background:var(--green);color:#fff;border:0;padding:14px}.primary:hover{background:#00543b}
+#message{font-size:14px;color:#8e450b;margin-bottom:0}#checks{white-space:pre-line;font-size:13px}
+@media(max-width:800px){main{display:block}aside>svg,aside>p,h1,.eyebrow{display:none}aside{padding:12px 20px}header{padding:12px 4%}}

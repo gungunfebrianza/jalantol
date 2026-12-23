@@ -125,7 +125,15 @@ impl Hub {
         }
         if !matches!(
             op,
-            "status" | "browse" | "thumb" | "manifest" | "version" | "space" | "receive"
+            "status"
+                | "browse"
+                | "thumb"
+                | "manifest"
+                | "version"
+                | "space"
+                | "receive"
+                | "inventory"
+                | "matches"
         ) {
             ensure!(
                 op.len() <= 32 && op.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
@@ -139,6 +147,8 @@ impl Hub {
         let id = v["id"].as_i64().unwrap_or(-1);
         match op {
             "status" => return self.snapshot(v),
+            "inventory" => return self.inventory(v["after"].as_i64().unwrap_or(0)),
+            "matches" => return self.local_matches(v),
             "browse" => {
                 return self.browse(
                     field(v, "source")?,
@@ -183,6 +193,7 @@ impl Hub {
             "Access revoked"
         );
         match field(v, "op")? {
+            "lookup" => self.matches(v, Some(agent)),
             "reserve" => self.book(
                 agent,
                 v["bytes"].as_u64().context("missing size")?,
@@ -203,7 +214,10 @@ impl Hub {
     }
     fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
         match field(v, "op")? {
-            "receive" | "manifest" | "version" | "space" => bail!("internal operation"),
+            "receive" | "manifest" | "version" | "space" | "matches" | "lookup" => {
+                bail!("internal operation")
+            }
+            "review_archive" | "archive_local" => self.archive(v),
             "restore_group" => self.recover_group(
                 field(v, "device")?.into(),
                 field(v, "target")?.into(),
@@ -231,7 +245,9 @@ impl Hub {
                         && p.gpu <= 100
                         && p.excludes.len() <= 100
                         && p.excludes.iter().all(|s| s.len() < 256)
-                        && p.settle <= 86400,
+                        && p.settle <= 86400
+                        && (1..=3650).contains(&p.archive_days)
+                        && (1..=1000).contains(&p.keep_models),
                     "invalid scan or network limits"
                 );
                 self.log("settings", "Coordinator policy updated");
@@ -395,12 +411,21 @@ async fn api(
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 pub async fn serve(listener: std::net::TcpListener, owner: String, hub: Arc<Hub>) -> Result<()> {
+    serve_routes(listener, owner, hub, false).await
+}
+pub(super) async fn serve_routes(
+    listener: std::net::TcpListener,
+    owner: String,
+    hub: Arc<Hub>,
+    peer_only: bool,
+) -> Result<()> {
     let host = listener.local_addr()?.to_string();
     let mut router = Router::new().route("/peer", post(api));
-    if hub.coordinator.is_none() {
+    if !peer_only && hub.coordinator.is_none() {
         router=router.route("/",get(async||([(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(header::CACHE_CONTROL,"no-store")],Html(include_str!("../../web/drive/index.html")))))
         .route("/drive.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/drive.js"))))
         .route("/workspace.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/workspace.js"))))
+        .route("/storage.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/storage.js"))))
         .route("/workspace.css",get(async||([(header::CONTENT_TYPE,"text/css")],include_str!("../../web/drive/workspace.css"))))
         .route("/api",post(api));
     }

@@ -223,7 +223,9 @@ impl Hub {
             );
             let prefs = self.prefs()?;
             ensure!(
-                preview.excludes == prefs.excludes && preview.settle == prefs.settle,
+                preview.excludes == prefs.excludes
+                    && preview.settle == prefs.settle
+                    && preview.dedup == prefs.dedup,
                 "Scan settings changed. Preview again."
             );
             preview.each(|j, _| {
@@ -704,6 +706,7 @@ impl Hub {
         thread::spawn(move || {
             let mut refresh = 0;
             let mut next_audit = 0;
+            let mut next_review = 0;
             let mut next_receipt = 0;
             loop {
                 let result = (|| -> Result<()> {
@@ -723,6 +726,23 @@ impl Hub {
                     let p = h.prefs()?;
                     if p.paused || h.config("power")?.is_some_and(|s| !s.is_empty()) {
                         return Ok(());
+                    }
+                    if next_review <= now() {
+                        next_review = now() + 3600;
+                        let key = format!("{}:{}:{}", day(), p.archive_days, p.keep_models);
+                        if h.config("retention_day")?.as_ref() != Some(&key) {
+                            let agent = h.clone();
+                            let rules = p.clone();
+                            thread::spawn(move || match agent.retention_review(&rules) {
+                                Ok((n, bytes)) => {
+                                    if n > 0 {
+                                        agent.log("retention",&format!("{n} local archive candidates ({bytes} bytes). Review in Storage. No files moved."));
+                                    }
+                                    let _ = agent.set("retention_day", &key);
+                                }
+                                Err(e) => agent.log("retention failed", &e.to_string()),
+                            });
+                        }
                     }
                     if p.monthly
                         && next_audit <= now()
