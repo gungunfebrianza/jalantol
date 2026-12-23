@@ -1,0 +1,377 @@
+/* Workspace navigation and views */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #101d1b;
+  --card: #182825;
+  --ink: #f3f8f6;
+  --hint: #adbfbb;
+  --line: #30423f;
+  --accent: #7addb7;
+  --soft: #234438;
+  --track: #354a44;
+  --sand: #493614;
+  --ochre: #ffcd72;
+}
+:root {
+  --rail: 192px;
+}
+header .wrap {
+  min-height: 66px;
+  gap: 12px;
+}
+header .brand {
+  margin-right: auto;
+}
+header {
+  position: relative;
+  z-index: 3;
+}
+#quick {
+  min-width: 180px;
+  color: var(--hint);
+  justify-content: space-between;
+}
+kbd {
+  background: var(--paper);
+  font: 12px system-ui;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+#menu {
+  position: absolute;
+  top: 100%;
+  bottom: auto;
+  left: 0;
+  margin: 0;
+  padding: 24px 12px;
+  background: var(--card);
+  border-right: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: var(--rail);
+  height: calc(100vh - 66px);
+  overflow: auto;
+  justify-content: flex-start;
+}
+#menu button {
+  justify-content: flex-start;
+  height: 41px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 10px;
+  padding: 0 12px;
+  gap: 12px;
+  font-size: 13px;
+}
+#menu button.active {
+  background: var(--soft);
+}
+#menu button:nth-child(5),
+#menu button:nth-child(10) {
+  margin-top: 14px;
+}
+@media (min-width: 1100px) {
+  .ready header {
+    position: sticky;
+    top: 0;
+  }
+  .ready main.wrap {
+    width: min(1320px, calc(100% - var(--rail) - 56px));
+    margin-left: max(calc(var(--rail) + 28px), calc((100% - 1320px + var(--rail)) / 2));
+  }
+  .ready .grid {
+    grid-template-columns: minmax(0, 1fr) clamp(262px, 23vw, 326px);
+  }
+  .collapsed {
+    --rail: 68px;
+  }
+  .collapsed #menu span {
+    display: none;
+  }
+}
+@media (max-width: 1099px) {
+  body:not(.mobileMenu) #menu {
+    display: none;
+  }
+  #menu {
+    box-shadow: 0 20px 60px #071d1840;
+  }
+}
+#toolbar {
+  flex-wrap: wrap;
+  padding: 0 20px 14px;
+  gap: 4px;
+}
+#toolbar:empty {
+  display: none;
+}
+#toolbar button {
+  font-size: 12px;
+  padding: 4px 7px;
+}
+#toolbar small {
+  width: 100%;
+  margin-bottom: 4px;
+}
+#roadState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffdd94;
+  font-weight: 600;
+  font-size: 12px;
+  margin-top: 8px;
+}
+#roadState:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#moon {
+  display: none;
+}
+.night #moon {
+  display: block;
+}
+.night #sky stop:first-child {
+  stop-color: #15384c;
+}
+.night #sky stop:last-child {
+  stop-color: #496677;
+}
+.night .scenery {
+  mask-image: linear-gradient(to right, transparent, #000 28%);
+}
+.night .scenery > path {
+  filter: saturate(0.8) brightness(0.85);
+}
+.offline .scenery {
+  filter: grayscale(0.75) opacity(0.55);
+}
+.caution #roadState {
+  color: #ffbf82;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .moving #truck {
+    animation: travel 3.5s ease-in-out infinite alternate;
+  }
+  @keyframes travel {
+    to {
+      transform: translate(435px, 128px) rotate(6deg);
+    }
+  }
+  .loading {
+    background: linear-gradient(90deg, var(--paper), var(--soft), var(--paper));
+    background-size: 200%;
+    animation: shine 1.5s infinite;
+  }
+  @keyframes shine {
+    to {
+      background-position: -200%;
+    }
+  }
+}
+.parked #truck {
+  transform: translate(384px, 118px) rotate(3deg);
+}
+.arrived #truck {
+  transform: translate(450px, 134px) rotate(4deg);
+}
+#rows.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+.tiles .line {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  align-content: start;
+  gap: 8px;
+}
+.tiles .file {
+  flex-basis: 100%;
+}
+.tiles img {
+  width: 100%;
+  height: 105px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+#rows .line .file small {
+  white-space: normal;
+}
+#rows .line .file {
+  min-width: 132px;
+}
+#rows input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+#rows .job > .badge {
+  margin-right: 2px;
+}
+#rows .entry {
+  padding: 18px 22px;
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.entry .tools,
+.entry .spread {
+  flex-wrap: wrap;
+}
+.entry strong {
+  font-size: 15px;
+}
+#rows .entry small {
+  display: block;
+}
+#rows .entry .track {
+  height: 10px;
+}
+#rows .entry button {
+  white-space: normal;
+}
+.compact #rows :is(.job, .line, .entry) {
+  padding: 10px 14px;
+  gap: 7px;
+}
+.compact .badge {
+  display: none;
+}
+#dialog {
+  max-height: 90dvh;
+  overflow: auto;
+}
+#dialog.drawer {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 18px 0 0 18px;
+}
+#form .tools {
+  flex-wrap: wrap;
+}
+#form .tools button {
+  white-space: normal;
+}
+#form .info {
+  max-height: 32vh;
+  overflow: auto;
+}
+#problem:not(:empty) {
+  font-size: 13px;
+  color: var(--ochre);
+  padding: 10px;
+  background: var(--sand);
+  border-radius: 10px;
+}
+#form pre {
+  white-space: pre-wrap;
+  margin: 8px 0;
+  word-break: break-word;
+  font-size: 12px;
+}
+#results button {
+  text-align: left;
+  justify-content: start;
+  white-space: normal;
+  word-break: break-word;
+}
+#results {
+  max-height: 50vh;
+  overflow: auto;
+  display: grid;
+}
+#notice {
+  z-index: 5;
+}
+#rows .warn {
+  border-radius: 0;
+}
+#rows .chart {
+  display: flex;
+  height: 98px;
+  gap: 4px;
+  align-items: end;
+}
+.chart i {
+  background: var(--accent);
+  flex: 1;
+  border-radius: 5px 5px 0 0;
+  max-width: 40px;
+}
+@media (max-width: 690px) {
+  #quick {
+    min-width: 0;
+  }
+  #quick kbd,
+  .sample,
+  .job .badge {
+    display: none;
+  }
+  header .wrap {
+    padding: 10px 0;
+    gap: 4px;
+  }
+  header .brand {
+    font-size: 17px;
+    gap: 5px;
+  }
+  header .brand svg {
+    width: 28px;
+  }
+  header .tools {
+    gap: 0;
+  }
+  #menu {
+    height: 80dvh;
+  }
+  .job .progress {
+    max-width: none;
+  }
+  .job {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+  #toolbar {
+    padding: 0 14px 14px;
+  }
+  #searchbar {
+    flex-wrap: wrap;
+  }
+  #form {
+    gap: 14px;
+  }
+  #dialog {
+    padding: 20px;
+  }
+  #rows .line {
+    gap: 8px;
+  }
+}
+@media (max-width: 390px) {
+  #prefs {
+    display: none;
+  }
+  .brand svg {
+    display: none;
+  }
+}
+#filterSource {
+  flex: 1;
+  min-width: 110px !important;
+}
+#browseTools {
+  margin-top: -6px;
+}

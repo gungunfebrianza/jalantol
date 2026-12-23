@@ -15,7 +15,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-fn road_icon() -> Result<Icon> {
+pub(crate) fn road_icon() -> Result<Icon> {
     let mut rgba = Vec::with_capacity(32 * 32 * 4);
     for y in 0..32i32 {
         for x in 0..32i32 {

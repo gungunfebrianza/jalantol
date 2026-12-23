@@ -1,5 +1,7 @@
 mod client;
 mod devices;
+#[cfg(feature = "drive")]
+mod drive;
 mod files;
 mod server;
 #[cfg(feature = "tray")]
@@ -22,6 +24,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Connect Google Drive or run the owner-only backup dashboard.
+    #[cfg(feature = "drive")]
+    #[command(subcommand)]
+    Drive(drive::Action),
     /// Discover peers by name using the Tailscale CLI.
     Devices,
     /// Share one folder until Ctrl+C. Local preview by default.
@@ -130,6 +136,8 @@ fn key(server: bool) -> Result<String> {
 fn main() -> Result<()> {
     use client::Peer;
     match Cli::parse().action {
+        #[cfg(feature = "drive")]
+        Action::Drive(action) => drive::run(action),
         Action::Devices => devices::show(),
         Action::Serve {
             folder,

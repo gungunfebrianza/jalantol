@@ -60,7 +60,7 @@ pub fn validate(rel: &str) -> Result<()> {
     Ok(())
 }
 
-fn regular(m: &Metadata) -> bool {
+pub(crate) fn regular(m: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

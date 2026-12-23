@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive uploads · Jalantol concept</title>
+<style>
+:root{--paper:#f6f7f3;--card:#fff;--ink:#162f2a;--hint:#61736d;--line:#e1e7e2;--accent:#106b53;--soft:#e5f4ec;--sand:#fff1d7;--ochre:#855207;--track:#e9eee9;--shadow:0 2px 4px #12393005,0 8px 24px #12393004}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 'Segoe UI',system-ui,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}h1{font-size:32px;line-height:1.22;letter-spacing:-1.45px}h2{font-size:18px;letter-spacing:-.55px}h3{font-size:15px;letter-spacing:-.18px}
+button,input,select{font:inherit;color:inherit}button,select{cursor:pointer}
+button,.pill{display:inline-flex;gap:8px;align-items:center;justify-content:center;font-weight:600;white-space:nowrap}
+button{background:transparent;border:1px solid transparent;border-radius:10px;padding:9px 13px;transition:background .16s}
+button:hover{background:var(--paper)}button:disabled{cursor:default;opacity:.52}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #64c29b;outline-offset:2px}
+[hidden]{display:none!important}svg.i{width:18px;height:18px;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
+.primary{background:#08664f;color:#fff;padding:12px 19px;box-shadow:0 2px 5px #003e2217}.primary:hover{background:#084c3b}
+.outline,select,input{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 12px}
+.muted,small{color:var(--hint)}small{font-size:13px}.pill{border-radius:30px;font-size:12px;padding:4px 10px;background:var(--soft);color:var(--accent);gap:6px}
+.flex,.spread,.stack,.brand,nav,.tools{display:flex;align-items:center;gap:12px}.spread{justify-content:space-between}.stack{align-items:stretch;flex-direction:column;gap:18px}.tools{gap:6px}
+.wrap{width:min(1136px,92%);margin:auto}
+header{border-bottom:1px solid var(--line);background:var(--card)}
+.brand{font-weight:740;font-size:22px;letter-spacing:-.9px;gap:9px}
+nav{margin-right:auto;margin-left:38px;gap:24px}
+nav button{border:0;border-radius:0;height:72px;padding:0 4px;color:var(--hint);border-bottom:3px solid transparent}
+nav button.active{border-color:var(--accent);color:var(--accent)}
+.sample{font-weight:500;border:1px solid var(--line);background:var(--paper);color:var(--hint)}
+.square{width:36px;height:36px;padding:0;border-radius:10px}
+.heading{margin:34px 0 22px}.heading p{margin-top:5px}
+.hero{position:relative;isolation:isolate;background:#093f36;border-radius:20px;overflow:hidden;color:#fff;margin-bottom:22px;box-shadow:var(--shadow)}
+.scenery{position:absolute;right:0;bottom:0;height:100%;width:62%;z-index:-1}
+.storage{width:42%;padding:28px 0 28px 32px}.storage .flex{font-size:15px;font-weight:600;gap:10px}.storage p{font-size:14px;color:#d4e8db}
+.amount{display:flex;align-items:baseline;gap:10px;font-size:18px;color:#c2dbcf;margin:9px 0 15px}.amount b{font-size:40px;letter-spacing:-1.6px;line-height:1.15;color:white}
+.track{height:7px;background:var(--track);border-radius:10px;overflow:hidden}.track div{height:100%;background:var(--accent);border-radius:inherit;transition:width .35s}
+.hero .track{background:#ffffff36;margin-bottom:8px}.hero .track div{background:#ffcc69}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 322px;gap:22px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);overflow:hidden}
+.pad{padding:21px 23px}
+.counter{font-weight:600;display:inline-block;border-radius:7px;padding:1px 7px;color:var(--hint);font-size:12px;background:var(--paper)}
+.tiny{padding:6px 10px;font-size:13px}.tiny .i{width:16px;height:16px}
+.tabs{display:flex;gap:5px;flex-wrap:wrap;margin:0 22px 17px}.tabs button{padding:6px 11px;color:var(--hint);font-size:13px;border-radius:8px}.tabs button.active{background:var(--soft);color:var(--accent)}
+.job,.line{padding:20px 23px;border-top:1px solid var(--line);display:flex;gap:15px;align-items:center}
+.badge{width:44px;height:44px;display:grid;place-items:center;border-radius:13px;flex:none;background:#e4f4ed;color:#147556}
+.badge .i{width:23px;height:23px}.purple{background:#efeafe;color:#694baa}.blue{background:#e7f1ff;color:#3566b4}.orange{background:#fff1d8;color:#9c6418}
+.grow{min-width:0;flex:1}.grow strong,.grow small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.grow small{margin-top:3px}
+.file{flex:1.1;min-width:0;display:block;text-align:left;padding:2px 0;overflow:hidden;border:0}
+.file:hover{background:transparent;color:var(--accent);text-decoration:underline}
+.progress{flex:1;min-width:152px}.progress .spread{margin-bottom:8px;font-size:12px;color:var(--hint);gap:4px}.progress b{color:var(--accent);font-size:13px}
+.job .square{border:1px solid var(--line);border-radius:50%}.job .square .i{width:16px}
+.warn{background:var(--sand);color:var(--ochre)}.warn:hover{background:#ffdf9d;color:#744715}
+.review .track div{background:#e9a539}.paused .track div{background:#a8b6b0}.paused .progress b{color:var(--hint)}.review .progress b{color:var(--ochre)}
+.job .tools{width:73px;justify-content:flex-end}
+.stat{font-weight:650;font-size:28px;letter-spacing:-1px;margin:12px 0 0}.stat small{font-size:16px;font-weight:500;letter-spacing:0}
+.graph{width:100%;height:64px;display:block;margin:4px 0 6px}
+.action{padding:4px 6px;font-size:13px;color:var(--accent)}.aside .track{margin:14px 0 10px}.aside p{font-size:13px;color:var(--hint);margin-top:9px}
+.device{display:flex;gap:10px;align-items:center;font-size:13px;margin-top:16px}.device .i{color:var(--hint)}
+.dot{width:7px;height:7px;display:inline-block;border-radius:50%;background:#22a978}
+footer{padding:24px 0 36px;font-size:13px;color:var(--hint)}
+.empty{text-align:center;padding:45px 24px;border-top:1px solid var(--line);color:var(--hint)}
+dialog{border:1px solid var(--line);border-radius:20px;width:min(460px,94%);padding:26px;color:var(--ink);background:var(--card);box-shadow:0 24px 80px #051d1850}
+dialog::backdrop{background:#0c262469;backdrop-filter:blur(3px)}
+dialog h2{font-size:22px}dialog label{display:grid;font-weight:600;gap:6px}dialog input,dialog select{width:100%;font-weight:400;padding:11px}dialog .stack{margin-top:18px}
+.info{border-radius:12px;background:var(--paper);padding:16px;overflow-wrap:anywhere}.info small{display:block;margin-top:6px}
+#notice{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);padding:12px 18px;border-radius:12px;background:#173f36;color:white;box-shadow:var(--shadow);width:max-content;max-width:90%}
+@media(max-width:1070px){.grid{grid-template-columns:minmax(0,1fr) 270px;gap:15px}.pad,.job,.line{padding:18px}.tabs{margin-left:15px}.job{gap:10px}.storage{width:45%}.scenery{width:56%}}
+@media(max-width:905px){.grid{display:block}.aside{display:grid;grid-template-columns:1fr 1fr;margin-top:18px}.aside section:last-child{grid-column:1/-1}nav{margin-left:4px;gap:10px}.storage{width:48%;padding:22px}.storage .amount b{font-size:32px}.amount{font-size:15px}.scenery{width:53%}}
+@media(max-width:690px){header .wrap{flex-wrap:wrap;padding-top:12px;gap:5px}nav{width:100%;order:3;justify-content:space-around;margin:0}nav button{height:48px;font-size:13px}.heading{margin:22px 0 16px}h1{font-size:25px}.heading p{display:none}.primary{padding:10px 12px;font-size:13px}.storage{width:100%;padding:20px 20px 105px}.scenery{width:100%;height:112px;mask-image:linear-gradient(transparent,#000 35%)}.hero{margin-bottom:14px}.job{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px}.job .progress{grid-area:2/1/3/4}.job .tools{grid-area:1/3}.badge{width:38px;height:38px}.tabs{gap:2px;margin:0 12px 12px}.tabs button{font-size:12px;padding:6px 8px}.aside{display:flex}.pad,.line,.job{padding:16px}.sample{font-size:11px}.line{flex-wrap:wrap}.line .grow{min-width:145px}footer.spread{align-items:start;flex-direction:column}.hero .amount{margin:7px 0}.heading .i{width:16px}h2{font-size:16px}.brand{font-size:20px}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--paper:#101d1b;--card:#182825;--ink:#f3f8f6;--hint:#adbfbb;--line:#30423f;--accent:#7addb7;--soft:#234438;--track:#354a44;--sand:#493614;--ochre:#ffcd72}.primary{background:#16785d}.primary:hover{background:#19674f}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<header><div class="wrap spread">
+<div class="brand"><svg width="35" height="35" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#075847"/><path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/><path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/></svg>Jalantol</div>
+<nav aria-label="Drive"><button data-tab="Transfers">Transfers</button><button data-tab="Schedules">Schedules</button><button data-tab="History">History</button></nav>
+<div class="tools"><span class="pill sample">Demo data</span><button class="square" title="Upload settings" aria-label="Upload settings" data-icon="settings" id="prefs"></button></div>
+</div></header>
+<main class="wrap">
+<div class="heading spread"><div><h1 id="title">Drive uploads</h1><p class="muted" id="subtitle">Manage uploads from your devices to Google Drive.</p></div><button class="primary" id="new" data-icon="plus">New upload</button></div>
+<section class="hero">
+<div class="storage"><div class="flex"><svg viewBox="0 0 28 25" width="24" height="22" aria-hidden="true"><path fill="#49b769" d="M9 1h10L5 25 0 16z"/><path fill="#ffcc42" d="M9 1h10l9 15H18z"/><path fill="#659fff" d="M10 16h18l-5 9H5z"/><path fill="#047b53" d="M9 1h10l-5 8z"/><path fill="#3466c4" d="M0 16h10l-5 9z"/><path fill="#ed6857" d="M18 16h10l-5 9z"/></svg>Google Drive</div>
+<div class="amount"><b id="used">6.42 TB</b>of 20 TB used</div>
+<div class="track"><div id="space"></div></div><p id="free"></p></div>
+<svg class="scenery" aria-hidden="true" viewBox="0 0 720 204" preserveAspectRatio="none">
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#92d7cd"/><stop offset=".68" stop-color="#ffebb3"/></linearGradient>
+ <linearGradient id="fade"><stop stop-color="#093f36"/><stop offset="1" stop-color="#093f36" stop-opacity="0"/></linearGradient>
+ <path id="pine" d="M0 0h-10l6-12h-5l6-12h-4l7-17 7 17H3l6 12H4L10 0Z"/>
+ <g id="trees"><use href="#pine" transform="scale(.75)"/><use href="#pine" transform="translate(16) scale(1.25)"/><use href="#pine" transform="translate(34) scale(.9)"/><use href="#pine" transform="translate(50) scale(.65)"/></g>
+</defs>
+<rect width="720" height="204" fill="url(#sky)"/>
+<circle cx="481" cy="74" r="55" fill="#fff5c3" opacity=".68"/><circle cx="481" cy="74" r="42" fill="#ffbb4f"/>
+<path d="M327 37h42m-15 8h43m159 3h77m-43-8h55M277 63h29" stroke="#fff9dc" stroke-width="4" stroke-linecap="round"/>
+<path d="M392 24q6-1 9 4 3-6 10-6m4 13q4-2 7 2 2-4 8-5" stroke="#296458" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+<path fill="#91bf98" d="M0 76 200 56l36 12 45-14 81 30 41-12 77 37 111-49 42 10 87-44v178H0z"/>
+<path fill="#4b9480" d="M0 62 194 36l110 53 66 6 71 21 99-14 104-39 76 7v134H0z"/>
+<path fill="#237966" d="M0 30q102-9 240 44t188 49q151-6 194-32t98-14v127H0z"/>
+<path fill="#b2ce77" d="M0 90q339 53 516 28t204-16v102H0z"/>
+<path fill="#6dac60" d="M170 104q126 20 236 100H120zm550-4q-223 22-265 59l-115 45h380z"/>
+<g fill="#327658"><use href="#trees" transform="translate(302 125) scale(.6)"/><use href="#trees" transform="translate(523 122) scale(.52)"/><use href="#trees" transform="translate(559 119) scale(.8)"/></g>
+<path fill="#18624d" d="M0 70q221 3 340 85l108 49H0zm720 17q-99 5-244 89l-81 28h325z"/>
+<g fill="#0b4d40"><use href="#trees" transform="translate(591 148) scale(1.32)"/><use href="#trees" transform="translate(651 135) scale(1.95)"/><use href="#trees" transform="translate(201 126) scale(1.4)"/></g>
+<path fill="#093f36" d="M0 0h94q45 12 97 76t181 128H0zm720 115q-115 9-212 89h212z"/>
+<g fill="#093f36"><use href="#trees" transform="translate(110 97) scale(1.75)"/><use href="#trees" transform="translate(185 129) scale(1.6)"/><use href="#trees" transform="translate(247 168) scale(1.6)"/><use href="#trees" transform="translate(581 182) scale(1.25)"/></g>
+<path fill="#ffd98c" d="M434 124q-145 8-144 80h275q-57-32-145-43t-3-36z"/>
+<path fill="#30494a" d="M434 124q-137 11-124 80h235q-46-28-129-41t5-38z"/>
+<path d="M420 204C292 152 391 127 432 124" fill="none" stroke="#ffe6a1" stroke-width="3" stroke-dasharray="26 14 16 12 9 9 6 7 3 6 3 7"/>
+<g transform="translate(417 121) rotate(5)">
+ <ellipse cx="49" cy="56" rx="54" ry="6" fill="#122d2a" opacity=".55"/>
+ <rect x="6" y="8" width="58" height="42" rx="5" fill="#ffca56"/>
+ <path fill="#db8933" d="M6 14q0-6 5-6h12v41H6z"/>
+ <path fill="#ffeead" d="M10 8h48l6 4H21z"/>
+ <path fill="#e4a348" d="M6 45h57v6H6z"/>
+ <path fill="#f49137" d="M66 20h15l13 15v15H66z"/>
+ <path fill="#143e39" d="M69 23h11l9 12H69z"/>
+ <path stroke="#87d4c9" stroke-width="3" d="M72 25h7l6 8"/>
+ <rect x="2" y="47" width="95" height="5" rx="2" fill="#163e39"/>
+ <rect x="91" y="40" width="5" height="5" rx="1" fill="#fff6af"/>
+ <rect x="4" y="39" width="4" height="6" fill="#dc5528"/>
+ <circle cx="24" cy="51" r="9" fill="#142f30"/><circle cx="24" cy="51" r="4" fill="#aecac1"/>
+ <circle cx="78" cy="51" r="9" fill="#142f30"/><circle cx="78" cy="51" r="4" fill="#aecac1"/>
+ <g transform="translate(33 17) scale(.69)"><rect width="34" height="34" rx="9" fill="#075847"/><path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/><path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/></g>
+</g>
+<rect width="230" height="204" fill="url(#fade)"/></svg>
+</section>
+<div class="grid">
+<section class="card"><div class="spread pad"><div class="flex"><h2 id="section">Upload queue</h2><span id="number" class="counter"></span></div>
+<button id="pause" class="tiny outline"></button></div>
+<div class="tabs" id="filters"></div><div id="rows"></div></section>
+<aside class="stack aside">
+<section class="card pad">
+<div class="spread"><h3>Upload speed</h3><button class="action" id="cap"></button></div>
+<div class="stat"><span id="speed"></span> <small>MB/s</small></div>
+<svg viewBox="0 0 280 66" class="graph" preserveAspectRatio="none" aria-label="Simulated speed over the last minute" role="img">
+<defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="#26b788" stop-opacity=".32"/><stop offset="1" stop-color="#26b788" stop-opacity=".02"/></linearGradient></defs>
+<path d="M0 17H280M0 39H280M0 61H280" stroke="var(--line)" stroke-dasharray="4 4" fill="none"/>
+<path id="area" fill="url(#shade)"/><path id="curve" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round" fill="none"/></svg>
+<div class="spread"><small>60s ago</small><small>Now</small></div>
+</section>
+<section class="card pad">
+<div class="spread"><h3>Daily budget</h3><button class="action" id="limit">Edit</button></div>
+<div class="track"><div id="budgetBar"></div></div>
+<div class="spread"><strong id="spent"></strong><small id="budget"></small></div>
+<p id="budgetNote">Your limit across all three devices.</p>
+</section>
+<section class="card pad"><div class="spread"><h3>Source devices</h3><span class="pill">3 online</span></div><div id="machines"></div></section>
+</aside></div>
+<footer class="spread"><span>Interactive prototype · Sample files only · No connection to Google</span><button class="action" id="reset">Reset demo</button></footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle"><div class="spread"><h2 id="dialogTitle"></h2><button class="square" aria-label="Close" data-icon="close" id="close"></button></div><form id="form" class="stack"></form></dialog>
+<div hidden id="notice" role="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+const shapes={
+plus:'M12 5v14M5 12h14', close:'M5 5l14 14M19 5 5 19',
+pause:'M8 5v14m8-14v14',play:'M6 4l13 8L6 20Z',
+settings:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h4m4 0h10M6 4h4v4H6zM14 10h4v4h-4zM7 16h4v4H7z',
+film:'M3 5h18v14H3zM7 5v14M17 5v14M3 10h4m10 0h4M3 14h4m10 0h4',
+data:'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+folder:'M2 6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
+photo:'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M14 8a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+pc:'M2 4h20v13H2zM12 17v4m-4 0h8',mac:'M4 5h16v12H4zM2 20h20',
+spark:'M3 4h18v7H3zM3 14h18v7H3zM6 7.5h1m-1 10h1',
+check:'M5 12l4 4 10-10',arrow:'M5 12h14m-6-6 6 6-6 6',clock:'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 7v5l4 2'};
+const icon=name=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+shapes[name]+'"/></svg>';
+document.querySelectorAll('[data-icon]').forEach(b=>b.insertAdjacentHTML('afterbegin',icon(b.dataset.icon)));
+const devices=['Windows PC','DGX Spark','MacBook Pro'];
+const sources=[
+  ['Bromo footage',0,84,0,186,'film','purple'],['Training data',1,120,0,42,'data',''],
+  ['Lightroom exports',2,18,0,258,'photo','blue'],['Project files',0,7.2,0,99,'folder','orange'],
+  ['Drone originals',0,65,3.2,132,'film','purple'],['Studio audio',0,21,0,34,'folder','orange'],
+  ['Model checkpoints',1,96,16,6,'data',''],['Evaluation sets',1,42,4,18,'data',''],
+  ['Camera roll',2,13.7,1.2,326,'photo','blue'],['Design exports',2,5.3,0,71,'folder','orange']
+].map(([name,device,size,skip,files,kind,color],id)=>({id,name,device,size,skip,files,kind,color}));
+const make=(i,state,done=0)=>({...sources[i],state,done,total:sources[i].size-sources[i].skip,dest:'My Drive / Jalantol / '+devices[sources[i].device]});
+let jobs=[make(0,'active',54.6),make(1,'active',45.6),make(2,'waiting'),make(3,'review',2.1)];
+let schedules=[{...make(6,'scheduled'),when:'Every night at 01:00'}];
+let history=[make(9,'finished',5.3)];
+let budget=600,used=218,speed=40,paused=false,tab='Transfers',filter='All',tick=0;
+let series=[6,8,13,9,8,9,8,10,18,19,15,20,21,15,17,17,24,22,23,22,21,20,16,19,17,18,19,25,22,24,26,27,23,22,25,24,21,20,18,19,17,22,23,23,25,27,26,29,28,29,28,27,25,27,23,23,26,24,25,24.8];
+let noticeTimer;
+function notify(msg){$('notice').textContent=msg;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,4000)}
+function updateQueue(){
+ if(paused || used>=budget)return;
+ let count=jobs.filter(j=>j.state==='active').length;
+ for(const j of jobs)if(count<2&&j.state==='waiting'){j.state='active';count++}
+}
+function state(j){return ['active','waiting'].includes(j.state)?(paused?'paused':used>=budget?'budget':j.state):j.state}
+function rates(){
+ const active=jobs.filter(j=>state(j)==='active');
+ const mb=Math.min(speed,24.8+Math.sin(tick/3)*2.8);
+ const split=active.length===2?[.58,.42]:[1];
+ jobs.forEach(j=>j.rate=active.includes(j)?mb*split[active.indexOf(j)]:0);
+ return active.length?mb:0;
+}
+function amount(g){return Number(g.toFixed(1))+' GB'}
+function eta(sec){const m=Math.ceil(sec/60);return m>=60?Math.floor(m/60)+'h '+(m%60)+'m':m+' min'}
+function renderStats(rate){
+ const tb=6.42+(used-218)/1000;
+ $('used').textContent=tb.toFixed(2)+' TB';$('space').style.width=tb*5+'%';
+ $('free').textContent=(20-tb).toFixed(2)+' TB available';
+ $('speed').textContent=rate.toFixed(1);$('cap').textContent='Limit '+speed+' MB/s';
+ const curve=series.map((v,i)=>(i?'L':'M')+(i*280/59).toFixed(2)+' '+(62-v*1.94).toFixed(2)).join('');
+ $('curve').setAttribute('d',curve);$('area').setAttribute('d',curve+'L280 66H0Z');
+ $('budgetBar').style.width=Math.min(100,100*used/budget)+'%';$('spent').textContent=amount(used)+' sent';$('budget').textContent=budget+' GB limit';
+ $('budgetNote').textContent=used>=budget?'Budget reached. Uploads are on hold.':amount(budget-used)+' left across all three devices.';
+}
+const colors=j=>'<div class="badge '+j.color+'">'+icon(j.kind)+'</div>';
+function describe(j){
+ const st=state(j);
+ return st==='active'?[j.rate.toFixed(1)+' MB/s',eta((j.total-j.done)*1000/j.rate)+' left']:
+ st==='review'?['File changed','Check source']:st==='budget'?['On hold','Daily limit']:
+ st==='paused'?['Paused',amount(j.done)+' sent']:['Queued',amount(j.total)];
+}
+function queueRow(j){
+ const st=state(j), pct=Math.floor(j.done*100/j.total),[a,b]=describe(j);
+ let action=st==='review'?'<button class="tiny warn" data-act="review">Review</button>':
+  st==='budget'?'<button class="action" data-act="budget">Edit limit</button>':
+  st==='waiting'?'<button class="tiny outline" data-act="hold">Hold</button>':
+  '<button class="square" data-act="toggle" aria-label="'+(st==='paused'?'Resume ':'Pause ')+j.name+'" '+(paused?'disabled':'')+'>'+icon(st==='paused'?'play':'pause')+'</button>';
+ return '<div class="job '+st+'" data-job="'+j.id+'">'+colors(j)+
+ '<button class="grow file" data-act="details"><strong>'+j.name+'</strong><small>'+devices[j.device]+' · <span id="done'+j.id+'">'+amount(j.done)+'</span> / '+amount(j.total)+'</small></button>'+
+ '<div class="progress"><div class="spread"><b id="rate'+j.id+'">'+a+'</b><span id="eta'+j.id+'">'+b+'</span></div><div class="track"><div id="track'+j.id+'" style="width:'+pct+'%"></div></div></div>'+
+ '<div class="tools">'+action+'</div></div>';
+}
+const filters=['All','Uploading','Waiting','Review'];
+function matches(j){return filter==='All'||(filter==='Uploading'?state(j)==='active':filter==='Review'?j.state==='review':!['active','review'].includes(state(j)))}
+function render(){
+ updateQueue();renderStats(rates());
+ const queue=tab==='Transfers',scheduled=tab==='Schedules';
+ document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-pressed',b.dataset.tab===tab)});
+ $('title').textContent=queue?'Drive uploads':tab;
+ $('subtitle').textContent=queue?'Manage uploads from your devices to Google Drive.':scheduled?'Plan recurring uploads for quiet hours.':'Check where each completed upload landed.';
+ $('section').textContent=queue?'Upload queue':scheduled?'Scheduled folders':'Completed uploads';
+ $('new').innerHTML=icon('plus')+(scheduled?'New schedule':'New upload');
+ $('pause').hidden=!queue||!jobs.length;
+ $('pause').innerHTML=icon(paused?'play':'pause')+(paused?'Resume all':'Pause all');
+ $('filters').hidden=!queue;
+ $('filters').innerHTML=filters.map(f=>'<button class="'+(filter===f?'active':'')+'" aria-pressed="'+(filter===f)+'" data-filter="'+f+'">'+f+(f==='Review'?' ('+jobs.filter(j=>j.state==='review').length+')':'')+'</button>').join('');
+ const list=queue?jobs.filter(matches):scheduled?schedules:history;
+ $('number').textContent=list.length;
+ $('rows').innerHTML=list.map(j=>queue?queueRow(j):'<div class="line" data-job="'+j.id+'">'+colors(j)+'<div class="grow"><strong>'+j.name+'</strong><small>'+devices[j.device]+' · '+(scheduled?j.when:amount(j.total))+'</small><small>'+j.dest+'</small></div>'+(scheduled?'<button class="outline tiny" data-act="run">Run now</button><button class="action" data-act="remove">Remove</button>':'<span class="pill">'+icon('check')+' Verified</span>')+'</div>').join('')||'<p class="empty">'+(queue?'No uploads in this view.':scheduled?'No scheduled folders.':'No completed uploads.')+'</p>';
+ $('machines').innerHTML=devices.map((d,i)=>'<div class="device">'+icon(['pc','spark','mac'][i])+d+'<span style="margin-left:auto" class="dot"></span></div>').join('');
+}
+$('filters').onclick=e=>{if(e.target.dataset.filter){filter=e.target.dataset.filter;render()}};
+function go(t){tab=t;filter='All';render()}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+$('pause').onclick=()=>{paused=!paused;filter='All';render()};
+$('reset').onclick=()=>location.reload();
+function modal(title,body,submit,action){
+ $('dialogTitle').textContent=title;
+ $('form').innerHTML=body+'<button class="primary" type="submit">'+submit+'</button>';
+ $('form').onsubmit=e=>{e.preventDefault();$('dialog').close();action();render()};
+ $('dialog').showModal();
+}
+$('close').onclick=()=>$('dialog').close();
+function settings(){
+ modal('Upload settings','<label>Combined speed limit (MB/s)<input id="speedInput" type="number" min="1" max="1000" value="'+speed+'" required></label>'+
+ '<label>Daily upload budget (GB)<input id="daily" type="number" min="1" max="20000" value="'+budget+'" required></label>'+
+ '<div class="info">Jalantol budget · '+amount(used)+' sent today<small>This is your own cap, not Google’s remaining allowance. Set a lower limit to pause uploads now. Demo changes reset on reload.</small></div>','Apply to all devices',()=>{
+ speed=Number($('speedInput').value);budget=Number($('daily').value);notify('Demo limits updated')
+ });
+}
+$('limit').onclick=$('cap').onclick=$('prefs').onclick=settings;
+function addJob(){
+ const schedule=tab==='Schedules';
+ modal(schedule?'New schedule':'New upload',
+ '<label>Source device<select id="source">'+devices.map((d,i)=>'<option value="'+i+'">'+d+'</option>').join('')+'</select></label>'+
+ '<label>Sample folder<select id="folder"></select></label><label>Destination<select id="destination"></select></label>'+
+ '<label>When<select id="when">'+(schedule?'':'<option>Now</option>')+'<option>Every night at 01:00</option><option>Sundays at 02:00</option></select></label><div id="preview" class="info"></div>',
+ 'Queue upload',()=>{
+ const j=make(+$('folder').value,'waiting');j.dest=$('destination').value;
+ if($('when').value==='Now'){jobs.push(j);go('Transfers');notify('Added to demo queue')}
+ else{j.when=$('when').value;schedules.push(j);go('Schedules');notify('Demo schedule added')}
+ });
+ const options=()=>{
+ const i=+$('source').value;
+ $('folder').innerHTML=sources.filter(s=>s.device===i).map(s=>'<option value="'+s.id+'">'+s.name+'</option>').join('');
+ $('destination').innerHTML=[devices[i],'Studio archive','Inbox'].map(d=>'<option>My Drive / Jalantol / '+d+'</option>').join('');
+ };
+ const preview=()=>{
+ const s=sources[+$('folder').value],now=$('when').value==='Now';
+ const exists=(now?jobs:schedules).some(j=>j.id===s.id);
+ const size=s.size-s.skip;
+ $('preview').innerHTML='<strong>'+amount(size)+' to upload</strong> · '+s.files+' files scanned<small>'+amount(s.skip)+' identical data skipped. Originals stay on '+devices[s.device]+'.</small>'+
+ (exists?'<small>This folder is already '+(now?'in the queue.':'scheduled.')+'</small>':size>budget-used?'<small>Exceeds today’s remaining budget. The rest will wait.</small>':'');
+ const submit=$('form').querySelector('button');
+ submit.disabled=exists;submit.textContent=now?'Queue upload':'Save schedule';
+ };
+ $('source').onchange=()=>{options();preview()};
+ $('when').onchange=$('folder').onchange=preview;
+ options();
+ const first=Array.from($('folder').options).find(o=>!(schedule?schedules:jobs).some(j=>j.id===+o.value));
+ if(first)$('folder').value=first.value;
+ preview();
+}
+$('new').onclick=addJob;
+$('rows').onclick=e=>{
+ const button=e.target.closest('[data-act]');if(!button)return;
+ const action=button.dataset.act,id=+button.closest('[data-job]').dataset.job;
+ const j=(tab==='Schedules'?schedules:jobs).find(j=>j.id===id);
+ if(action==='remove')schedules=schedules.filter(s=>s!==j);
+ if(action==='run'){
+ if(jobs.some(q=>q.id===id))return notify('Already in the queue');
+ jobs.push({...j,state:'waiting'});go('Transfers');return;
+ }
+ if(action==='budget')return settings();
+ if(action==='toggle'||action==='hold'){j.state=j.state==='paused'?'waiting':'paused';filter='All'}
+ if(action==='review'||action==='details'){
+ const detail='<div class="info"><strong>'+devices[j.device]+' / '+j.name+'</strong><small>To '+j.dest+' / '+j.name+'</small><small>'+amount(j.done)+' of '+amount(j.total)+' transferred</small></div>';
+ if(j.state==='review')return modal('Source changed',detail+'<p>Studio.blend changed during upload. Restart that file from its latest version and keep the previous Drive copy. Other files keep their progress.</p>','Queue latest version',()=>{j.state='waiting';filter='All';notify('Latest version queued')});
+ return modal(j.name,detail+'<p class="muted">This demo simulates resumable uploads. Your original files stay on the source device.</p>','Back to queue',()=>{});
+ }
+ render();
+};
+render();
+setInterval(()=>{
+ tick++;
+ const rate=rates(),remaining=budget-used;
+ let changed=false;
+ for(const j of jobs){
+ if(!j.rate)continue;
+ const delta=Math.max(0,Math.min(j.total-j.done,j.rate/1000,remaining*j.rate/rate));
+ j.done+=delta;used+=delta;
+ if(j.total-j.done<1e-8){j.state='finished';history.unshift(j);changed=true;continue}
+ if(tab==='Transfers'&&$('rate'+j.id)){
+ const [a,b]=describe(j);
+ $('rate'+j.id).textContent=a;$('eta'+j.id).textContent=b;$('done'+j.id).textContent=amount(j.done);$('track'+j.id).style.width=(j.done*100/j.total)+'%';
+ }
+ }
+ series.shift();series.push(rate);
+ if(changed||remaining>0&&budget-used<1e-8){
+ if(Math.abs(budget-used)<1e-8)used=budget;
+ jobs=jobs.filter(j=>j.state!=='finished');render()
+ }else renderStats(rate);
+},1000);
+</script></body></html>

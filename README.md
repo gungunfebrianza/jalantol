@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#google-drive">Google Drive</a> ·
   <a href="#get-jalantol">Get Jalantol</a> ·
   <a href="#file-transfers">File transfers</a> ·
   <a href="#folder-sync">Folder sync</a> ·
@@ -49,6 +50,23 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 **Write access applies to the whole share.** Browser uploads and `send` refuse duplicate names, but anyone with the key and network access can replace files through sync. Share a dedicated inbox if you only want to receive files there.
 
+## Google Drive
+
+Jalantol 0.4 includes a **Drive backup dashboard** with encrypted local catalogs, resumable transfers and folder snapshots. Each agent uploads directly to Google. The coordinator manages the queue, schedules, storage insights and a shared bandwidth and daily budget. File-sharing keys do not grant Drive access.
+
+![Jalantol Drive dashboard showing paused transfers and storage information from the local simulator](docs/drive/dashboard.png)
+
+Use **Backups** to compare two snapshots or restore a folder to a paired device. **Recovery** checks Drive copies and exports an encrypted catalog. On DGX Spark, you can delay transfers while the GPU is busy and trigger a scheduled backup when training ends.
+
+Start with a small test folder. You need a Google Desktop OAuth client and must sign in on each source device. Read the [setup and recovery guide](docs/drive/README.md) before enabling encryption or scheduling unattended uploads.
+
+```powershell
+.\jalantol.exe drive login "$HOME\Downloads\client_secret.json"
+.\jalantol.exe drive run "D:\Studio" --device windows --restore-dir "D:\Restores"
+```
+
+The dashboard defaults to localhost on port 7440. Run `jalantol drive --help` for the available commands. The existing `serve` and `sync` commands work independently of Google.
+
 ## Get Jalantol
 
 Open [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml), select a successful run on `main`, and download the artifact for your machine. Sign in to GitHub if prompted. Extract the archive before running the executable.
@@ -65,7 +83,7 @@ On macOS and Linux, run `chmod +x ./jalantol` after extraction. The examples bel
 <details>
 <summary><strong>Build from source</strong></summary>
 
-With stable Rust and native build tools installed, run these commands from the repository root.
+Install stable Rust, native C build tools, make and Perl. The Drive build compiles SQLCipher and OpenSSL. On Windows, use MSVC and [Strawberry Perl](https://strawberryperl.com/releases.html) earlier on PATH than Git’s Perl. Run the following commands from the repository root.
 
 ```sh
 # CLI and browser server, including headless Linux
@@ -75,7 +93,7 @@ cargo install --path . --locked
 cargo build --release --locked --features tray
 ```
 
-The desktop build lands in `target/release/`. On Ubuntu Desktop, install `libgtk-3-dev` and `libayatana-appindicator3-dev` and use a desktop with an indicator area. The browser assets are embedded in the binary. Rebuild after editing `web/`.
+The desktop build lands in `target/release/`. On Ubuntu Desktop, install `libgtk-3-dev` and `libayatana-appindicator3-dev` and use a desktop with an indicator area. The browser assets are embedded in the binary. Rebuild after editing `web/`. Use `--no-default-features` for the smaller sharing-only build without Drive.
 
 </details>
 

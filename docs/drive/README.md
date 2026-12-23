@@ -1,0 +1,159 @@
+# Jalantol Drive · Setup and recovery
+
+Jalantol uploads a selected tree to **My Drive / Jalantol / device / destination**. The Rust agent owns the transfer. You can close the browser after queuing a job. Keep the agent running and its machine awake. Startup integration and temporary sleep prevention are opt-in. The agent leaves Tailscale and firewall configuration alone.
+
+[Dashboard screenshot](dashboard.png) · [Narrow layout](schedules.png) · [Original offline prototype](index.html)
+
+This is an early implementation. The automated integration tests use a loopback Drive simulator. Test a small folder against your account and restore it before trusting the application with your only copy.
+
+## 1 · Connect Google
+
+1. Use a Google Cloud project with the Drive API enabled. Configure the OAuth consent screen, add yourself as a test user if applicable and download an OAuth client JSON of type **Desktop app**. See [Google's desktop setup](https://developers.google.com/workspace/drive/api/quickstart/python). Use the same app and Google account for all agents. Keep the JSON outside the repository and backup roots.
+2. For the source build, run `cargo build --locked --release` with stable Rust, a C compiler, make and Perl. Windows builds need MSVC and native Perl on PATH. Add `--features tray` for the optional desktop menu. Drive is enabled by default. The commands below assume you are in the folder containing the binary.
+3. On Windows, substitute your downloaded file name and actual source directory.
+
+```powershell
+.\jalantol.exe drive login "$HOME\Downloads\client_secret.json"
+.\jalantol.exe drive run "D:\Studio" --device windows --restore-dir "D:\Jalantol-Restores"
+```
+
+Approve access in the system browser. Jalantol uses [desktop OAuth with PKCE](https://developers.google.com/identity/protocols/oauth2/native-app) and the [drive.file scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). This does not enumerate your entire existing Drive. New destinations are folders managed by Jalantol. A name matching an existing unmanaged folder can produce a separate folder with the same name.
+
+Open the printed URL and enter the **owner key**. The key changes at each launch. Anyone with that key and access to the coordinator can control backups, so keep the terminal and URL private. Use the lock button before leaving a shared browser. Ctrl+C stops the agent. To remove local sign-in, stop all agents and run `jalantol drive logout`. Revoke access separately in your Google account if needed. [Google documents a seven-day refresh-token lifetime for external apps in Testing](https://developers.google.com/identity/protocols/oauth2#expiration) with this scope. Repeat login and restart the agent when required.
+
+### Mac or Ubuntu
+
+```sh
+./jalantol drive login ~/Downloads/client_secret.json
+./jalantol drive run ~/Studio --device mac --restore-dir ~/Jalantol-Restores
+```
+
+The default vault uses Windows Credential Manager, macOS Keychain or Linux Secret Service to hold an encryption key. OAuth credentials and resumable session URLs are encrypted locally. SQLCipher encrypts the working catalog and disk-backed previews using the local vault. On first use, 0.4 exports an older plaintext catalog into `catalog.jtdb` and checks the job count. **The old `catalog.sqlite3` and any sidecars remain on disk.** Secure those files and retire them separately after confirming the migration. Keep the vault key available. Copying just the database to another computer will not unlock it.
+
+For a headless DGX without an unlocked keyring, generate a dedicated vault key with `./jalantol drive keygen`. Store it in a password manager. Supply it through the environment on **every** login and run. For example, in Bash:
+
+```sh
+read -rs -p 'Vault key: ' JALANTOL_VAULT_KEY
+echo
+export JALANTOL_VAULT_KEY
+./jalantol drive login ~/private/client_secret.json --no-browser
+```
+
+The callback binds to a random loopback port on the DGX. If signing in from a Mac, read the port from the printed URL's `redirect_uri` parameter. In a second terminal on the Mac, forward that same port with `ssh -N -L 127.0.0.1:PORT:127.0.0.1:PORT user@spark`, replacing both occurrences of PORT. Open the printed Google URL on the Mac within five minutes. Stop forwarding once the DGX reports success.
+
+## 2 · Make a first backup
+
+- In **New upload**, choose a connected source, browse its approved files and folders and choose the destination below that device. A nested source retains its relative path under the approved root. Select **Now** for a one-time job.
+- Click **Preview**. Check file count, new bytes, identical files, exclusions and capacity. The latest preview for each device stays valid for 30 minutes. Previews read file contents and can take a long time. Start with a small subfolder. Changing settings or starting another preview may require a new scan.
+- Confirm the upload. Two workers run per device by default. Choose 1–8 upload workers and independent disk and scan limits in Settings. Requests adapt from 8 to 64 MiB, with shorter final or resumed requests. The encrypted frame size stays at 8 MiB. Pause takes effect between chunks. Network errors and temporary rate limits trigger bounded retries. If the agent stops, restart with the original arguments. It reconciles the preallocated file ID and Drive's acknowledged byte range. If Drive expires the session, that file can restart.
+- Check **History** and select **Restore**. The source device writes a new copy to its configured restore directory and checks its original SHA-256 before publishing. Existing files are never replaced. **Verify** performs a full read-back without keeping the downloaded copy. Both operations can consume significant bandwidth.
+- If a file changes while uploading, check **Review**. For a changed source, remove the obsolete job and preview again. Use Retry for a resolved transient problem. Removing a queue entry does not delete any Drive copies or source files.
+
+The app saves changed content as a new Drive file ID. Versions can have identical display names. Choose by timestamp and path in History. There is no automatic pruning, remote deletion or cloud-to-source mirroring. Deleting or renaming a local file leaves previously uploaded copies on Drive. The agent checks the [Google Drive change feed](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list) about every five minutes. A missing, moved, trashed or modified copy is flagged for review. Run **Recovery → Check Drive copies** to check every known version. The first feed cursor only covers future changes.
+
+## 3 · Connect all three machines
+
+Choose one always-on coordinator. For example, keep the Windows PC on and use the Mac as a controller. Each agent needs its own login and a unique stable device name. Use the same Google account and OAuth Desktop client. Generate **two independent secrets** with `jalantol drive keygen`. On the coordinator, set `JALANTOL_PAIR_KEY_mac` and `JALANTOL_PAIR_KEY_spark`. On each satellite set `JALANTOL_PAIR_KEY` to its own matching value. Keep them separate from the vault, recovery and backup keys. The legacy shared secret still works without `--individual-keys`.
+
+On Windows, use actual Tailscale device names or verified Tailscale IPv4 addresses.
+
+```powershell
+.\jalantol.exe drive run "D:\Studio" --device windows --restore-dir "D:\Restores" --tailscale --individual-keys --peer mac=macbook:7440 --peer spark=spark:7440
+```
+
+On the Mac and DGX, respectively, replace `studio-pc` with the coordinator's Tailscale name or IPv4 address.
+
+```sh
+./jalantol drive run ~/Studio --device mac --restore-dir ~/Restores --tailscale --coordinator studio-pc:7440
+./jalantol drive run ~/datasets --device spark --restore-dir ~/Restores --tailscale --coordinator studio-pc:7440
+```
+
+Peer names on the left of each equals sign must match the other agent's `--device`. Names on the right are resolved through the Tailscale CLI at startup. The coordinator checks the peer's address, pairing secret and Google permission ID. Satellites accept management from their configured coordinator. Only the coordinator serves the dashboard. For status-only access, add `--read-only` to a satellite. **Devices → Revoke access** persistently blocks that satellite on the coordinator. Rotate the secret and use a new device name to pair again. Browser sessions expire after eight hours. **Lock dashboard** revokes the current browser session. Rotate the owner key by restarting the coordinator.
+
+Open the coordinator URL on your Mac. If the Mac only controls other machines, omit its peer entry and agent. Files go from the source directly to Google over HTTPS. The coordinator sees control requests, status and catalog metadata. A disconnected source cannot upload. A disconnected coordinator cannot authorize new chunks. Use the HTTP control ports only over verified Tailscale routes or loopback, never through a public port forward. Bypass browser proxies for these addresses.
+
+## 4 · Automate and manage capacity
+
+- **Schedules** supports daily or Sunday runs at a local time on the source device, plus a watch mode. Native filesystem events trigger a scan after changes settle. A five-minute scan covers missed events. Watch can reuse a recorded hash for unchanged size and timestamp. A full check runs after 24 hours on the next watch pass. Use **Now** for an immediate rehash. Already active jobs are skipped. **Run now** triggers the next scan. Removing a schedule leaves existing transfers alone.
+- **Upload settings** sets a combined pacing target of 40 MB/s and a 600 GB daily budget by default. Both are adjustable. Quiet mode caps the target at 2 MB/s. A reservation happens before transmission. Analytics separates reserved bytes, acknowledged bytes, retries and unresolved reservations. Unused reservations can be refunded before sending. Uncertain requests remain charged while the agent checks the Drive offset. Timing differences, restarts and abandoned sessions can leave residual reservations. It resets at coordinator midnight. This is an app setting, not Google's remaining allowance. Google documents [separate Workspace upload and file limits](https://developers.google.com/workspace/drive/api/guides/quotas).
+- **Power and metered holds** are best effort, based on available OS signals. Unknown status allows transfers. Pause manually on a costly connection. Quiet mode affects uploads, not preview scans and restores. The open dashboard reports a drained queue and can request browser notifications where the browser permits them.
+- **Storage insights** uses [Google's account quota fields](https://developers.google.com/workspace/drive/api/reference/rest/v3/about). These may include other services or organization-wide storage. A growth estimate requires multiple daily observations. The local catalog summarizes transferred bytes by destination and estimates the bytes in versions older than the three newest copies per path. Nothing is removed.
+- Enable **monthly verification** to audit all recorded versions by metadata every 30 days and download a random recorded file per agent each calendar month. A metadata audit makes one request per recorded version. A very large library can take a long time. Check History for the outcome. Keep independent offline backups and periodically test a real restore.
+- Hidden dotfiles, symlinks, reparse points, unsupported names, common caches, `node_modules`, `client_secret*`, and partial-file suffixes are excluded. Review the source manually for other private material. A Windows hidden attribute alone does not exclude a file.
+
+## 5 · Optional encryption and offline recovery
+
+Generate a third independent 64-character hex key for `JALANTOL_BACKUP_KEY` with `jalantol drive keygen`. Save it somewhere independent of the source device and Drive. Set it before launching the agent with `--encrypt` from its first run. Keep the same key and flag across restarts. Switching encryption mode, account or source root requires a different device catalog. Reusing a device name with a different identity is rejected.
+
+Encryption protects file contents. Names, sizes, directory layout and timing remain visible. The v1 format uses XChaCha20-Poly1305 from RustCrypto in independent frames up to 8 MiB, with a fresh random nonce per frame. Each frame authenticates the original Drive file ID, index and plaintext length. Keep the original file ID alongside the key. A new copy made in Drive has a different ID.
+
+If the catalog is unavailable, download the original `.jtenc` object, set `JALANTOL_BACKUP_KEY`, and provide its original ID from the Drive URL.
+
+```sh
+./jalantol drive recover --drive-id ORIGINAL_ID ./video.mp4.jtenc ./recovered.mp4
+```
+
+There is no password reset for encrypted files. Test recovery before a large transfer. Plain backups can also be downloaded directly from Drive.
+
+## 6 · Restore a snapshot or recover after device loss
+
+**Backups** shows the latest 40 snapshots per device. Compare two snapshots to see up to 500 changed paths. A snapshot records the files included by the scan, including reused versions. Check the excluded or pending count. Empty directories and files skipped by the scan are absent. Wait for all recorded jobs to finish. A failed or cancelled member makes that snapshot incomplete. **Restore folder** checks disk space and downloads to a new directory on the chosen agent. A partial failure leaves only files already verified. No source files are replaced. Use the same backup key on a destination restoring encrypted files.
+
+For a portable catalog, generate a fresh key with `drive keygen`, store it safely as `JALANTOL_RECOVERY_KEY` and restart the source agent with that variable. Choose **Recovery → Export recovery kit**. Copy the resulting `.jtkit` from the restore folder to independent storage. Export again after important backups. The kit contains version metadata and Drive IDs. It omits file contents, OAuth credentials, active sessions and secret keys.
+
+On a replacement machine sign into the same Google account and OAuth application. Supply the recovery key and, for encrypted content, the original backup key. Choose a new destination. The example IDs below must match your kit.
+
+```sh
+# Optional. The resulting JSON lines are plaintext and should be kept private.
+./jalantol drive unpack archive.jtkit inventory.jsonl
+./jalantol drive restore-kit archive.jtkit ./recovered-folder --snapshot 4
+./jalantol drive restore-kit archive.jtkit ./recovered-version --version 27
+```
+
+If the Google login expires, repeat **drive login** on that device and choose **Devices → Reconnect**. A different account is rejected. To rotate the file key, export and test a kit first, retain the old keys, then create a new device catalog with a different device name and a new backup key. Existing objects keep their original keys. For a vault change, keep the old vault and state together, test recovery and initialize a fresh login and device identity. Rotate pairing secrets on both ends and restart them.
+
+## 7 · Dashboard and DGX Spark
+
+- Use **Ctrl/Cmd+K** or **/** to search. Press **N** for a new upload and **comma** for Settings. Drag a top-level folder or file name onto the dashboard to select a matching item on the approved device. Confirm the device and path in Preview. The browser does not upload dropped bytes.
+- **Files** and **Drive history** show version pages. Grid mode can preview matching local JPEG, PNG and WebP files up to 512 KiB. Viewing a preview sends those image bytes to the dashboard. Use the details drawer or right-click for the checksum, relative path, private Drive URL, favorite, new version or remote restore. Copying a Drive URL does not change permissions. Exports cover the displayed history page or recent activity. Clearing activity hides it in this browser session.
+- Select queue rows for batch actions. **Pause options** offers 15, 30 or 60 minutes, or a stop after active files. Adjust speed profiles, quiet mode, disk readers, upload workers and scan workers in Settings. The device speed test measures the browser connection to the coordinator. Actual Drive speed depends on the internet connection and Google.
+- For DGX Spark set a write-settling interval and a GPU utilization threshold. Missing or unavailable `nvidia-smi` readings allow transfers. Numbered shard sets such as `model-00001-of-00002.safetensors` require every matching, nonempty shard. Supported numbered suffixes include `.safetensors`, `.gguf`, `.pt`, `.onnx` and `.bin`. Unnumbered checkpoints use the normal file checks.
+- Add a scheduled source once, then call the following after a successful training run. Replace 3 with its ID from **Schedules**. The running local agent picks up the request on its next scheduler pass. For many tiny files, create a separate uncompressed tar archive outside the input tree and select it in the dashboard. The archive is plaintext until encrypted through an encrypted upload.
+
+```sh
+./jalantol drive trigger --device spark --schedule 3
+./jalantol drive bundle ./dataset/labels ./dataset/labels.tar --max-kib 1024
+```
+
+## 8 · Optional desktop integration
+
+The tray build accepts `drive run ... --tray` on the coordinator. Add `--open` to open the dashboard immediately. The tray can display the owner key, show reservation speed and toggle quiet mode or pause. Notifications and temporary sleep inhibition depend on the OS. On Linux install a notification service, `notify-send` and `zenity` for desktop prompts. Headless systems can use the CLI and browser alone.
+
+The following helpers write current-user startup entries or file-manager actions only when run explicitly. They target a standalone loopback agent. Add `-Encrypt` or `--encrypt` for an encrypted source and make sure required environment variables are available to the login session. The helpers never save keys. Add `-Uninstall` or `--uninstall` with the same integration flags to remove them.
+
+```powershell
+.\scripts\windows-drive.ps1 -Binary .\jalantol.exe -Source D:\Studio -Restore D:\Restores -Startup -Explorer
+```
+
+```sh
+python3 scripts/desktop-drive.py ./jalantol ~/Studio --restore ~/Restores --startup --finder
+python3 scripts/desktop-drive.py ./jalantol ~/datasets --restore ~/Restores --startup
+```
+
+The first Python example is for Finder on macOS. The second uses Linux desktop autostart. Windows Explorer and Finder select a folder under the configured root for a manual preview. Sign a release with your own certificate using `scripts/sign-windows.ps1` or with a configured Apple or GPG identity using `JALANTOL_SIGN_ID` and `scripts/sign-unix.sh`. These helpers do not notarize or publish the build.
+
+## Local state and development
+
+The state directory is `.jalantol/Drive` under the operating system's local app data folder, normally `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux. Stop the process before copying the entire catalog directory. Protect the vault key, OAuth JSON and encrypted backup keys separately. Never grant an untrusted local writer access to source, restore or app data directories.
+
+```sh
+cargo test --locked --all-features
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked dashboard_fixture -- --ignored --nocapture
+```
+
+The last command runs a temporary loopback-only test dashboard for 90 seconds with the test key `demo`. It uses generated files and a fake Google server compiled only in test builds. The [design proposal](concept.md) and [offline UI](index.html) are separate from the production agent.
+
+Run `cargo test --locked large_catalog -- --ignored --nocapture` to benchmark an encrypted database populated with one million synthetic queue records. This uses temporary storage and does not upload anything. The browser test in `scripts/drive-ui.cjs` accepts the compiled Rust unit test executable as its argument and requires Playwright Core with Chromium. The CI workflow runs it on Ubuntu.
+
+The separate live test creates a synthetic encrypted file in a disposable Drive folder and verifies a download. Use a dedicated authorized test account. Set `JALANTOL_LIVE_TEST=create-test-file` and run `cargo test --locked live_drive_round_trip -- --ignored --nocapture`. Remove the printed disposable folder afterward. Never run all ignored tests together on a personal account.

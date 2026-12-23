@@ -1,0 +1,1087 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Drive uploads · Jalantol</title>
+    <style>
+      :root {
+        --paper: #f6f7f3;
+        --card: #fff;
+        --ink: #162f2a;
+        --hint: #61736d;
+        --line: #e1e7e2;
+        --accent: #106b53;
+        --soft: #e5f4ec;
+        --sand: #fff1d7;
+        --ochre: #855207;
+        --track: #e9eee9;
+        --shadow: 0 2px 4px #12393005, 0 8px 24px #12393004;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          14px/1.5 "Segoe UI",
+          system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 32px;
+        line-height: 1.22;
+        letter-spacing: -1.45px;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: -0.55px;
+      }
+      h3 {
+        font-size: 15px;
+        letter-spacing: -0.18px;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button,
+      .pill {
+        display: inline-flex;
+        gap: 8px;
+        align-items: center;
+        justify-content: center;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      button {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        padding: 9px 13px;
+        transition: background 0.16s;
+      }
+      button:hover {
+        background: var(--paper);
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.52;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #64c29b;
+        outline-offset: 2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      svg.i {
+        width: 18px;
+        height: 18px;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+        flex: none;
+      }
+      .primary {
+        background: #08664f;
+        color: #fff;
+        padding: 12px 19px;
+        box-shadow: 0 2px 5px #003e2217;
+      }
+      .primary:hover {
+        background: #084c3b;
+      }
+      .outline,
+      select,
+      input {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 8px 12px;
+      }
+      .muted,
+      small {
+        color: var(--hint);
+      }
+      small {
+        font-size: 13px;
+      }
+      .pill {
+        border-radius: 30px;
+        font-size: 12px;
+        padding: 4px 10px;
+        background: var(--soft);
+        color: var(--accent);
+        gap: 6px;
+      }
+      .flex,
+      .spread,
+      .stack,
+      .brand,
+      nav,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .spread {
+        justify-content: space-between;
+      }
+      .stack {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .tools {
+        gap: 6px;
+      }
+      .wrap {
+        width: min(1136px, 92%);
+        margin: auto;
+      }
+      header {
+        border-bottom: 1px solid var(--line);
+        background: var(--card);
+      }
+      .brand {
+        font-weight: 740;
+        font-size: 22px;
+        letter-spacing: -0.9px;
+        gap: 9px;
+      }
+      nav {
+        margin-right: auto;
+        margin-left: 38px;
+        gap: 24px;
+      }
+      nav button {
+        border: 0;
+        border-radius: 0;
+        height: 72px;
+        padding: 0 4px;
+        color: var(--hint);
+        border-bottom: 3px solid transparent;
+      }
+      nav button.active {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .sample {
+        font-weight: 500;
+        border: 1px solid var(--line);
+        background: var(--paper);
+        color: var(--hint);
+      }
+      .square {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border-radius: 10px;
+      }
+      .heading {
+        margin: 34px 0 22px;
+      }
+      .heading p {
+        margin-top: 5px;
+      }
+      .hero {
+        position: relative;
+        isolation: isolate;
+        background: #093f36;
+        border-radius: 20px;
+        overflow: hidden;
+        color: #fff;
+        margin-bottom: 22px;
+        box-shadow: var(--shadow);
+      }
+      .scenery {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        height: 100%;
+        width: 62%;
+        z-index: -1;
+      }
+      .storage {
+        width: 42%;
+        padding: 28px 0 28px 32px;
+      }
+      .storage .flex {
+        font-size: 15px;
+        font-weight: 600;
+        gap: 10px;
+      }
+      .storage p {
+        font-size: 14px;
+        color: #d4e8db;
+      }
+      .amount {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        font-size: 18px;
+        color: #c2dbcf;
+        margin: 9px 0 15px;
+      }
+      .amount b {
+        font-size: 40px;
+        letter-spacing: -1.6px;
+        line-height: 1.15;
+        color: white;
+      }
+      .track {
+        height: 7px;
+        background: var(--track);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .track div {
+        height: 100%;
+        background: var(--accent);
+        border-radius: inherit;
+        transition: width 0.35s;
+      }
+      .hero .track {
+        background: #ffffff36;
+        margin-bottom: 8px;
+      }
+      .hero .track div {
+        background: #ffcc69;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 322px;
+        gap: 22px;
+        align-items: start;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        box-shadow: var(--shadow);
+        overflow: hidden;
+      }
+      .pad {
+        padding: 21px 23px;
+      }
+      .counter {
+        font-weight: 600;
+        display: inline-block;
+        border-radius: 7px;
+        padding: 1px 7px;
+        color: var(--hint);
+        font-size: 12px;
+        background: var(--paper);
+      }
+      .tiny {
+        padding: 6px 10px;
+        font-size: 13px;
+      }
+      .tiny .i {
+        width: 16px;
+        height: 16px;
+      }
+      .tabs {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+        margin: 0 22px 17px;
+      }
+      .tabs button {
+        padding: 6px 11px;
+        color: var(--hint);
+        font-size: 13px;
+        border-radius: 8px;
+      }
+      .tabs button.active {
+        background: var(--soft);
+        color: var(--accent);
+      }
+      .job,
+      .line {
+        padding: 20px 23px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        gap: 15px;
+        align-items: center;
+      }
+      .badge {
+        width: 44px;
+        height: 44px;
+        display: grid;
+        place-items: center;
+        border-radius: 13px;
+        flex: none;
+        background: #e4f4ed;
+        color: #147556;
+      }
+      .badge .i {
+        width: 23px;
+        height: 23px;
+      }
+      .purple {
+        background: #efeafe;
+        color: #694baa;
+      }
+      .blue {
+        background: #e7f1ff;
+        color: #3566b4;
+      }
+      .orange {
+        background: #fff1d8;
+        color: #9c6418;
+      }
+      .grow {
+        min-width: 0;
+        flex: 1;
+      }
+      .grow strong,
+      .grow small {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .grow small {
+        margin-top: 3px;
+      }
+      .file {
+        flex: 1.1;
+        min-width: 0;
+        display: block;
+        text-align: left;
+        padding: 2px 0;
+        overflow: hidden;
+        border: 0;
+      }
+      .file:hover {
+        background: transparent;
+        color: var(--accent);
+        text-decoration: underline;
+      }
+      .progress {
+        flex: 1;
+        min-width: 152px;
+      }
+      .progress .spread {
+        margin-bottom: 8px;
+        font-size: 12px;
+        color: var(--hint);
+        gap: 4px;
+      }
+      .progress b {
+        color: var(--accent);
+        font-size: 13px;
+      }
+      .job .square {
+        border: 1px solid var(--line);
+        border-radius: 50%;
+      }
+      .job .square .i {
+        width: 16px;
+      }
+      .warn {
+        background: var(--sand);
+        color: var(--ochre);
+      }
+      .warn:hover {
+        background: #ffdf9d;
+        color: #744715;
+      }
+      .review .track div {
+        background: #e9a539;
+      }
+      .paused .track div {
+        background: #a8b6b0;
+      }
+      .paused .progress b {
+        color: var(--hint);
+      }
+      .review .progress b {
+        color: var(--ochre);
+      }
+      .job .tools {
+        width: 73px;
+        justify-content: flex-end;
+      }
+      .stat {
+        font-weight: 650;
+        font-size: 28px;
+        letter-spacing: -1px;
+        margin: 12px 0 0;
+      }
+      .stat small {
+        font-size: 16px;
+        font-weight: 500;
+        letter-spacing: 0;
+      }
+      .graph {
+        width: 100%;
+        height: 64px;
+        display: block;
+        margin: 4px 0 6px;
+      }
+      .action {
+        padding: 4px 6px;
+        font-size: 13px;
+        color: var(--accent);
+      }
+      .aside .track {
+        margin: 14px 0 10px;
+      }
+      .aside p {
+        font-size: 13px;
+        color: var(--hint);
+        margin-top: 9px;
+      }
+      .device {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        font-size: 13px;
+        margin-top: 16px;
+      }
+      .device .i {
+        color: var(--hint);
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        display: inline-block;
+        border-radius: 50%;
+        background: #22a978;
+      }
+      footer {
+        padding: 24px 0 36px;
+        font-size: 13px;
+        color: var(--hint);
+      }
+      .empty {
+        text-align: center;
+        padding: 45px 24px;
+        border-top: 1px solid var(--line);
+        color: var(--hint);
+      }
+      dialog {
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        width: min(460px, 94%);
+        padding: 26px;
+        color: var(--ink);
+        background: var(--card);
+        box-shadow: 0 24px 80px #051d1850;
+      }
+      dialog::backdrop {
+        background: #0c262469;
+        backdrop-filter: blur(3px);
+      }
+      dialog h2 {
+        font-size: 22px;
+      }
+      dialog label {
+        display: grid;
+        font-weight: 600;
+        gap: 6px;
+      }
+      dialog input,
+      dialog select {
+        width: 100%;
+        font-weight: 400;
+        padding: 11px;
+      }
+      dialog .stack {
+        margin-top: 18px;
+      }
+      .info {
+        border-radius: 12px;
+        background: var(--paper);
+        padding: 16px;
+        overflow-wrap: anywhere;
+      }
+      .info small {
+        display: block;
+        margin-top: 6px;
+      }
+      #notice {
+        position: fixed;
+        bottom: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 12px 18px;
+        border-radius: 12px;
+        background: #173f36;
+        color: white;
+        box-shadow: var(--shadow);
+        width: max-content;
+        max-width: 90%;
+      }
+      @media (max-width: 1070px) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr) 270px;
+          gap: 15px;
+        }
+        .pad,
+        .job,
+        .line {
+          padding: 18px;
+        }
+        .tabs {
+          margin-left: 15px;
+        }
+        .job {
+          gap: 10px;
+        }
+        .storage {
+          width: 45%;
+        }
+        .scenery {
+          width: 56%;
+        }
+      }
+      @media (max-width: 905px) {
+        .grid {
+          display: block;
+        }
+        .aside {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          margin-top: 18px;
+        }
+        .aside section:last-child {
+          grid-column: 1/-1;
+        }
+        nav {
+          margin-left: 4px;
+          gap: 10px;
+        }
+        .storage {
+          width: 48%;
+          padding: 22px;
+        }
+        .storage .amount b {
+          font-size: 32px;
+        }
+        .amount {
+          font-size: 15px;
+        }
+        .scenery {
+          width: 53%;
+        }
+      }
+      @media (max-width: 690px) {
+        header .wrap {
+          flex-wrap: wrap;
+          padding-top: 12px;
+          gap: 5px;
+        }
+        nav {
+          width: 100%;
+          order: 3;
+          justify-content: space-around;
+          margin: 0;
+        }
+        nav button {
+          height: 48px;
+          font-size: 13px;
+        }
+        .heading {
+          margin: 22px 0 16px;
+        }
+        h1 {
+          font-size: 25px;
+        }
+        .heading p {
+          display: none;
+        }
+        .primary {
+          padding: 10px 12px;
+          font-size: 13px;
+        }
+        .storage {
+          width: 100%;
+          padding: 20px 20px 105px;
+        }
+        .scenery {
+          width: 100%;
+          height: 112px;
+          mask-image: linear-gradient(transparent, #000 35%);
+        }
+        .hero {
+          margin-bottom: 14px;
+        }
+        .job {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr) auto;
+          gap: 10px;
+        }
+        .job .progress {
+          grid-area: 2/1/3/4;
+        }
+        .job .tools {
+          grid-area: 1/3;
+        }
+        .badge {
+          width: 38px;
+          height: 38px;
+        }
+        .tabs {
+          gap: 2px;
+          margin: 0 12px 12px;
+        }
+        .tabs button {
+          font-size: 12px;
+          padding: 6px 8px;
+        }
+        .aside {
+          display: flex;
+        }
+        .pad,
+        .line,
+        .job {
+          padding: 16px;
+        }
+        .sample {
+          font-size: 11px;
+        }
+        .line {
+          flex-wrap: wrap;
+        }
+        .line .grow {
+          min-width: 145px;
+        }
+        footer.spread {
+          align-items: start;
+          flex-direction: column;
+        }
+        .hero .amount {
+          margin: 7px 0;
+        }
+        .heading .i {
+          width: 16px;
+        }
+        h2 {
+          font-size: 16px;
+        }
+        .brand {
+          font-size: 20px;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          color-scheme: dark;
+          --paper: #101d1b;
+          --card: #182825;
+          --ink: #f3f8f6;
+          --hint: #adbfbb;
+          --line: #30423f;
+          --accent: #7addb7;
+          --soft: #234438;
+          --track: #354a44;
+          --sand: #493614;
+          --ochre: #ffcd72;
+        }
+        .primary {
+          background: #16785d;
+        }
+        .primary:hover {
+          background: #19674f;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+      #error:not(:empty) {
+        padding: 12px;
+        margin-bottom: 12px;
+        background: var(--sand);
+        color: var(--ochre);
+      }
+      .job .tools {
+        width: auto;
+      }
+      .job .progress {
+        max-width: 235px;
+      }
+      .job small {
+        font-size: 12px;
+      }
+      .job .badge {
+        width: 34px;
+        height: 36px;
+      }
+      .job {
+        gap: 10px;
+        padding: 16px;
+      }
+      .line {
+        flex-wrap: wrap;
+      }
+      .line .grow {
+        min-width: 150px;
+      }
+      .line .tools {
+        flex-wrap: wrap;
+      }
+      a {
+        color: var(--accent);
+      }
+      #search {
+        min-width: 0;
+        flex: 1;
+      }
+      .settings label {
+        display: flex;
+        align-items: center;
+      }
+      .settings input {
+        width: auto;
+      }
+      .settings {
+        display: grid;
+        gap: 10px;
+      }
+      .info,
+      .line,
+      .job,
+      #error,
+      #stats {
+        overflow-wrap: anywhere;
+      }
+      .wrap {
+        overflow-wrap: anywhere;
+      }
+      #gate {
+        width: min(94%, 440px);
+      }
+      .amount {
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .amount b {
+        font-size: 32px;
+      }
+      .storage {
+        padding-top: 22px;
+      }
+      .line small {
+        white-space: normal;
+      }
+      .job .grow {
+        min-width: 0;
+      }
+      .file small {
+        white-space: normal;
+      }
+      .card h3 {
+        overflow-wrap: anywhere;
+      }
+      #dialog small {
+        overflow-wrap: anywhere;
+      }
+      #form button:disabled {
+        opacity: 0.5;
+      }
+      .job .tools {
+        flex-wrap: wrap;
+        max-width: 96px;
+      }
+      #form input,
+      #form select {
+        min-width: 0;
+      }
+      #form label {
+        min-width: 0;
+      }
+      #dialogTitle {
+        overflow-wrap: anywhere;
+      }
+    </style>
+    <link rel="stylesheet" href="/workspace.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap spread">
+        <button id="collapse" class="square" aria-label="Toggle navigation" hidden>☰</button>
+        <div class="brand">
+          <svg width="35" height="35" viewBox="0 0 34 34" aria-hidden="true">
+            <rect width="34" height="34" rx="10" fill="#075847" />
+            <path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white" />
+            <path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10" /></svg
+          >Jalantol
+        </div>
+        <nav hidden id="menu" aria-label="Drive">
+          <button title="Overview" data-tab="Overview" data-icon="pc"><span>Overview</span></button
+          ><button title="Files" data-tab="Files" data-icon="folder"><span>Files</span></button
+          ><button title="Transfers" data-tab="Transfers" data-icon="arrow"><span>Transfers</span></button
+          ><button title="History" data-tab="History" data-icon="check"><span>Drive history</span></button
+          ><button title="Backups" data-tab="Backups" data-icon="data"><span>Backups</span></button
+          ><button title="Devices" data-tab="Devices" data-icon="spark"><span>Devices</span></button
+          ><button title="Schedules" data-tab="Schedules" data-icon="clock"><span>Schedules</span></button
+          ><button title="Storage" data-tab="Storage" data-icon="folder"><span>Storage</span></button
+          ><button title="Analytics" data-tab="Analytics" data-icon="film"><span>Analytics</span></button
+          ><button title="Recovery" data-tab="Recovery" data-icon="play"><span>Recovery</span></button
+          ><button title="Activity log" data-tab="Activity log" data-icon="clock">
+            <span>Activity log</span></button
+          ><button id="options" data-icon="settings"><span>Settings</span></button>
+        </nav>
+        <button id="quick" hidden class="outline tiny">Search <kbd>Ctrl K</kbd></button
+        ><button id="bell" hidden class="action">Alerts</button>
+        <div class="tools">
+          <span class="pill sample">Owner</span
+          ><button
+            class="square"
+            title="Upload settings"
+            aria-label="Upload settings"
+            data-icon="settings"
+            hidden
+            id="prefs"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <section class="card pad stack" id="gate" style="max-width: 440px; margin: 10vh auto">
+      <h1>Drive uploads</h1>
+      <p class="muted">Use the owner key from your Drive agent. File share keys are separate.</p>
+      <form class="stack" id="login">
+        <input
+          type="password"
+          autocomplete="off"
+          id="owner"
+          aria-label="Drive owner key"
+          placeholder="Owner key"
+          required
+        /><button class="primary">Open dashboard</button><span id="failure" role="alert"></span>
+      </form>
+    </section>
+    <main class="wrap" hidden id="main">
+      <div class="heading spread">
+        <div>
+          <h1 id="title">Drive uploads</h1>
+          <p class="muted" id="subtitle">Manage uploads from your devices to Google Drive.</p>
+        </div>
+        <button class="primary" id="new" data-icon="plus">New upload</button>
+      </div>
+      <section class="hero" id="road">
+        <div class="storage">
+          <div class="flex">
+            <svg viewBox="0 0 28 25" width="24" height="22" aria-hidden="true">
+              <path fill="#49b769" d="M9 1h10L5 25 0 16z" />
+              <path fill="#ffcc42" d="M9 1h10l9 15H18z" />
+              <path fill="#659fff" d="M10 16h18l-5 9H5z" />
+              <path fill="#047b53" d="M9 1h10l-5 8z" />
+              <path fill="#3466c4" d="M0 16h10l-5 9z" />
+              <path fill="#ed6857" d="M18 16h10l-5 9z" /></svg
+            >Google Drive
+          </div>
+          <div class="amount"><b id="used">—</b><span id="capacity"></span></div>
+          <div class="track"><div id="space"></div></div>
+          <p id="free"></p>
+          <span id="roadState"></span>
+        </div>
+        <svg class="scenery" aria-hidden="true" viewBox="0 0 720 204" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="sky" x2="0" y2="1">
+              <stop stop-color="#92d7cd" />
+              <stop offset=".68" stop-color="#ffebb3" />
+            </linearGradient>
+            <linearGradient id="fade">
+              <stop stop-color="#093f36" />
+              <stop offset="1" stop-color="#093f36" stop-opacity="0" />
+            </linearGradient>
+            <path id="pine" d="M0 0h-10l6-12h-5l6-12h-4l7-17 7 17H3l6 12H4L10 0Z" />
+            <g id="trees">
+              <use href="#pine" transform="scale(.75)" />
+              <use href="#pine" transform="translate(16) scale(1.25)" />
+              <use href="#pine" transform="translate(34) scale(.9)" />
+              <use href="#pine" transform="translate(50) scale(.65)" />
+            </g>
+          </defs>
+          <rect width="720" height="204" fill="url(#sky)" />
+          <circle cx="481" cy="74" r="55" fill="#fff5c3" opacity=".68" />
+          <circle cx="481" cy="74" r="42" fill="#ffbb4f" />
+          <circle id="moon" cx="493" cy="64" r="37" fill="#183f50" />
+          <path
+            d="M327 37h42m-15 8h43m159 3h77m-43-8h55M277 63h29"
+            stroke="#fff9dc"
+            stroke-width="4"
+            stroke-linecap="round"
+          />
+          <path
+            d="M392 24q6-1 9 4 3-6 10-6m4 13q4-2 7 2 2-4 8-5"
+            stroke="#296458"
+            stroke-width="1.8"
+            fill="none"
+            stroke-linecap="round"
+          />
+          <path fill="#91bf98" d="M0 76 200 56l36 12 45-14 81 30 41-12 77 37 111-49 42 10 87-44v178H0z" />
+          <path fill="#4b9480" d="M0 62 194 36l110 53 66 6 71 21 99-14 104-39 76 7v134H0z" />
+          <path fill="#237966" d="M0 30q102-9 240 44t188 49q151-6 194-32t98-14v127H0z" />
+          <path fill="#b2ce77" d="M0 90q339 53 516 28t204-16v102H0z" />
+          <path fill="#6dac60" d="M170 104q126 20 236 100H120zm550-4q-223 22-265 59l-115 45h380z" />
+          <g fill="#327658">
+            <use href="#trees" transform="translate(302 125) scale(.6)" />
+            <use href="#trees" transform="translate(523 122) scale(.52)" />
+            <use href="#trees" transform="translate(559 119) scale(.8)" />
+          </g>
+          <path fill="#18624d" d="M0 70q221 3 340 85l108 49H0zm720 17q-99 5-244 89l-81 28h325z" />
+          <g fill="#0b4d40">
+            <use href="#trees" transform="translate(591 148) scale(1.32)" />
+            <use href="#trees" transform="translate(651 135) scale(1.95)" />
+            <use href="#trees" transform="translate(201 126) scale(1.4)" />
+          </g>
+          <path fill="#093f36" d="M0 0h94q45 12 97 76t181 128H0zm720 115q-115 9-212 89h212z" />
+          <g fill="#093f36">
+            <use href="#trees" transform="translate(110 97) scale(1.75)" />
+            <use href="#trees" transform="translate(185 129) scale(1.6)" />
+            <use href="#trees" transform="translate(247 168) scale(1.6)" />
+            <use href="#trees" transform="translate(581 182) scale(1.25)" />
+          </g>
+          <path fill="#ffd98c" d="M434 124q-145 8-144 80h275q-57-32-145-43t-3-36z" />
+          <path fill="#30494a" d="M434 124q-137 11-124 80h235q-46-28-129-41t5-38z" />
+          <path
+            d="M420 204C292 152 391 127 432 124"
+            fill="none"
+            stroke="#ffe6a1"
+            stroke-width="3"
+            stroke-dasharray="26 14 16 12 9 9 6 7 3 6 3 7"
+          />
+          <g id="truck" transform="translate(417 121) rotate(5)">
+            <ellipse cx="49" cy="56" rx="54" ry="6" fill="#122d2a" opacity=".55" />
+            <rect x="6" y="8" width="58" height="42" rx="5" fill="#ffca56" />
+            <path fill="#db8933" d="M6 14q0-6 5-6h12v41H6z" />
+            <path fill="#ffeead" d="M10 8h48l6 4H21z" />
+            <path fill="#e4a348" d="M6 45h57v6H6z" />
+            <path fill="#f49137" d="M66 20h15l13 15v15H66z" />
+            <path fill="#143e39" d="M69 23h11l9 12H69z" />
+            <path stroke="#87d4c9" stroke-width="3" d="M72 25h7l6 8" />
+            <rect x="2" y="47" width="95" height="5" rx="2" fill="#163e39" />
+            <rect x="91" y="40" width="5" height="5" rx="1" fill="#fff6af" />
+            <rect x="4" y="39" width="4" height="6" fill="#dc5528" />
+            <circle cx="24" cy="51" r="9" fill="#142f30" />
+            <circle cx="24" cy="51" r="4" fill="#aecac1" />
+            <circle cx="78" cy="51" r="9" fill="#142f30" />
+            <circle cx="78" cy="51" r="4" fill="#aecac1" />
+            <g transform="translate(33 17) scale(.69)">
+              <rect width="34" height="34" rx="9" fill="#075847" />
+              <path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white" />
+              <path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10" />
+            </g>
+          </g>
+          <rect width="230" height="204" fill="url(#fade)" />
+        </svg>
+      </section>
+      <div id="error" role="alert"></div>
+      <div class="grid">
+        <section class="card">
+          <div class="spread pad">
+            <div class="flex">
+              <h2 id="section">Upload queue</h2>
+              <span id="number" class="counter"></span>
+            </div>
+            <button id="pause" class="tiny outline"></button>
+          </div>
+          <div class="tabs" id="filters"></div>
+          <div id="searchbar" hidden class="pad tools">
+            <input
+              type="search"
+              aria-label="Search file history"
+              id="search"
+              placeholder="Find a file or version"
+            /><button id="prev" class="tiny outline">Back</button
+            ><button id="next" class="tiny outline">Next</button>
+          </div>
+          <div id="toolbar" class="tools"></div>
+          <div id="rows"></div>
+        </section>
+        <aside class="stack aside">
+          <section class="card pad">
+            <div class="spread">
+              <h3>Upload speed</h3>
+              <button class="action" id="cap"></button>
+            </div>
+            <div class="stat"><span id="speed"></span> <small>MB/s</small></div>
+            <svg
+              viewBox="0 0 280 66"
+              class="graph"
+              preserveAspectRatio="none"
+              aria-label="Recent upload speed"
+              role="img"
+            >
+              <defs>
+                <linearGradient id="shade" x2="0" y2="1">
+                  <stop stop-color="#26b788" stop-opacity=".32" />
+                  <stop offset="1" stop-color="#26b788" stop-opacity=".02" />
+                </linearGradient>
+              </defs>
+              <path d="M0 17H280M0 39H280M0 61H280" stroke="var(--line)" stroke-dasharray="4 4" fill="none" />
+              <path id="area" fill="url(#shade)" />
+              <path
+                id="curve"
+                stroke="var(--accent)"
+                stroke-width="2.4"
+                stroke-linejoin="round"
+                fill="none"
+              />
+            </svg>
+            <div class="spread"><small>Recent</small><small>Now</small></div>
+          </section>
+          <section class="card pad">
+            <div class="spread">
+              <h3>Daily budget</h3>
+              <button class="action" id="limit">Edit</button>
+            </div>
+            <div class="track"><div id="budgetBar"></div></div>
+            <div class="spread"><strong id="spent"></strong><small id="budget"></small></div>
+            <p id="budgetNote">Combined Jalantol usage.</p>
+          </section>
+          <section class="card pad">
+            <div class="spread">
+              <h3>Source devices</h3>
+              <span id="online" class="pill">—</span>
+            </div>
+            <div id="machines"></div>
+          </section>
+          <section class="card pad">
+            <h3>Storage insights</h3>
+            <div id="stats"></div>
+          </section>
+        </aside>
+      </div>
+      <footer class="spread">
+        <span><span id="who"></span></span><button class="action" id="reset">Lock dashboard</button>
+      </footer>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <div class="spread">
+        <h2 id="dialogTitle"></h2>
+        <button class="square" aria-label="Close" data-icon="close" id="close"></button>
+      </div>
+      <form id="form" class="stack"></form>
+    </dialog>
+    <div hidden id="notice" role="status"></div>
+    <script src="/drive.js"></script>
+    <script src="/workspace.js"></script>
+  </body>
+</html>

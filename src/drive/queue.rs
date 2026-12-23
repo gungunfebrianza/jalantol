@@ -1,0 +1,792 @@
+use super::{scan::Preview, transfer::Job, *};
+use crate::files;
+use chrono::{Datelike, Local, Timelike};
+
+use std::thread;
+
+pub fn modified(m: &fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| t.as_nanos() as u64)
+        .unwrap_or_default()
+}
+pub(super) fn ignored(path: &str) -> bool {
+    path.split('/').any(|p| {
+        p.to_ascii_lowercase().starts_with("client_secret")
+            || matches!(
+                p.to_ascii_lowercase().as_str(),
+                "node_modules" | "__pycache__" | "cache" | "caches" | "thumbs.db" | "desktop.ini"
+            )
+            || [".part", ".partial", ".tmp", ".crdownload"]
+                .iter()
+                .any(|s| p.to_ascii_lowercase().ends_with(s))
+    })
+}
+fn next_run(rule: &str) -> Result<i64> {
+    if rule == "watch" {
+        return Ok(now() + 300);
+    }
+    let (day, clock) = rule
+        .split_once('@')
+        .context("use daily@HH:MM or sunday@HH:MM")?;
+    ensure!(matches!(day, "daily" | "sunday"), "bad schedule");
+    let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
+    let start = Local::now();
+    for n in 1..=60 * 24 * 9 {
+        let date = start + chrono::Duration::minutes(n);
+        if date.hour() == time.hour()
+            && date.minute() == time.minute()
+            && (day == "daily" || date.weekday() == chrono::Weekday::Sun)
+        {
+            return Ok(date.timestamp() - date.second() as i64);
+        }
+    }
+    bail!("no matching schedule")
+}
+fn power_hold(p: &Prefs) -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    if p.battery || p.metered {
+        use std::os::windows::process::CommandExt;
+        let script = r#"if ((Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).BatteryStatus -contains 1) {'battery'}
+        try {$c=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile().GetConnectionCost(); if ($c.Roaming -or $c.NetworkCostType -in 'Fixed','Variable') {'metered'}} catch {}"#;
+        if let Ok(out) = std::process::Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if p.battery && s.contains("battery") {
+                return Some("On battery");
+            }
+            if p.metered && s.contains("metered") {
+                return Some("Metered connection");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if p.battery
+            && std::process::Command::new("pmset")
+                .args(["-g", "batt"])
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"))
+        {
+            return Some("On battery");
+        }
+        if p.metered
+            && std::process::Command::new("scutil")
+                .arg("--nwi")
+                .output()
+                .is_ok_and(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .to_lowercase()
+                        .contains("expensive")
+                })
+        {
+            return Some("Metered connection");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if p.battery
+            && fs::read_dir("/sys/class/power_supply")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    fs::read_to_string(e.path().join("status"))
+                        .is_ok_and(|s| s.trim() == "Discharging")
+                })
+        {
+            return Some("On battery");
+        }
+        if p.metered
+            && std::process::Command::new("nmcli")
+                .args(["-g", "GENERAL.METERED", "device", "show"])
+                .env("LC_ALL", "C")
+                .output()
+                .is_ok_and(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .any(|s| s.starts_with("yes"))
+                })
+        {
+            return Some("Metered connection");
+        }
+    }
+    None
+}
+
+impl Hub {
+    pub fn browse(&self, source: &str, offset: u64, query: &str) -> Result<Value> {
+        let dir = if source.is_empty() {
+            self.root.clone()
+        } else {
+            files::resolve(&self.root, source)?
+        };
+        ensure!(!ignored(source), "excluded source");
+        if dir.is_file() {
+            return Ok(json!({"dirs":[],"files":[],"more":false}));
+        }
+        let prefs = self.prefs()?;
+        let (mut dirs, mut files) = (Vec::new(), Vec::new());
+        let mut count = 0;
+        let query = query.to_lowercase();
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let Ok(name) = item.file_name().into_string() else {
+                continue;
+            };
+            if files::validate(&name).is_err() || !name.to_lowercase().contains(&query) {
+                continue;
+            }
+            let path = if source.is_empty() {
+                name
+            } else {
+                format!("{source}/{name}")
+            };
+            if ignored(&path)
+                || prefs
+                    .excludes
+                    .iter()
+                    .any(|s| !s.is_empty() && path.contains(s))
+            {
+                continue;
+            }
+            let m = item.metadata()?;
+            if !files::regular(&m) {
+                continue;
+            }
+            count += 1;
+            if count <= offset {
+                continue;
+            }
+            if count > offset + 250 {
+                break;
+            }
+            if m.is_dir() {
+                dirs.push(path)
+            } else {
+                files.push(path)
+            }
+        }
+        dirs.sort();
+        files.sort();
+        Ok(json!({"dirs":dirs,"files":files,"more":count>offset+250}))
+    }
+    pub(super) fn last_copy(&self, path: &str, dest: &str) -> Result<Option<(i64, Job)>> {
+        let data:Option<(i64,String)>=self.db().prepare_cached("SELECT id,data FROM (SELECT id,data FROM jobs WHERE json_extract(data,'$.path')=? AND json_extract(data,'$.dest')=? AND state IN ('done','restoring') ORDER BY id DESC LIMIT 1) WHERE id NOT IN (SELECT job FROM invalid)")?.query_row(params![path,dest],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        Ok(data
+            .map(|(id, s)| serde_json::from_str(&s).map(|j| (id, j)))
+            .transpose()?)
+    }
+    pub(super) fn busy(&self, path: &str, dest: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs
+            WHERE json_extract(data,'$.path')=? AND json_extract(data,'$.dest')=?
+            AND state NOT IN ('done','restoring','cancelled'))",
+            params![path, dest],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn scan(
+        &self,
+        source: &str,
+        dest: &str,
+        rule: &str,
+        commit: bool,
+        expected: &str,
+    ) -> Result<Value> {
+        let _scan = self
+            .scanning
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("A scan is already in progress"))?;
+        files::validate(dest)?;
+        ensure!(dest.len() <= 200, "destination too long");
+        if !source.is_empty() {
+            files::validate(source)?;
+            ensure!(!ignored(source), "excluded folder")
+        }
+        let next = if rule == "once" { 0 } else { next_run(rule)? };
+        let selection = (source.to_owned(), dest.to_owned(), rule.to_owned());
+        if commit && !expected.is_empty() {
+            let mut cached = self.preview.lock().unwrap();
+            let preview = cached
+                .as_ref()
+                .context("Preview again after restarting the agent")?;
+            ensure!(
+                preview.token == expected
+                    && preview.selection == selection
+                    && preview.created.elapsed() < Duration::from_secs(1800),
+                "Preview expired or replaced. Preview again."
+            );
+            let prefs = self.prefs()?;
+            ensure!(
+                preview.excludes == prefs.excludes && preview.settle == prefs.settle,
+                "Scan settings changed. Preview again."
+            );
+            preview.each(|j, _| {
+                let m = files::resolve(&self.root, &j.path)?.metadata()?;
+                ensure!(
+                    m.is_file() && m.len() == j.size && modified(&m) == j.modified,
+                    "Source changed. Preview again."
+                );
+                Ok(())
+            })?;
+            let p = cached.take().unwrap();
+            return self.enqueue(p, next, true);
+        }
+        let audit_key = format!("audit:{}", serde_json::to_string(&(source, dest))?);
+        let fast = rule == "watch"
+            && self
+                .config(&audit_key)?
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|t| now() - t < 86400);
+        let (preview, mut summary) = self.build_plan(selection, fast)?;
+        if commit {
+            let val = self.enqueue(preview, next, false)?;
+            if rule == "watch" && !fast {
+                self.set(&audit_key, &now().to_string())?;
+            }
+            return Ok(val);
+        }
+        summary["next"] = json!(next);
+        *self.preview.lock().unwrap() = Some(preview);
+        Ok(summary)
+    }
+    fn enqueue(&self, p: Preview, next: i64, user: bool) -> Result<Value> {
+        let (source, dest, rule) = &p.selection;
+        let watermark = p.watermark;
+        let saved = p.saved;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if next > 0 && user {
+            tx.execute("INSERT INTO schedules(source,dest,rule,next) VALUES (?,?,?,?) ON CONFLICT(source,dest) DO UPDATE SET rule=excluded.rule,next=excluded.next,error=''",params![source,dest,rule,next])?;
+        }
+        if rule == "once" || rule == "watch" {
+            tx.execute(
+                "INSERT INTO snapshots(at,source,dest) VALUES(?,?,?)",
+                params![now(), source, dest],
+            )?;
+            let snap = tx.last_insert_rowid();
+            let mut added = 0u64;
+            p.each(|job, known| {
+                let job_id = if let Some(id) = known {
+                    ensure!(
+                        !tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM invalid WHERE job=?)",
+                            [id],
+                            |r| r.get::<_, bool>(0)
+                        )?,
+                        "Drive changed. Preview again"
+                    );
+                    id
+                } else {
+                    let busy: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM jobs
+                    WHERE json_extract(data,'$.path')=? AND json_extract(data,'$.dest')=?
+                    AND id>? AND state!='cancelled')",
+                        params![job.path, dest, watermark],
+                        |r| r.get(0),
+                    )?;
+                    ensure!(!busy, "queue changed. Preview again");
+                    tx.prepare_cached("INSERT INTO jobs(data,state) VALUES (?,'queued')")?
+                        .execute([serde_json::to_string(&job)?])?;
+                    added += 1;
+                    tx.last_insert_rowid()
+                };
+                tx.prepare_cached("INSERT INTO members VALUES(?,?)")?
+                    .execute(params![snap, job_id])?;
+                Ok(())
+            })?;
+            let files: u64 =
+                tx.query_row("SELECT count(*) FROM members WHERE snap=?", [snap], |r| {
+                    r.get(0)
+                })?;
+            let previous:Option<u64>=tx.query_row("SELECT files FROM snapshots JOIN snap_summary ON snap=id WHERE source=? AND dest=? ORDER BY id DESC LIMIT 1",params![source,dest],|r|r.get(0)).optional()?;
+            if added == 0 && !user && (files == 0 || previous == Some(files)) {
+                tx.execute("DELETE FROM members WHERE snap=?", [snap])?;
+                tx.execute("DELETE FROM snapshots WHERE id=?", [snap])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO snap_summary VALUES(?,?,?)",
+                    params![snap, files, p.excluded],
+                )?;
+            }
+            tx.execute("INSERT OR REPLACE INTO meta VALUES ('saved',CAST(COALESCE((SELECT v FROM meta WHERE k='saved'),0) AS INTEGER)+?)",[saved])?;
+        }
+        tx.execute("INSERT OR REPLACE INTO meta VALUES ('last_dest',?)", [dest])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('last_source',?)",
+            [source],
+        )?;
+        tx.commit()?;
+        self.changed();
+        Ok(json!({"queued":true}))
+    }
+    pub fn schedule(&self, id: i64, delete: bool) -> Result<()> {
+        if delete {
+            self.db()
+                .execute("DELETE FROM schedules WHERE id=?", [id])?;
+        } else {
+            self.db()
+                .execute("UPDATE schedules SET next=? WHERE id=?", params![now(), id])?;
+        }
+        Ok(())
+    }
+    fn schedules(&self) -> Result<()> {
+        let ids = self
+            .db()
+            .prepare("SELECT id FROM schedules")?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            let marker = self.dir.join(format!("trigger-{id}"));
+            if marker.try_exists()? {
+                self.schedule(id, false)?;
+                fs::remove_file(marker)?;
+                self.log("trigger", &format!("Schedule {id} requested locally"));
+            }
+        }
+        let row = self
+            .db()
+            .query_row(
+                "SELECT id,source,dest,rule FROM schedules WHERE next<=? ORDER BY next LIMIT 1",
+                [now()],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, source, dest, rule)) = row {
+            let result = self.scan(
+                &source,
+                &dest,
+                if rule == "watch" { "watch" } else { "once" },
+                true,
+                "",
+            );
+            let next = if result.is_err() {
+                now() + 300
+            } else {
+                next_run(&rule)?
+            };
+            self.db().execute(
+                "UPDATE schedules SET next=?,error=? WHERE id=?",
+                params![
+                    next,
+                    result.err().map(|e| e.to_string()).unwrap_or_default(),
+                    id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn control(&self, id: i64, op: &str) -> Result<()> {
+        let db = self.db();
+        let query = match op {
+            "priority" => "UPDATE jobs SET next=-1 WHERE id=? AND state='queued'",
+            "pause" => "UPDATE jobs SET hold=1 WHERE id=? AND state IN ('queued','uploading')",
+            "resume" => {
+                "UPDATE jobs SET hold=0,next=0,error='',state=CASE WHEN state='review' THEN 'queued' ELSE state END WHERE id=? AND state IN ('review','queued','uploading')"
+            }
+            "cancel" => {
+                "UPDATE jobs SET state='cancelled',data=json_set(data,'$.session','') WHERE id=? AND state IN ('review','queued')"
+            }
+            _ => bail!("unknown queue action"),
+        };
+        ensure!(
+            db.execute(query, [id])? == 1,
+            "Pause the job and wait for its current chunk before removing it"
+        );
+        if op == "cancel" {
+            let data: String =
+                db.query_row("SELECT data FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+            let job: Job = serde_json::from_str(&data)?;
+            job.discard_parts(self);
+        }
+        self.changed();
+        Ok(())
+    }
+    fn claim(&self) -> Result<Option<(i64, Job)>> {
+        let db = self.db();
+        let found=db.query_row("WITH ready AS MATERIALIZED (SELECT id,data,next FROM jobs WHERE state='queued' AND hold=0 AND next<=? ORDER BY next,id LIMIT 64) SELECT id,data FROM ready ORDER BY (next<0) DESC, (json_extract(data,'$.created')<=?2) DESC, (json_extract(data,'$.size')<1048576) DESC,id LIMIT 1",params![now(),now()-60],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
+        if let Some((id, data)) = found {
+            let job = serde_json::from_str(&data)?;
+            db.execute(
+                "UPDATE jobs SET state='uploading',error='' WHERE id=?",
+                [id],
+            )?;
+            return Ok(Some((id, job)));
+        }
+        Ok(None)
+    }
+    #[cfg(test)]
+    pub fn reserve(&self, n: u64) -> Result<Value> {
+        self.book(&self.device, n, false)
+    }
+    pub fn book(&self, agent: &str, n: u64, retry: bool) -> Result<Value> {
+        ensure!(
+            self.coordinator.is_none() && n <= transfer::CHUNK * 8,
+            "invalid budget request"
+        );
+        let p = self.prefs()?;
+        if p.paused {
+            return Ok(json!({"hold":"Paused by owner","prefs":p}));
+        }
+        let mut pace = self.pace.lock().unwrap();
+        let today = day();
+        let used: u64 = self
+            .db()
+            .query_row("SELECT sent FROM usage WHERE day=?", [&today], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        if used + n > p.budget * 1_000_000_000 {
+            return Ok(json!({"hold":"Daily budget reached","prefs":p}));
+        }
+        let ticket = hex::encode(auth::random::<16>()?);
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO tickets VALUES(?,?,?,?,NULL,?,?)",
+            params![ticket, agent, today, n, retry, now()],
+        )?;
+        tx.execute(
+            "INSERT INTO usage VALUES (?,?) ON CONFLICT(day) DO UPDATE SET sent=sent+excluded.sent",
+            params![today, n],
+        )?;
+        tx.commit()?;
+        drop(db);
+        let rate = if p.quiet { p.speed.min(2) } else { p.speed };
+        *pace = (*pace).max(Instant::now())
+            + Duration::from_secs_f64(n as f64 / (rate * 1_000_000) as f64);
+        Ok(
+            json!({"ticket":ticket,"wait":pace.saturating_duration_since(Instant::now()).as_millis() as u64,"prefs":p}),
+        )
+    }
+    pub fn settle(&self, agent: &str, ticket: &str, ack: u64, unused: bool) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if !unused
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tickets WHERE id=? AND agent=? AND ack=?)",
+                params![ticket, agent, ack],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+        let (day, n): (String, u64) = tx.query_row(
+            "SELECT day,n FROM tickets WHERE id=? AND agent=? AND ack IS NULL",
+            params![ticket, agent],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(ack <= n && (!unused || ack == 0), "invalid acknowledgement");
+        if unused {
+            tx.execute("UPDATE usage SET sent=sent-? WHERE day=?", params![n, day])?;
+            tx.execute("DELETE FROM tickets WHERE id=?", [ticket])?;
+        } else {
+            tx.execute("UPDATE tickets SET ack=? WHERE id=?", params![ack, ticket])?;
+        }
+        tx.commit()?;
+        self.changed();
+        Ok(())
+    }
+    pub fn receipt(&self, ticket: &str, ack: u64, unused: bool) {
+        let result = if let Some(host) = &self.coordinator {
+            self.call(
+                host,
+                &json!({"op":"receipt","ticket":ticket,"ack":ack,"unused":unused}),
+            )
+            .map(|_| ())
+        } else {
+            self.settle(&self.device, ticket, ack, unused)
+        };
+        if result.is_err() {
+            let _ = self.db().execute(
+                "INSERT OR IGNORE INTO outbox VALUES(?,?,?,?)",
+                params![ticket, ack, unused, now()],
+            );
+            self.log("budget", "Receipt delayed. Reservation retained");
+        }
+    }
+    fn flush_receipts(&self, host: &str) -> Result<()> {
+        let list = {
+            let db = self.db();
+            db.execute("DELETE FROM outbox WHERE at<?", [now() - 30 * 86400])?;
+            db.prepare("SELECT ticket,ack,unused FROM outbox ORDER BY at LIMIT 32")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (ticket, ack, unused) in list {
+            if self
+                .call(
+                    host,
+                    &json!({"op":"receipt","ticket":ticket,"ack":ack,"unused":unused}),
+                )
+                .is_ok()
+            {
+                self.db()
+                    .execute("DELETE FROM outbox WHERE ticket=?", [ticket])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn permit(&self, id: i64, n: u64, retry: bool) -> Result<String> {
+        let held = || -> Result<bool> {
+            Ok(self
+                .db()
+                .query_row("SELECT hold FROM jobs WHERE id=?", [id], |r| r.get(0))?)
+        };
+        if held()? {
+            bail!("hold: Paused")
+        }
+        if let Some(reason) = self.config("power")?.filter(|s| !s.is_empty()) {
+            bail!("hold: {reason}")
+        }
+        let res = if let Some(host) = &self.coordinator {
+            self.call(host, &json!({"op":"reserve","bytes":n,"retry":retry}))
+                .map_err(|_| anyhow::anyhow!("hold: Waiting for coordinator"))?
+        } else {
+            self.book(&self.device, n, retry)?
+        };
+        if let Some(reason) = res["hold"].as_str() {
+            bail!("hold: {reason}")
+        }
+        let wait = res["wait"].as_u64().context("missing rate reservation")?;
+        let ticket = res["ticket"].as_str().context("missing budget ticket")?;
+        let end = Instant::now() + Duration::from_millis(wait);
+        loop {
+            if held()?
+                || self.prefs()?.paused
+                || self.config("power")?.is_some_and(|s| !s.is_empty())
+            {
+                self.receipt(ticket, 0, true);
+                bail!("hold: Paused")
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            thread::sleep(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            );
+        }
+        Ok(ticket.into())
+    }
+    pub fn work(&self) -> Result<bool> {
+        let pref = self.prefs()?;
+        if pref.paused || pref.drain || self.config("power")?.is_some_and(|s| !s.is_empty()) {
+            return Ok(false);
+        }
+        let Some((id, mut j)) = self.claim()? else {
+            return Ok(false);
+        };
+        self.changed();
+        if let Err(err) = j.upload(self, id) {
+            let reason = err.to_string();
+            let delay = if reason == "hold: Daily budget reached" {
+                300
+            } else if reason.starts_with("hold:") {
+                5
+            } else if reason.starts_with("retry:") && j.retries < 8 {
+                self.runtime
+                    .congestion
+                    .store(now() + 60, std::sync::atomic::Ordering::Relaxed);
+                j.retries += 1;
+                (1i64 << j.retries) + i64::from(auth::random::<1>()?[0] % 4)
+            } else {
+                0
+            };
+            self.db().execute(
+                "UPDATE jobs SET data=?,state=?,error=?,next=? WHERE id=? AND state='uploading'",
+                params![
+                    serde_json::to_string(&j)?,
+                    if delay > 0 { "queued" } else { "review" },
+                    reason,
+                    now() + delay,
+                    id
+                ],
+            )?;
+            self.log("upload", &format!("Job {id} · {reason}"));
+        } else {
+            self.log("verified", &format!("Job {id} · {} bytes", j.done));
+        }
+        self.changed();
+        Ok(true)
+    }
+    fn refresh_policy(&self) -> Result<()> {
+        if let Some(host) = &self.coordinator {
+            let v = self.call(host, &json!({"op":"policy"}))?;
+            self.flush_receipts(host)?;
+            let p: Prefs = serde_json::from_value(v)?;
+            let updated = serde_json::to_string(&p)?;
+            if self.config("prefs")?.as_deref() != Some(&updated) {
+                self.set("prefs", &updated)?;
+            }
+        }
+        let p = self.prefs()?;
+        let reason = if desktop::gpu_busy(p.gpu) {
+            "GPU busy"
+        } else {
+            power_hold(&p).unwrap_or("")
+        };
+        if self.config("power")?.as_deref() != Some(reason) {
+            self.set("power", reason)?;
+            self.changed();
+        }
+        Ok(())
+    }
+    fn watch(self: &Arc<Self>) {
+        use notify::Watcher;
+        let h = self.clone();
+        thread::spawn(move || {
+            while !h
+                .db()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schedules WHERE rule='watch')",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+            {
+                thread::sleep(Duration::from_secs(5));
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let Ok(mut w) = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+                if !matches!(r,Ok(ref e) if e.kind.is_access()) {
+                    let _ = tx.try_send(());
+                }
+            }) else {
+                return;
+            };
+            if w.watch(&h.root, notify::RecursiveMode::Recursive).is_err() {
+                h.log("watch", "Using five minute scans");
+                return;
+            }
+            while rx.recv().is_ok() {
+                thread::sleep(Duration::from_secs(3));
+                let _ = rx.try_recv();
+                let _ = h.db().execute(
+                    "UPDATE schedules SET next=min(next,?) WHERE rule='watch'",
+                    [now() + 2],
+                );
+            }
+        });
+    }
+    pub fn start(self: &Arc<Self>) {
+        let _ = self.set("power", "Checking device policy");
+        self.watch();
+        desktop::monitor(self.clone());
+        let h = self.clone();
+        thread::spawn(move || {
+            loop {
+                if let Err(e) = h.refresh_policy() {
+                    let _ = h.set("power", "Waiting for coordinator");
+                    eprintln!("Agent policy: {e}");
+                }
+                thread::sleep(Duration::from_secs(15));
+            }
+        });
+        let h = self.clone();
+        thread::spawn(move || {
+            let mut refresh = 0;
+            let mut next_audit = 0;
+            loop {
+                let result = (|| -> Result<()> {
+                    if refresh < now() {
+                        refresh = now() + 300;
+                        if let Err(e) = h.reconcile() {
+                            h.set("health", &e.to_string())?;
+                            h.changed();
+                        }
+                    }
+                    let p = h.prefs()?;
+                    if p.paused || h.config("power")?.is_some_and(|s| !s.is_empty()) {
+                        return Ok(());
+                    }
+                    if p.monthly
+                        && next_audit <= now()
+                        && h.config("audit_at")?
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(0)
+                            < now() - 30 * 86400
+                    {
+                        next_audit = now() + 3600;
+                        let audit = h.clone();
+                        thread::spawn(move || {
+                            if let Err(e) = audit.audit() {
+                                audit.log("audit failed", &e.to_string());
+                            }
+                        });
+                    }
+                    if p.monthly {
+                        let month = Local::now().format("%Y-%m").to_string();
+                        if h.config("sample")?.as_ref() != Some(&month) {
+                            let id=h.db().query_row("SELECT id FROM jobs WHERE state='done' ORDER BY random() LIMIT 1",[],|r|r.get::<_,i64>(0)).optional()?;
+                            if let Some(id) = id {
+                                h.restore(id, true)?;
+                                h.set("sample", &month)?;
+                            }
+                        }
+                    }
+                    h.schedules()
+                })();
+                if let Err(e) = result {
+                    eprintln!("Schedule: {e}")
+                }
+                thread::sleep(Duration::from_secs(10));
+            }
+        });
+        for index in 0..8 {
+            let h = self.clone();
+            thread::spawn(move || {
+                loop {
+                    let limit = if h
+                        .runtime
+                        .congestion
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        > now()
+                    {
+                        1
+                    } else {
+                        h.prefs().map_or(1, |p| p.workers)
+                    };
+                    if index >= limit {
+                        thread::sleep(Duration::from_secs(4));
+                        continue;
+                    }
+                    match h.work() {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => eprintln!("Queue: {e}"),
+                    }
+                    thread::sleep(Duration::from_secs(2));
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn calendar() {
+        assert!(next_run("daily@12:30").unwrap() > now());
+        assert!(next_run("sunday@00:10").is_ok());
+        assert!(next_run("daily@25:12").is_err());
+    }
+}

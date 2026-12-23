@@ -1,0 +1,421 @@
+use super::*;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use subtle::ConstantTimeEq;
+use transfer::Job;
+
+struct StateData {
+    hub: Arc<Hub>,
+    owner: String,
+    host: String,
+    failures: Mutex<BTreeMap<std::net::IpAddr, (i64, u32)>>,
+    sessions: Mutex<BTreeMap<String, i64>>,
+}
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str().context("missing request field")
+}
+fn authenticated(headers: &HeaderMap, key: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
+        .is_some_and(|s| bool::from(key.as_bytes().ct_eq(s.as_bytes())))
+}
+
+impl Hub {
+    pub fn call(&self, host: &str, body: &Value) -> Result<Value> {
+        let name = self
+            .peers
+            .iter()
+            .find(|(_, h)| *h == host)
+            .map(|(n, _)| n.as_str())
+            .unwrap_or("");
+        ensure!(
+            self.config(&format!("revoked:{name}"))?.is_none(),
+            "Access revoked"
+        );
+        let mut data = body.clone();
+        data["agent"] = json!(self.device);
+        data["account"] = json!(self.identify());
+        let res = self
+            .http
+            .post(format!("{host}/peer"))
+            .timeout(Duration::from_secs(
+                if matches!(
+                    body["op"].as_str(),
+                    Some("preview" | "queue" | "receive" | "new_version" | "kit")
+                ) {
+                    7 * 24 * 3600
+                } else {
+                    20
+                },
+            ))
+            .bearer_auth(
+                self.runtime
+                    .keys
+                    .get(name)
+                    .or(self.pair.as_ref())
+                    .context("pairing disabled")?,
+            )
+            .json(&data)
+            .send()?;
+        let v: Value = res.json()?;
+        if let Some(e) = v["error"].as_str() {
+            bail!("{e}")
+        }
+        ensure!(
+            v["account"] == self.identify(),
+            "paired agent uses another Drive account"
+        );
+        Ok(v["result"].clone())
+    }
+    fn snapshot(&self, query: &Value) -> Result<Value> {
+        let last = self
+            .config("last_dest")?
+            .unwrap_or_else(|| "Archive".into());
+        let saved = self.config("saved")?.unwrap_or_else(|| "0".into());
+        let power = self.config("power")?.unwrap_or_default();
+        let info = self.insights()?;
+        let db = self.db();
+        let search = query["search"].as_str().unwrap_or("");
+        let offset = query["offset"].as_u64().unwrap_or(0).min(100_000_000);
+        let mut jobs = vec![];
+        let mut history = vec![];
+        for (sql, out) in [
+            (
+                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state NOT IN ('done','restoring','cancelled') ORDER BY state='uploading' DESC,state='review' DESC,id LIMIT 100",
+                &mut jobs,
+            ),
+            (
+                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state IN ('done','restoring') AND instr(lower(json_extract(data,'$.path')),lower(?1))>0 ORDER BY finished DESC,id DESC LIMIT 50 OFFSET ?2",
+                &mut history,
+            ),
+        ] {
+            let mut stmt = db.prepare(sql)?;
+            let mut rows = if sql.contains("?1") {
+                stmt.query(params![search, offset])?
+            } else {
+                stmt.query([])?
+            };
+            while let Some(r) = rows.next()? {
+                let j: Job = serde_json::from_str(&r.get::<_, String>(3)?)?;
+                out.push(json!({"id":r.get::<_,i64>(0)?,"state":r.get::<_,String>(1)?,"hold":r.get::<_,bool>(2)?,"hash":j.hash,"checksum":j.checksum,"attempts":j.retries,"created":j.created,"path":j.path,"total":j.total(),"size":j.size,"done":j.done,"error":r.get::<_,String>(4)?,"dest":j.dest,"encrypted":j.encrypted,"remote":j.remote,"finished":r.get::<_,i64>(5)?}));
+            }
+        }
+        let mut stmt = db.prepare("SELECT id,source,dest,rule,next,error FROM schedules")?;
+        let schedules=stmt.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"source":r.get::<_,String>(1)?,"dest":r.get::<_,String>(2)?,"rule":r.get::<_,String>(3)?,"next":r.get::<_,i64>(4)?,"error":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = db.prepare("SELECT dest,bytes,n FROM totals ORDER BY bytes DESC")?;
+        let folders=stmt.query_map([],|r|Ok(json!({"dest":r.get::<_,String>(0)?,"bytes":r.get::<_,u64>(1)?,"files":r.get::<_,u64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let stale: u64 = db.query_row("SELECT COALESCE(sum(older),0) FROM totals", [], |r| {
+            r.get(0)
+        })?;
+        let count: u64 = db.query_row("SELECT n FROM backlog WHERE id=1", [], |r| r.get(0))?;
+        Ok(
+            json!({"info":info,"device":self.device,"last":last,"saved":saved,"power":power,"jobs":jobs,"schedules":schedules,"history":history,"folders":folders,"older":stale,"encrypted":self.encrypted,"count":count}),
+        )
+    }
+    pub fn on_device(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        let op = field(v, "op")?;
+        if self.runtime.read_only && self.coordinator.is_some() {
+            ensure!(op == "status", "Device allows status only");
+        }
+        if !matches!(
+            op,
+            "status" | "browse" | "thumb" | "manifest" | "version" | "space" | "receive"
+        ) {
+            ensure!(
+                op.len() <= 32 && op.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "invalid operation"
+            );
+            self.log(
+                "request",
+                &format!("{op} · {}", v["id"].as_i64().unwrap_or_default()),
+            );
+        }
+        let id = v["id"].as_i64().unwrap_or(-1);
+        match op {
+            "status" => return self.snapshot(v),
+            "browse" => {
+                return self.browse(
+                    field(v, "source")?,
+                    v["offset"].as_u64().unwrap_or(0).min(100_000_000),
+                    v["filter"].as_str().unwrap_or(""),
+                );
+            }
+            "preview" | "queue" => {
+                let token = v["token"].as_str().unwrap_or("");
+                ensure!(op != "queue" || !token.is_empty(), "preview required");
+                return self.scan(
+                    field(v, "source")?,
+                    field(v, "dest")?,
+                    field(v, "rule")?,
+                    op == "queue",
+                    token,
+                );
+            }
+            "priority" | "pause" | "resume" | "cancel" => self.control(id, op)?,
+            "restore" | "verify" => self.restore(id, op == "verify")?,
+            "remove" | "run" => self.schedule(id, op == "remove")?,
+            _ => return self.extras(v),
+        }
+        Ok(json!({}))
+    }
+    fn peer(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        ensure!(
+            self.identify() == field(v, "account")?,
+            "different Drive account"
+        );
+        if self.coordinator.is_some() {
+            ensure!(self.device == field(v, "device")?, "unexpected agent name");
+            return self.on_device(v);
+        }
+        ensure!(
+            self.peers.contains_key(field(v, "agent")?),
+            "unpaired agent"
+        );
+        let agent = field(v, "agent")?;
+        ensure!(
+            self.config(&format!("revoked:{agent}"))?.is_none(),
+            "Access revoked"
+        );
+        match field(v, "op")? {
+            "reserve" => self.book(
+                agent,
+                v["bytes"].as_u64().context("missing size")?,
+                v["retry"] == true,
+            ),
+            "receipt" => {
+                self.settle(
+                    agent,
+                    field(v, "ticket")?,
+                    v["ack"].as_u64().context("missing ack")?,
+                    v["unused"] == true,
+                )?;
+                Ok(json!({}))
+            }
+            "policy" => Ok(json!(self.prefs()?)),
+            _ => bail!("invalid peer request"),
+        }
+    }
+    fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        match field(v, "op")? {
+            "receive" | "manifest" | "version" | "space" => bail!("internal operation"),
+            "restore_group" => self.recover_group(
+                field(v, "device")?.into(),
+                field(v, "target")?.into(),
+                v["id"].as_i64().context("missing ID")?,
+                v["folder"] == true,
+            ),
+            "revoke" => {
+                let name = field(v, "device")?;
+                ensure!(self.peers.contains_key(name), "unknown peer");
+                self.set(&format!("revoked:{name}"), "1")?;
+                self.log("revoked", name);
+                Ok(json!({}))
+            }
+            "speed_test" => Ok(json!({"probe":"x".repeat(1024*1024)})),
+            "settings" => {
+                let p: Prefs = serde_json::from_value(v["prefs"].clone())?;
+                ensure!(
+                    (1..=20000).contains(&p.budget) && (1..=1000).contains(&p.speed),
+                    "invalid limits"
+                );
+                ensure!(
+                    (1..=8).contains(&p.workers)
+                        && (1..=8).contains(&p.hashers)
+                        && (1..=8).contains(&p.readers)
+                        && p.gpu <= 100
+                        && p.excludes.len() <= 100
+                        && p.excludes.iter().all(|s| s.len() < 256)
+                        && p.settle <= 86400,
+                    "invalid scan or network limits"
+                );
+                self.log("settings", "Coordinator policy updated");
+                self.set("prefs", &serde_json::to_string(&p)?)?;
+                self.db().execute(
+                    "UPDATE jobs SET next=0 WHERE state='queued' AND error LIKE 'hold:%'",
+                    [],
+                )?;
+                Ok(json!({}))
+            }
+            "overview" => {
+                let growth:f64=self.db().query_row("WITH samples AS (SELECT day,used FROM quota WHERE day>=date('now','-30 days')) SELECT COALESCE(((SELECT used FROM samples ORDER BY day DESC LIMIT 1)-(SELECT used FROM samples ORDER BY day LIMIT 1))/NULLIF(julianday(max(day))-julianday(min(day)),0),0.0) FROM samples",[],|r|r.get(0))?;
+                let mut names = vec![self.device.clone()];
+                names.extend(self.peers.keys().cloned());
+                let prefs = self.prefs()?;
+                let sent = self.usage()?;
+                let accounting = self.accounting()?;
+                Ok(
+                    json!({"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth}),
+                )
+            }
+            _ => {
+                let device = field(v, "device")?;
+                if device == self.device {
+                    return self.on_device(v);
+                }
+                self.call(self.peers.get(device).context("unknown device")?, v)
+            }
+        }
+    }
+}
+
+async fn api(
+    State(s): State<Arc<StateData>>,
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    Json(v): Json<Value>,
+) -> Response {
+    let peer = uri.path() == "/peer";
+    let ip = remote.ip();
+    {
+        let mut failures = s.failures.lock().unwrap();
+        failures.retain(|_, (until, _)| *until > now());
+        if failures.get(&ip).is_some_and(|(_, n)| *n >= 12) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":"Too many failed attempts. Retry in a minute."})),
+            )
+                .into_response();
+        }
+    }
+    let expiry = s
+        .sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, t)| **t > now() && authenticated(&headers, k))
+        .map(|(_, t)| *t);
+    let ok = if peer {
+        let address = s
+            .hub
+            .coordinator
+            .as_ref()
+            .or_else(|| s.hub.peers.get(v["agent"].as_str().unwrap_or("")));
+        address.is_some_and(|url| url.starts_with(&format!("http://{}:", remote.ip())))
+            && s.hub
+                .runtime
+                .keys
+                .get(v["agent"].as_str().unwrap_or(""))
+                .or(s.hub.pair.as_ref())
+                .is_some_and(|k| authenticated(&headers, k))
+    } else {
+        s.hub.coordinator.is_none() && (expiry.is_some() || authenticated(&headers, &s.owner))
+    };
+    if !ok
+        || headers
+            .get(header::HOST)
+            .is_none_or(|h| h != s.host.as_str())
+    {
+        s.failures
+            .lock()
+            .unwrap()
+            .entry(ip)
+            .or_insert((now() + 60, 0))
+            .1 += 1;
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"Invalid Drive owner or pairing key"})),
+        )
+            .into_response();
+    }
+    if !peer && v["op"] == "login" {
+        if expiry.is_some() {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let Ok(raw) = auth::random::<32>() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let key = hex::encode(raw);
+        let mut sessions = s.sessions.lock().unwrap();
+        sessions.retain(|_, t| *t > now());
+        if sessions.len() >= 32 {
+            sessions.clear();
+        }
+        sessions.insert(key.clone(), now() + 8 * 3600);
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"session":key})),
+        )
+            .into_response();
+    }
+    if !peer && v["op"] == "lock" {
+        s.sessions
+            .lock()
+            .unwrap()
+            .retain(|k, _| !authenticated(&headers, k));
+        return Json(json!({})).into_response();
+    }
+    if !peer && v["op"] == "events" {
+        use axum::response::sse::{Event, Sse};
+        let mut events = s
+            .hub
+            .runtime
+            .change
+            .get_or_init(|| tokio::sync::watch::channel(0).0)
+            .subscribe();
+        let (tx, rx) =
+            tokio::sync::mpsc::channel::<std::result::Result<Event, std::convert::Infallible>>(1);
+        tokio::spawn(async move {
+            while expiry.is_none_or(|t| t > now()) {
+                tokio::select! {
+                    _=tx.closed()=>break,
+                    _=tokio::time::sleep(Duration::from_secs(30))=>{},
+                    r=events.changed()=>{if r.is_err(){break} tokio::time::sleep(Duration::from_millis(600)).await;events.borrow_and_update();}
+                }
+                if tx.send(Ok(Event::default().data("refresh"))).await.is_err() {
+                    break;
+                }
+            }
+        });
+        return Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx))
+            .keep_alive(Default::default())
+            .into_response();
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        if peer {
+            s.hub
+                .peer(&v)
+                .map(|r| json!({"result":r,"account":s.hub.identify()}))
+        } else {
+            s.hub.dashboard(&v)
+        }
+    })
+    .await;
+    let body = match result {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => json!({"error":e.to_string()}),
+        Err(_) => json!({"error":"Operation failed"}),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+pub async fn serve(listener: std::net::TcpListener, owner: String, hub: Arc<Hub>) -> Result<()> {
+    let host = listener.local_addr()?.to_string();
+    let mut router = Router::new().route("/peer", post(api));
+    if hub.coordinator.is_none() {
+        router=router.route("/",get(async||([(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(header::CACHE_CONTROL,"no-store")],Html(include_str!("../../web/drive/index.html")))))
+        .route("/drive.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/drive.js"))))
+        .route("/workspace.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/workspace.js"))))
+        .route("/workspace.css",get(async||([(header::CONTENT_TYPE,"text/css")],include_str!("../../web/drive/workspace.css"))))
+        .route("/api",post(api));
+    }
+    axum::serve(
+        tokio::net::TcpListener::from_std(listener)?,
+        router
+            .with_state(Arc::new(StateData {
+                hub,
+                owner,
+                host,
+                failures: Mutex::default(),
+                sessions: Mutex::default(),
+            }))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}

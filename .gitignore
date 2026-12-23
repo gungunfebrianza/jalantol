@@ -1,3 +1,9 @@
 /target/
 /.env
 .DS_Store
+client_secret*.json
+.jalantol-*.json
+*.jtkit
+*.jtdb*
+*.jtenc
+/node_modules/
