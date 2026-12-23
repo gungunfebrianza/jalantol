@@ -49,7 +49,10 @@ impl Hub {
     pub(super) fn step_up(&self, op: &str) -> Result<()> {
         if !matches!(
             op,
-            "archive_local"
+            "baper_pair"
+                | "baper_restore"
+                | "baper_cleanup"
+                | "archive_local"
                 | "apply_cleanup"
                 | "apply_retention"
                 | "kit"

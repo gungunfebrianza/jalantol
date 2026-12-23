@@ -1,5 +1,6 @@
 mod auth;
 mod baper;
+mod bridge;
 mod catalog;
 mod desktop;
 mod google;
@@ -260,6 +261,7 @@ struct Hub {
 
 #[derive(Default)]
 struct Runtime {
+    bridge: bridge::Bridge,
     idle: std::sync::atomic::AtomicI64,
     dirty: Mutex<BTreeMap<(String, String), tuning::Changes>>,
     tuning: Mutex<tuning::Tuning>,

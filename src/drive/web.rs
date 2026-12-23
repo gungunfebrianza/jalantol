@@ -520,6 +520,55 @@ async fn api(
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
+async fn bridge(
+    State(s): State<Arc<StateData>>,
+    axum::extract::Path((channel, op)): axum::extract::Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(secret) = s.hub.runtime.bridge.secret.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if headers.contains_key(header::ORIGIN)
+        || headers
+            .get(header::HOST)
+            .is_none_or(|h| h != s.host.as_str())
+        || !authenticated(&headers, secret)
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let key = headers
+        .get("x-baper-grant")
+        .and_then(|x| x.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let result =
+        tokio::task::spawn_blocking(move || s.hub.project_api(&channel, &op, &key, &body)).await;
+    match result {
+        Ok(Ok(v)) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        _ => StatusCode::CONFLICT.into_response(),
+    }
+}
+
+async fn health(State(s): State<Arc<StateData>>, headers: HeaderMap) -> Response {
+    use sha2::{Digest, Sha256};
+    let Some(secret) = s.hub.runtime.bridge.secret.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if headers.contains_key(header::ORIGIN)
+        || headers
+            .get(header::HOST)
+            .is_none_or(|h| h != s.host.as_str())
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"version":1,"instance":hex::encode(Sha256::digest(secret.as_bytes()))})),
+    )
+        .into_response()
+}
+
 pub async fn serve(listener: std::net::TcpListener, owner: String, hub: Arc<Hub>) -> Result<()> {
     serve_routes(listener, owner, hub, false).await
 }
@@ -532,6 +581,18 @@ pub(super) async fn serve_routes(
     let host = listener.local_addr()?.to_string();
     let mut router = Router::new().route("/peer", post(api));
     if !peer_only && hub.coordinator.is_none() {
+        if listener.local_addr()?.ip().is_loopback()
+            && !hub.runtime.read_only
+            && !hub
+                .dir
+                .canonicalize()?
+                .starts_with(hub.root.canonicalize()?)
+        {
+            hub.publish_bridge(listener.local_addr()?.port())?;
+            router = router
+                .route("/api/v1/health", get(health))
+                .route("/api/v1/projects/{channel}/{op}", post(bridge));
+        }
         router=router.route("/",get(async||([(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(header::CACHE_CONTROL,"no-store")],Html(include_str!("../../web/drive/index.html")))))
         .route("/drive.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/drive.js"))))
         .route("/workspace.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/workspace.js"))))

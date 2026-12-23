@@ -81,7 +81,9 @@ The dashboard defaults to localhost on port 7440. Run `jalantol drive --help` fo
 
 ## Baper backup health
 
-Choose a dedicated local folder in Baper under **Protection settings → Jalantol source folder**. Run the Drive agent with that same folder as its source. In the dashboard, select the project's `Baper-…` subfolder and choose **Watch for changes**. Keep the agent running under the same OS account as Baper.
+With matching builds, open **Backup & Sync Center ? Test connection** in Baper. The local coordinator publishes a private discovery record for its actual port. Choose **Pair and watch** to approve one project with your OS account. Baper stores its project grant in the keyring and can follow the queue and retry temporary failures. **Disconnect monitoring** revokes the grant and leaves the watch intact. Remove that schedule separately to stop uploads. Use a loopback dashboard on the same OS account. Tailscale-only listeners do not expose this API.
+
+For manual setup or older agents, choose a dedicated local folder in Baper under **Protection settings → Jalantol source folder**. Run the Drive agent with that same folder as its source. In the dashboard, select the project's `Baper-…` subfolder and choose **Watch for changes**. Keep the agent running under the same OS account as Baper.
 
 Once a minute, the agent publishes a local completion report for the newest watched snapshot under `.jalantol/Drive/<device>/baper` in the user's local data directory. Baper matches the uploaded manifest and every encrypted block against this report. Incomplete or invalidated jobs withhold confirmation. The agent retries exhausted temporary upload errors after an hour and leaves held jobs and integrity failures for review.
 

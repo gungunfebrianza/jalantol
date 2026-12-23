@@ -1092,3 +1092,80 @@ fn recovery_kit_pins_content_and_partial_snapshots_never_export() -> Result<()> 
     assert_eq!(h.snapshot_manifest(1, 0)?["count"], 2);
     Ok(())
 }
+
+#[test]
+fn local_bridge_scopes_watch_and_retries() -> Result<()> {
+    let (_dir, h, _) = fixture(false);
+    let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
+    let key = "a".repeat(64);
+    let call = |op: &str| h.project_api(channel, op, &key, &Value::Null);
+    assert!(call("retry").is_err());
+    assert!(call("watch").is_err());
+    assert!(h.project_api("../", "watch", &key, &Value::Null).is_err());
+    fs::create_dir(h.root.join(channel))?;
+    fs::write(h.root.join(channel).join("point.bapsnap"), b"hello")?;
+    assert_eq!(call("watch")?["watch"], true);
+    h.scan(channel, "Baper", "watch", true, "")?;
+    assert_eq!(call("status")?["files"], 1);
+    assert!(
+        h.project_api(channel, "retry", &"b".repeat(64), &Value::Null)
+            .is_err()
+    );
+    h.db()
+        .execute("UPDATE jobs SET state='review',error='checksum failed'", [])?;
+    call("retry")?;
+    assert_eq!(call("progress")?["blocked"], 1);
+    h.db()
+        .execute("UPDATE jobs SET error='retry: network'", [])?;
+    call("retry")?;
+    assert_eq!(call("events")?["blocked"], 0);
+    assert!(h.work()?);
+    assert_eq!(call("status")?["sent"], 5);
+    call("unpair")?;
+    assert!(call("retry").is_err());
+    Ok(())
+}
+
+#[test]
+fn bridge_http_requires_local_instance_and_rejects_browser_origins() -> Result<()> {
+    let (_tmp, h, _) = fixture(false);
+    let (l, url) = listener();
+    let port = l.local_addr()?.port();
+    let server = h.clone();
+    let rt = runtime();
+    rt.spawn(async move {
+        web::serve(l, "unrelated-owner".into(), server)
+            .await
+            .unwrap()
+    });
+    let proof: Value = h.http.get(format!("{url}/api/v1/health")).send()?.json()?;
+    let record: Value = serde_json::from_slice(&fs::read(h.dir.join("baper-agent.json"))?)?;
+    assert_eq!(record["port"], port);
+    let secret = record["secret"].as_str().unwrap();
+    assert_eq!(
+        proof["instance"],
+        hex::encode(Sha256::digest(secret.as_bytes()))
+    );
+    let req = || {
+        h.http
+            .post(format!(
+                "{url}/api/v1/projects/Baper-0123456789abcdef01234567-0123456789abcdef/events"
+            ))
+            .header("x-baper-grant", "a".repeat(64))
+            .json(&json!({}))
+    };
+    assert_eq!(req().send()?.status(), 401);
+    assert_eq!(
+        req()
+            .bearer_auth(secret)
+            .header("origin", "null")
+            .send()?
+            .status(),
+        401
+    );
+    assert_eq!(
+        req().bearer_auth(secret).send()?.json::<Value>()?["paired"],
+        false
+    );
+    Ok(())
+}

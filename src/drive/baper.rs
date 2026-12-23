@@ -2,7 +2,7 @@
 //! Export only opaque object identifiers and their input digests. No Drive credentials.
 use super::*;
 
-fn channel(name: &str) -> bool {
+pub(super) fn channel(name: &str) -> bool {
     let mut fields = name.split('-');
     fields.next() == Some("Baper")
         && [24, 16].into_iter().all(|n| {
