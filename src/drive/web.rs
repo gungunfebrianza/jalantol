@@ -542,6 +542,29 @@ async fn bridge(
         .and_then(|x| x.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    if op == "part" {
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            use std::io::Seek;
+            let mut file = tempfile::tempfile_in(&s.hub.dir)?;
+            let size = s.hub.recovery_part(&channel, &key, &body, &mut file)?;
+            file.rewind()?;
+            Ok((file, size))
+        })
+        .await;
+        return match result {
+            Ok(Ok((file, size))) => (
+                [
+                    (header::CACHE_CONTROL, "no-store".to_owned()),
+                    (header::CONTENT_LENGTH, size.to_string()),
+                ],
+                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(
+                    tokio::fs::File::from_std(file),
+                )),
+            )
+                .into_response(),
+            _ => StatusCode::CONFLICT.into_response(),
+        };
+    }
     let result =
         tokio::task::spawn_blocking(move || s.hub.project_api(&channel, &op, &key, &body)).await;
     match result {

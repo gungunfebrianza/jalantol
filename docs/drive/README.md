@@ -226,3 +226,9 @@ The last command runs a temporary loopback-only test dashboard for 90 seconds wi
 Run `cargo test --locked large_catalog -- --ignored --nocapture` to benchmark an encrypted database populated with one million synthetic queue records. This uses temporary storage and does not upload anything. The browser test in `scripts/drive-ui.cjs` accepts the compiled Rust unit test executable as its argument and requires Playwright Core with Chromium. The CI workflow runs it on Ubuntu.
 
 The separate live test creates a synthetic encrypted file in a disposable Drive folder and verifies a download. Use a dedicated authorized test account. Set `JALANTOL_LIVE_TEST=create-test-file` and run `cargo test --locked live_drive_round_trip -- --ignored --nocapture`. Remove the printed disposable folder afterward. Never run all ignored tests together on a personal account.
+
+## Baper cloud recovery
+
+In Baper, choose **Load Drive snapshots** to list up to 100 recent encrypted manifests from complete snapshots of the paired watch. Select a date, then **Test cloud recovery** or **Restore from Drive**. Approve the OS prompt. Jalantol checks the Drive transfer checksum and the original input digest before handing each encrypted part to Baper. The short-lived download session is scoped to one project and snapshot and expires after 15 minutes of inactivity. Baper authenticates the manifest, downloads only the required blocks and checks reconstructed files. It never sends its recovery key to Jalantol.
+
+A drill requires local temporary space for encrypted blocks and a decrypted project. An actual restore writes a new folder. If the project configuration and keyring are lost, use the independent folder restore and saved Baper recovery key instead.

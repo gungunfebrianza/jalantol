@@ -1169,3 +1169,42 @@ fn bridge_http_requires_local_instance_and_rejects_browser_origins() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn project_restore_requires_ready_snapshot_and_checks_drive_bytes() -> Result<()> {
+    let (_tmp, h, data) = fixture(true);
+    let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
+    let key = "a".repeat(64);
+    let name = "00000000000000000001-0123456789abcdef.bapsnap";
+    let path = format!("objects/ab/{}.bin", "ab".repeat(32));
+    fs::create_dir_all(h.root.join(channel).join("objects/ab"))?;
+    fs::write(h.root.join(channel).join(&path), b"object")?;
+    fs::write(h.root.join(channel).join(name), b"manifest")?;
+    h.project_api(channel, "watch", &key, &Value::Null)?;
+    h.scan(channel, "Baper", "watch", true, "")?;
+    let start = || h.project_api(channel, "restore", &key, &json!({"manifest":name}));
+    assert!(start().is_err());
+    assert!(h.work()? && h.work()?);
+    assert_eq!(
+        h.project_api(channel, "points", &key, &Value::Null)?["points"],
+        json!([name])
+    );
+    let mut request = start()?;
+    let get = |req: &Value| -> Result<Vec<u8>> {
+        let mut bytes = vec![];
+        h.recovery_part(channel, &key, req, &mut bytes)?;
+        Ok(bytes)
+    };
+    request["path"] = json!("../file");
+    assert!(get(&request).is_err());
+    request["path"] = json!(name);
+    assert_eq!(get(&request)?, b"manifest");
+    request["path"] = json!(path);
+    assert_eq!(get(&request)?, b"object");
+    data.lock().unwrap().corrupt_download = true;
+    assert!(get(&request).is_err());
+    h.project_api(channel, "finish", &key, &request)?;
+    data.lock().unwrap().corrupt_download = false;
+    assert!(get(&request).is_err());
+    Ok(())
+}

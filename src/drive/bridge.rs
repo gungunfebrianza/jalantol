@@ -7,10 +7,127 @@ use subtle::ConstantTimeEq;
 #[derive(Default)]
 pub(super) struct Bridge {
     pub secret: std::sync::OnceLock<String>,
+    recovery: Mutex<BTreeMap<String, Recovery>>,
     account: Mutex<Option<(Instant, &'static str)>>,
 }
 
+struct Recovery {
+    channel: String,
+    snap: i64,
+    manifest: String,
+    created: Instant,
+}
+fn manifest(name: &str) -> bool {
+    let Some((time, nonce)) = name
+        .strip_suffix(".bapsnap")
+        .and_then(|n| n.split_once('-'))
+    else {
+        return false;
+    };
+    time.len() == 20
+        && time.bytes().all(|b| b.is_ascii_digit())
+        && nonce.len() == 16
+        && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn block(path: &str) -> bool {
+    let Some((prefix, id)) = path
+        .strip_prefix("objects/")
+        .and_then(|s| s.strip_suffix(".bin"))
+        .and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    prefix.len() == 2
+        && id.len() == 64
+        && id.starts_with(prefix)
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
 impl Hub {
+    fn grant(&self, channel: &str, key: &str) -> Result<(String, String, bool)> {
+        ensure!(
+            baper::channel(channel) && !self.runtime.read_only && self.coordinator.is_none(),
+            "Unavailable"
+        );
+        ensure!(
+            key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid project grant"
+        );
+        let name = format!("baper-grant:{channel}");
+        let hash = hex::encode(Sha256::digest(key.as_bytes()));
+        let paired = self
+            .config(&name)?
+            .is_some_and(|v| bool::from(v.as_bytes().ct_eq(hash.as_bytes())));
+        Ok((name, hash, paired))
+    }
+    fn begin_recovery(&self, channel: &str, dest: &str, body: &Value) -> Result<Value> {
+        let name = body["manifest"].as_str().context("Select a manifest")?;
+        ensure!(manifest(name), "Invalid manifest");
+        let snap:i64=self.db().query_row("SELECT max(s.id) FROM ready_snapshots s JOIN members m ON m.snap=s.id JOIN jobs j ON j.id=m.job
+            WHERE s.source=? AND s.dest=? AND json_extract(j.data,'$.path')=?",params![channel,dest,format!("{channel}/{name}")],|r|r.get(0))?;
+        self.step_up("baper_restore")?;
+        let ticket = hex::encode(auth::random::<32>()?);
+        let mut sessions = self.runtime.bridge.recovery.lock().unwrap();
+        sessions
+            .retain(|_, s| s.created.elapsed() < Duration::from_secs(900) && s.channel != channel);
+        ensure!(sessions.len() < 16, "Too many active recovery sessions");
+        sessions.insert(
+            ticket.clone(),
+            Recovery {
+                channel: channel.into(),
+                snap,
+                manifest: name.into(),
+                created: Instant::now(),
+            },
+        );
+        Ok(json!({"ticket":ticket,"snapshot":snap}))
+    }
+    pub(super) fn recovery_part(
+        &self,
+        channel: &str,
+        key: &str,
+        body: &Value,
+        mut out: impl Write,
+    ) -> Result<u64> {
+        ensure!(self.grant(channel, key)?.2, "Pair this project");
+        let path = body["path"].as_str().context("Missing path")?;
+        let snap = {
+            let mut sessions = self.runtime.bridge.recovery.lock().unwrap();
+            let s = sessions
+                .get_mut(body["ticket"].as_str().unwrap_or(""))
+                .context("Unknown recovery session")?;
+            ensure!(
+                s.channel == channel
+                    && (path == s.manifest || block(path))
+                    && s.created.elapsed() < Duration::from_secs(900),
+                "Recovery denied"
+            );
+            s.created = Instant::now();
+            s.snap
+        };
+        let _guard = self
+            .runtime
+            .restore
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Another restore is active"))?;
+        let data:String=self.db().query_row("SELECT j.data FROM ready_snapshots s JOIN members m ON m.snap=s.id JOIN jobs j ON j.id=m.job
+         WHERE s.id=? AND s.source=? AND json_extract(j.data,'$.path')=? AND json_extract(j.data,'$.dest')=s.dest", params![snap,channel,format!("{channel}/{path}")],|r|r.get(0))?;
+        let job: transfer::Job = serde_json::from_str(&data)?;
+        ensure!(
+            job.size
+                <= if block(path) {
+                    4 * 1024 * 1024 + 65536
+                } else {
+                    256 * 1024 * 1024
+                },
+            "Oversize recovery object"
+        );
+        ensure!(
+            job.read_back(self, &mut out)? == job.checksum,
+            "Drive checksum mismatch"
+        );
+        Ok(job.size)
+    }
+
     pub(super) fn publish_bridge(&self, port: u16) -> Result<()> {
         let secret = hex::encode(auth::random::<32>()?);
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
@@ -75,21 +192,9 @@ impl Hub {
         channel: &str,
         op: &str,
         key: &str,
-        _body: &Value,
+        body: &Value,
     ) -> Result<Value> {
-        ensure!(
-            baper::channel(channel) && !self.runtime.read_only && self.coordinator.is_none(),
-            "Unavailable"
-        );
-        ensure!(
-            key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Invalid project grant"
-        );
-        let name = format!("baper-grant:{channel}");
-        let hash = hex::encode(Sha256::digest(key.as_bytes()));
-        let paired = self
-            .config(&name)?
-            .is_some_and(|v| bool::from(v.as_bytes().ct_eq(hash.as_bytes())));
+        let (name, hash, paired) = self.grant(channel, key)?;
         if op == "watch" {
             let source = self.root.join(channel);
             ensure!(
@@ -121,6 +226,37 @@ impl Hub {
             return Ok(json!({"paired":false}));
         }
         let dest = self.bridge_watch(channel)?;
+        if op == "points" {
+            let dest = dest.context("Missing watch")?;
+            let db = self.db();
+            let mut q=db.prepare("SELECT DISTINCT json_extract(j.data,'$.path') AS path FROM jobs j
+                WHERE json_extract(j.data,'$.dest')=?2 AND json_extract(j.data,'$.path') GLOB ?3
+                AND EXISTS(SELECT 1 FROM members m JOIN ready_snapshots s ON s.id=m.snap WHERE m.job=j.id AND s.source=?1 AND s.dest=?2)
+                ORDER BY path DESC LIMIT 100")?;
+            let names = q
+                .query_map(
+                    params![channel, dest, format!("{channel}/*.bapsnap")],
+                    |r| r.get::<_, String>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let points = names
+                .iter()
+                .filter_map(|p| p.split_once('/').map(|(_, name)| name))
+                .filter(|s| manifest(s))
+                .collect::<Vec<_>>();
+            return Ok(json!({"points":points}));
+        }
+        if op == "restore" {
+            return self.begin_recovery(channel, &dest.context("Missing watch")?, body);
+        }
+        if op == "finish" {
+            let mut sessions = self.runtime.bridge.recovery.lock().unwrap();
+            let ticket = body["ticket"].as_str().unwrap_or("");
+            if sessions.get(ticket).is_some_and(|s| s.channel == channel) {
+                sessions.remove(ticket);
+            }
+            return Ok(json!({}));
+        }
         let auth = self.drive_health(op == "test");
         let Some(dest) = dest else {
             return Ok(json!({"paired":true,"watch":false,"auth":auth}));
