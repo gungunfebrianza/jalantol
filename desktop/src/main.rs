@@ -123,6 +123,8 @@ struct Supervisor {
     restarts: u8,
     notice: String,
     locked: bool,
+    last_input: Option<std::time::Instant>,
+    idle_seconds: u64,
     config: Option<Config>,
 }
 fn start(config: &Config) -> Result<Running> {
@@ -217,6 +219,8 @@ fn launch(state: &Shared, config: Config, manual: bool) -> Result<()> {
             s.config = Some(config.clone());
             if manual {
                 s.locked = false;
+                s.last_input = Some(std::time::Instant::now());
+                s.idle_seconds = 900;
             }
             if manual
                 && std::fs::write(settings()?, serde_json::to_vec(&config).map_err(error)?).is_err()
@@ -335,12 +339,21 @@ async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<V
     let op = body["op"].as_str().ok_or("Invalid request")?;
     let (port, owner) = {
         let mut s = state.lock().unwrap();
+        if s.last_input
+            .is_some_and(|t| t.elapsed().as_secs() >= s.idle_seconds)
+        {
+            s.locked = true;
+        }
         if op == "lock" {
             s.locked = true;
             return Ok(json!({}));
         }
         if s.locked {
             return Err("Desktop locked".into());
+        }
+        if op == "activity" {
+            s.last_input = Some(std::time::Instant::now());
+            return Ok(json!({}));
         }
         let r = s
             .running
@@ -357,9 +370,14 @@ async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<V
     if op == "events" {
         return Err("Use desktop refresh".into());
     }
-    tauri::async_runtime::spawn_blocking(move || request(port, &owner, &body, 604800))
+    let overview = op == "overview";
+    let result = tauri::async_runtime::spawn_blocking(move || request(port, &owner, &body, 604800))
         .await
-        .map_err(error)?
+        .map_err(error)??;
+    if overview && let Some(minutes) = result["prefs"]["idle_minutes"].as_u64() {
+        state.lock().unwrap().idle_seconds = minutes.clamp(1, 1440) * 60;
+    }
+    Ok(result)
 }
 #[tauri::command]
 async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
@@ -370,9 +388,14 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
         .status()
         .map_err(error)?;
     if !result.success() {
-        return Err("Unlock the operating system keyring first.".into());
+        return Err(
+            "Authenticate locally with Windows Hello, macOS or polkit, and unlock the OS keyring."
+                .into(),
+        );
     }
-    state.lock().unwrap().locked = false;
+    let mut s = state.lock().unwrap();
+    s.last_input = Some(std::time::Instant::now());
+    s.locked = false;
     Ok(())
 }
 

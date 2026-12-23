@@ -129,7 +129,7 @@ impl Hub {
                 if change["removed"] == true || !j.same(m) {
                     Self::invalidate(&tx, id, "Drive copy missing, moved or changed")?;
                 } else {
-                    tx.execute("DELETE FROM invalid WHERE job=?", [id])?;
+                    tx.execute("DELETE FROM invalid WHERE job=? AND NOT EXISTS(SELECT 1 FROM damage WHERE remote=?)",params![id,j.remote])?;
                 }
             }
         }
@@ -190,7 +190,7 @@ impl Hub {
             let j: Job = serde_json::from_str(&data)?;
             checked += 1;
             if self.google.meta(&j.remote)?.is_some_and(|m| j.same(&m)) {
-                self.db().execute("DELETE FROM invalid WHERE job=?", [id])?;
+                self.db().execute("DELETE FROM invalid WHERE job=? AND NOT EXISTS(SELECT 1 FROM damage WHERE remote=?)",params![id,j.remote])?;
             } else {
                 bad += 1;
                 Self::invalidate(&self.db(), id, "Drive metadata check failed")?;
@@ -215,6 +215,14 @@ impl Hub {
     }
     pub fn snapshot_manifest(&self, snap: i64, after: i64) -> Result<Value> {
         let db = self.db();
+        ensure!(
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=?)",
+                [snap],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "Snapshot has missing, incomplete or busy files"
+        );
         let (n, total, issues): (u64, u64, u64) = if after == 0 {
             db.query_row("SELECT count(*),coalesce(sum(json_extract(data,'$.size')),0),coalesce(sum(state!='done' OR job IN (SELECT job FROM invalid)),0) FROM members JOIN jobs ON jobs.id=job WHERE snap=?",[snap],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
         } else {
@@ -244,6 +252,14 @@ impl Hub {
     pub fn diff(&self, a: i64, b: i64) -> Result<Value> {
         let db = self.db();
         let mut stmt=db.prepare("WITH versions AS (SELECT snap,json_extract(data,'$.path') path,json_extract(data,'$.hash') hash FROM members JOIN jobs ON jobs.id=job WHERE snap IN (?1,?2)) SELECT path,CASE WHEN min(snap)=max(snap) THEN CASE WHEN min(snap)=?1 THEN 'Removed' ELSE 'Added' END ELSE 'Changed' END FROM versions GROUP BY path HAVING count(*)=1 OR min(hash)<>max(hash) ORDER BY path LIMIT 501")?;
+        ensure!(
+            db.query_row(
+                "SELECT count(*) FROM ready_snapshots WHERE id IN (?,?)",
+                [a, b],
+                |r| r.get::<_, i64>(0)
+            )? == 2,
+            "Choose two complete snapshots"
+        );
         ensure!(a != b, "Choose two different snapshots");
         Ok(json!(
             stmt.query_map(params![a, b], |r| Ok(
@@ -274,6 +290,7 @@ impl Hub {
             };
             record(json!({"format":1,"device":self.device,"at":now(),"account":self.identify()}))?;
             let db = self.db();
+            db.execute("INSERT OR IGNORE INTO pinned SELECT json_extract(data,'$.remote') FROM jobs WHERE state IN ('done','restoring')",[])?;
             let mut stmt=db.prepare("SELECT id,data,finished,id IN(SELECT job FROM invalid) FROM jobs WHERE state IN ('done','restoring') ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
@@ -283,7 +300,7 @@ impl Hub {
                     json!({"id":r.get::<_,i64>(0)?,"job":job,"at":r.get::<_,i64>(2)?,"invalid":r.get::<_,bool>(3)?}),
                 )?;
             }
-            let mut stmt=db.prepare("SELECT snap,job,at,source,dest FROM members JOIN snapshots ON snapshots.id=snap JOIN jobs ON jobs.id=job ORDER BY snap,job")?;
+            let mut stmt=db.prepare("SELECT snap,job,at,source,dest FROM members JOIN ready_snapshots snapshots ON snapshots.id=snap JOIN jobs ON jobs.id=job ORDER BY snap,job")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 record(

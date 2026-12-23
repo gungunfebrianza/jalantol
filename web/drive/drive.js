@@ -52,7 +52,7 @@ const prefs = () => overview.prefs;
 const nativeDrive = window.__TAURI__?.core?.invoke;
 async function api(op, params = {}) {
   if (nativeDrive) {
-    const result = await nativeDrive("drive_request", { body: { ...params, op } }).catch(e => { throw Error(String(e)); });
+    const result = await nativeDrive("drive_request", { body: { ...params, op } }).catch(e => { if(String(e).includes("Desktop locked")) location.replace("setup.html?locked"); throw Error(String(e)); });
     if (result.error) throw Error(result.error);
     return result;
   }
@@ -90,6 +90,8 @@ function drawStats() {
   $("free").textContent = limit
     ? bytes(Math.max(0, limit - used)) + " available · account storage"
     : "Storage across Google services";
+  const threshold = [95,90,80].find(n=>limit && used*100>=limit*n);
+  if(threshold) $("free").textContent += " / Warning: " + threshold + "% threshold reached";
   $("who").textContent = overview.drive.user.emailAddress + " · " + bytes(q.usageInDrive || 0) + " in Drive";
   const p = prefs(),
     remain = p.budget * 1e9 - overview.spent;
@@ -377,6 +379,7 @@ $("login").onsubmit = async (e) => {
   $("failure").textContent = "Connecting…";
   try {
     owner = (await api("login")).session;
+    lastInput=Date.now();
     await refresh();
     $("owner").value = "";
     $("gate").hidden = true;
@@ -481,6 +484,8 @@ function settings() {
     battery: "Pause on battery power",
     metered: "Pause on detected metered networks",
     notify: "Notify when the queue empties",
+    adaptive: "Adapt transfer speed, buffering and concurrency to resource pressure",
+    heal: "Automatically repair damaged backups from verified content. May download or upload entire files.",
     monthly: "Verify a random backup each month",
     dedup: "Reuse verified content across paired devices. Duplicate paths share one Drive object and require the catalog for restore.",
   };

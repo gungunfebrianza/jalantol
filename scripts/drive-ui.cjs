@@ -66,7 +66,20 @@ const { createInterface } = require("node:readline");
     for (const view of ["Overview", "Storage", "Analytics", "Devices", "Recovery"]) {
       await click('[data-tab="' + view + '"]');
       await page.waitForSelector(".entry");
+      if(view==="Recovery"){
+        await page.getByText("Backup health",{exact:true}).waitFor();
+        await click("[data-do=scrub]");
+        await click("#submit");
+        await page.getByText(/1 checked . 0 failed/).first().waitFor();
+        await page.evaluate(()=>{window.scrollTo(0,0);document.getElementById("notice").hidden=true;});
+        await page.screenshot({path:"target/readme/health.png",fullPage:true});
+      }
       if (view === "Storage") {
+        for(const action of ["retention","cleanup"]){
+          await click("[data-do="+action+"]");
+          await page.getByText("No eligible items.").first().waitFor();
+          await click("#submit");
+        }
         await page.waitForSelector(".st-map");
         await click('[data-storage=groupBy][data-name=Type]');
         await click('[data-storage=group]');
@@ -133,9 +146,12 @@ const { createInterface } = require("node:readline");
     await page.locator("button[data-op=run]").waitFor();
     await page.setViewportSize({ width: 390, height: 840 });
     await click("#cap");
+    await page.click(".protection summary");
+    await page.fill("#idle_minutes","10");
     await page.fill("#daily", "200");
     await click("#submit");
     await page.getByText("200 GB limit").waitFor();
+    assert.equal(await page.evaluate(()=>prefs().idle_minutes),10);
     await page.locator("#notice").evaluate((el) => (el.hidden = true));
     await page.screenshot({ path: "target/readme/live-mobile.png", fullPage: true });
     await click("#collapse");
@@ -198,6 +214,9 @@ const { createInterface } = require("node:readline");
     await desktop.click("#open");
     await desktop.waitForSelector("#main");
     assert(!locked);
+    await desktop.evaluate(()=>{lastInput=0;});
+    await desktop.getByText(/Dashboard locked/).waitFor();
+    assert(locked);
     await desktop.close();
     assert.deepEqual(errors, []);
     console.log("Browser flow passed");

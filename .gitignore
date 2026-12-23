@@ -9,3 +9,6 @@ client_secret*.json
 *.jtdb*
 *.jtenc
 /node_modules/
+key.pem
+*.p12
+*.pfx

@@ -79,6 +79,8 @@ fn shards(
 }
 
 pub struct Preview {
+    pub base: Option<i64>,
+    pub deferred: bool,
     pub excluded: u64,
     pub excludes: Vec<String>,
     pub settle: u64,
@@ -105,6 +107,7 @@ impl Preview {
 }
 
 struct Batch {
+    deferred: bool,
     plan: Connection,
     excluded: u64,
     count: u64,
@@ -116,6 +119,7 @@ struct Batch {
 }
 impl Batch {
     fn skip(&mut self, path: &str, reason: &str) {
+        self.deferred |= reason != "excluded";
         self.excluded += 1;
         if self.reasons.len() < 12 {
             self.reasons.push(format!("{path} · {reason}"))
@@ -194,6 +198,7 @@ impl Hub {
         &self,
         selection: (String, String, String),
         fast: bool,
+        delta: Option<(i64, std::collections::BTreeSet<String>)>,
     ) -> Result<(Preview, Value)> {
         let (source, dest, _) = &selection;
         let prefs = self.prefs()?;
@@ -205,7 +210,9 @@ impl Hub {
             .tempfile_in(&self.dir)?;
         let plan = catalog::sealed_db(file.path(), &self.vault)?;
         plan.execute_batch("PRAGMA journal_mode=OFF; PRAGMA cache_size=-2048; CREATE TABLE plan(data TEXT,known INTEGER); BEGIN")?;
+        plan.execute_batch(&format!("PRAGMA max_page_count={}", prefs.temp_mb * 128))?;
         let batch = Mutex::new(Batch {
+            deferred: false,
             plan,
             excluded: 0,
             count: 0,
@@ -330,7 +337,13 @@ impl Hub {
                     }
                 });
             }
-            let result = walk(&self.root, source, &prefs, &batch, &tx);
+            let result = if let Some((_, paths)) = &delta {
+                paths
+                    .iter()
+                    .try_for_each(|path| walk(&self.root, path, &prefs, &batch, &tx))
+            } else {
+                walk(&self.root, source, &prefs, &batch, &tx)
+            };
             drop(tx);
             result
         });
@@ -349,6 +362,8 @@ impl Hub {
         let info = json!({"token":token,"count":b.count,"bytes":b.bytes.saturating_sub(avoided),"reused":reused,"avoided":avoided,"identical":b.identical,"saved":b.saved,"excluded":b.excluded,"examples":b.examples,"reasons":b.reasons});
         Ok((
             Preview {
+                base: delta.map(|x| x.0),
+                deferred: b.deferred,
                 excluded: b.excluded,
                 excludes: prefs.excludes,
                 settle: prefs.settle,

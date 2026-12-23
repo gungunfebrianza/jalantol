@@ -6,12 +6,60 @@ Jalantol uploads a selected tree to **My Drive / Jalantol / device / destination
 
 This is an early implementation. The automated integration tests use a loopback Drive simulator. Test a small folder against your account and restore it before trusting the application with your only copy.
 
+## Upgrading to 0.6.0
+
+1. Finish or pause transfers and export a recovery kit with your existing version. Keep the original vault, backup and recovery keys. Stop the previous agent for this device. Take a separate copy of the stopped agent's full local state directory before opening its catalog with the new version.
+2. Keep both executables together. Use the same source, device name, restore folder, Google account and encryption settings. Upgrade paired agents together. First launch indexes snapshot membership, which can take time on a large catalog.
+3. Open **Recovery**. Test a small upload and restore. **Check Drive copies** checks metadata. **Verify contents** downloads one batch, decrypts when applicable and verifies file and transfer checksums. Each batch advances a saved cursor across distinct objects. The panel distinguishes verified versions in the catalog from objects actually downloaded in the last batch.
+4. Use **Repair damaged versions** on the coordinator to inspect up to 32 flagged versions per pass. Verified replacement content can come from a compatible backup on a participating agent or from an unchanged local file. The latter queues a fresh upload. Jalantol keeps the original version ID and snapshot membership. Changed or unavailable sources stay flagged. Export a fresh recovery kit after repairs because existing kits refer to the original Drive IDs.
+
+![Backup health in a simulated account](health.png)
+
+### What runs automatically
+
+- A watch groups filesystem events by affected schedule. Ordinary file changes can reuse unchanged members of a complete snapshot. Moves, missing paths, event overflow, Baper watches and model shards can require a full walk. Periodic walks catch missed events. Deduplication queries up to four peers at once and caches metadata within a plan. Transfer workers verify the remote object again before accepting a reference.
+- Adaptive transfers reduce worker admission, request sizes and pacing after slow disk reads, partial acknowledgments, network delays or memory pressure. Successful transfers gradually restore capacity up to configured limits. See **Overview** for current limits.
+- Under **Settings → Protection, storage and session limits**, daily full checks default to zero. Enable them by setting a batch size. The manual button checks at least one object. Automatic repair is a separate switch. These operations can download large models in full. Enable content reuse or automatic repair on participating devices to share compatible recovery references.
+- Active agents check for abandoned working files every 15 minutes. The default age is 24 hours. Resumable jobs and active previews are protected. Startup can immediately clear abandoned plans and orphan frames. Temporary upload and scan space defaults to 2 GiB, the metadata cache budget to 256 MiB, the catalog growth limit to 8 GiB and the log budget to 100 MiB. These are working budgets. SQLCipher journals, filesystem overhead and existing data may temporarily exceed them. Raising a limit can unblock a held job. Drive capacity warnings appear at 80%, 90% and 95%.
+
+### Two separate cleanup reviews
+
+**Storage → Review history** previews permanent removal of selected local records. By default, the newest snapshots in 30 daily, 12 weekly and 12 monthly UTC buckets are retained per source and destination. The newest three verified versions per path and destination are protected. Snapshots still awaiting verification are excluded from recovery and kit manifests. A preview lists at most 250 snapshots and 250 versions. Review the list before approving. Snapshot retention is independent of checkpoint retention for local archiving.
+
+**Storage → Review Drive Trash** only offers unreferenced objects created and tagged by this catalog, at least 24 hours after history pruning. The agent checks up to 100 candidates per pass. Older untagged content, recovery kit references, objects pinned for sharing, live references and changed metadata are protected. The review expires in five minutes and can be used once. The agent rechecks references before moving each eligible object to Drive Trash. It never empties Trash. A failed request can leave part of a batch completed. Review again before retrying. Keep a separate tested backup.
+
+### Device and session security
+
+The browser session has an eight-hour maximum. Desktop and browser dashboards lock after 15 minutes of inactivity by default. Background refresh does not reset the timer. Desktop unlock, kit export, credential reconnection, permission changes, manual repairs, archiving and cleanup require local OS authorization. Increasing the idle limit or enabling automatic repair or content reuse also requests authorization. Use Windows Hello on Windows, an administrator prompt on macOS or an active polkit session on Linux. If authorization is unavailable, the action fails closed.
+
+On a Linux coordinator install the included policy once with `sudo install -m 0644 org.jalantol.policy /usr/share/polkit-1/actions/org.jalantol.policy`. The repository copy is in `desktop/`. A headless satellite can use the coordinator for approval.
+
+Under **Devices → Permissions**, choose browse, upload, restore and administration independently. Upload previews also require browse access. Kit export requires restore and administration. Clear all grants for status only. Satellites can impose their own ceiling with `--allow browse,upload` or `--allow status`. Existing peers retain full grants until restricted. Revoking a peer blocks subsequent requests. Stop any in-progress work separately.
+
+### Optional mutual TLS
+
+First pair agents with individual secrets as in section 3. Use a private directory outside backup and restore roots. On each machine, substitute its own Tailscale IPv4 address and a new directory.
+
+```powershell
+.\jalantol.exe drive identity "$HOME\Jalantol-TLS" --ip 100.64.0.10
+```
+
+```sh
+./jalantol drive identity "$HOME/Jalantol-TLS" --ip 100.64.0.11
+```
+
+Exchange only **public.pem**. Check the printed certificate SHA-256 with the other operator over a trusted channel. For example, use `openssl x509 -in public.pem -noout -fingerprint -sha256` to check a received certificate. Keep **key.pem** private and accessible only to your OS user.
+
+- Put each satellite's certificate under the coordinator's `peers/` directory, named after that satellite, for example `mac.pem` or `spark.pem`. Put the coordinator certificate at `peers/coordinator.pem` on each satellite.
+- Add `--tls-dir <identity-directory>` to each paired `drive run --tailscale` command. Desktop can instead inherit `JALANTOL_TLS_DIR` at startup. The coordinator dashboard stays on loopback and only the authenticated peer service listens on Tailscale. The remote browser instructions in section 3 apply to the original Tailscale-only mode. With TLS enabled, use the local coordinator dashboard.
+- To rotate, generate a new identity in a new directory. Stage the new public certificate as `peers/<name>.next.pem` on the other machines and restart them. Copy the trusted peer certificates into the new identity directory and restart the rotating device with it. After verifying connectivity, replace the old peer PEM with the new one, remove the duplicate next file and restart the other machines. For a compromised key, revoke access first and pair again with new secrets.
+
 ## Desktop quick start
 
 1. Keep `jalantol-desktop` and `jalantol` together. Both names end in `.exe` on Windows. For a source build, run `cargo build --locked --release` and `cargo build --locked --release --manifest-path desktop/Cargo.toml`, then copy the desktop executable from `desktop/target/release` into `target/release`. Windows uses WebView2. Ubuntu desktop builds need WebKitGTK 4.1, GTK 3, librsvg and Ayatana AppIndicator development packages. The ARM64 headless build uses the CLI below.
 2. Stop a previous agent for the same device before switching. Start **jalantol-desktop**. If no sign-in is saved, select or drop a Google Desktop OAuth JSON, then approve access in your system browser. Keep this file outside your backup folders. See section 1 for client setup.
 3. Select a source and a separate restore folder. Keep the original device name, source, account, encryption mode and key for an existing catalog. For a paired coordinator, enter peers such as `mac=macbook:7440,spark=spark:7440` under **Encryption and paired devices**. This enables the peer endpoint on the coordinator's Tailscale IP at port 7440. Section 3 describes the required keys and satellite commands. Make keys available to the process at launch, including when using startup.
-4. Choose **Open dashboard**. The local agent uses port 7440 when available and selects a free local port otherwise. The desktop window connects automatically. **Desktop settings** shows the port and diagnostics. The keyring check uses the current OS session and may unlock without a separate prompt. Lock your OS session when you leave the machine.
+4. Choose **Open dashboard**. The local agent uses port 7440 when available and selects a free local port otherwise. The desktop window connects automatically. **Desktop settings** shows the port and diagnostics. Lock your OS session when you leave the machine.
 5. Closing the window hides it when a tray is available. The tray shows pending work and offers **Quit and stop agent**. Automatic launch at sign-in is optional. After a successful start, the app saves device and folder settings locally in `.jalantol/Drive/desktop.json`. It reopens that configuration and resumes schedules on launch. It tries to restart a failed child agent up to three times.
 
 ![Setup in a simulated desktop session](setup.png)
@@ -70,7 +118,7 @@ The callback binds to a random loopback port on the DGX. If signing in from a Ma
 - Check **History** and select **Restore**. The source device writes a new copy to its configured restore directory and checks its original SHA-256 before publishing. Existing files are never replaced. **Verify** performs a full read-back without keeping the downloaded copy. Both operations can consume significant bandwidth.
 - If a file changes while uploading, check **Review**. For a changed source, remove the obsolete job and preview again. Use Retry for a resolved transient problem. Removing a queue entry does not delete any Drive copies or source files.
 
-The app saves changed content as a new Drive file ID. Versions can have identical display names. Choose by timestamp and path in History. There is no automatic pruning, remote deletion or cloud-to-source mirroring. Deleting or renaming a local file leaves previously uploaded copies on Drive. The agent checks the [Google Drive change feed](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list) about every five minutes. A missing, moved, trashed or modified copy is flagged for review. Run **Recovery → Check Drive copies** to check every known version. The first feed cursor only covers future changes.
+The app saves changed content as a new Drive file ID. Versions can have identical display names. Choose by timestamp and path in History. History pruning and moving a Drive object to Trash require separate reviews. There is no cloud-to-source mirroring. Deleting or renaming a local file leaves previously uploaded copies on Drive. The agent checks the [Google Drive change feed](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list) about every five minutes. A missing, moved, trashed or modified copy is flagged for review. Run **Recovery → Check Drive copies** to check every known version. The first feed cursor only covers future changes.
 
 ## 3 · Connect all three machines
 

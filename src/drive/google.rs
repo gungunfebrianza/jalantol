@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const FIELDS: &str = "id,size,sha256Checksum,trashed,parents,name";
+pub const FIELDS: &str = "id,size,sha256Checksum,trashed,parents,name,appProperties";
 pub enum Ack {
     Offset(u64),
     Complete(Value),
@@ -265,6 +265,20 @@ impl Google {
             404 | 410 => Ok(Ack::Expired),
             _ => Ok(Ack::Complete(valid(res)?.json().map_err(io_error)?)),
         }
+    }
+    pub(super) fn move_to_trash(&self, id: &str) -> Result<()> {
+        ensure!(valid_id(id), "Bad Drive ID");
+        let result = self.json(
+            self.http
+                .patch(self.url(&format!("files/{id}")))
+                .query(&[("fields", "id,trashed")])
+                .json(&json!({"trashed":true})),
+        )?;
+        ensure!(
+            result["id"] == id && result["trashed"] == true,
+            "Drive did not confirm Trash"
+        );
+        Ok(())
     }
     pub fn download(&self, id: &str) -> Result<Response> {
         ensure!(valid_id(id), "invalid id");

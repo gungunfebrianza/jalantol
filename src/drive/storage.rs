@@ -34,7 +34,7 @@ impl Hub {
         let hashes = v["hashes"].as_array().context("missing hashes")?;
         ensure!(hashes.len() <= 128, "too many hashes");
         let mut found = BTreeMap::new();
-        if !self.prefs()?.dedup {
+        if !self.prefs()?.dedup && !(v["repair"] == true && self.prefs()?.heal) {
             return Ok(json!(found));
         }
         let db = self.db();
@@ -57,6 +57,9 @@ impl Hub {
             if j.encrypted != (v["encrypted"] == true) || !hash_field(&j.checksum) {
                 continue;
             }
+            if v["agent"].is_string() || !self.peers.is_empty() || self.coordinator.is_some() {
+                db.execute("INSERT OR IGNORE INTO pinned VALUES(?)", [&j.remote])?;
+            }
             let name = j
                 .original_name
                 .unwrap_or_else(|| j.path.rsplit('/').next().unwrap().to_owned());
@@ -75,28 +78,74 @@ impl Hub {
     }
     pub(super) fn matches(&self, v: &Value, skip: Option<&str>) -> Result<Value> {
         let mut all = self.local_matches(v)?;
-        if !self.prefs()?.dedup {
+        if !self.prefs()?.dedup && !(v["repair"] == true && self.prefs()?.heal) {
             return Ok(all);
         }
-        let mut request = json!({"op":"matches","hashes":v["hashes"],"fingerprint":v["fingerprint"],"encrypted":v["encrypted"]});
-        // Agents never forward arbitrary operations supplied by peers.
-        for (name, host) in &self.peers {
-            if Some(name.as_str()) == skip {
-                continue;
+        let peers: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(name, _)| Some(name.as_str()) != skip)
+            .collect();
+        for chunk in peers.chunks(4) {
+            let missing: Vec<_> = v["hashes"]
+                .as_array()
+                .context("Missing hashes")?
+                .iter()
+                .filter(|key| all.get(key.as_str().unwrap_or("")).is_none())
+                .collect();
+            if missing.is_empty() {
+                break;
             }
-            request["device"] = json!(name);
-            if let Ok(Value::Object(items)) = self.call(host, &request) {
-                for (k, item) in items {
-                    if all.get(&k).is_none() {
-                        all[&k] = item;
+            std::thread::scope(|scope| {
+                let calls=chunk.iter().map(|(name,host)|{
+                    let request=json!({"op":"matches","device":name,"hashes":missing,"fingerprint":v["fingerprint"],"encrypted":v["encrypted"],"repair":v["repair"]});
+                    scope.spawn(move ||self.call(host,&request))
+                }).collect::<Vec<_>>();
+                for call in calls {
+                    if let Ok(Ok(Value::Object(items))) = call.join() {
+                        for (k, item) in items {
+                            if hash_field(&k) && all.get(&k).is_none() {
+                                all[&k] = item;
+                            }
+                        }
                     }
                 }
-            }
+            });
         }
         Ok(all)
     }
+    pub(super) fn recovery_copy(&self, j: &Job) -> Result<Option<Job>> {
+        let query = json!({"op":"lookup","hashes":[j.hash],"encrypted":j.encrypted,"fingerprint":j.fingerprint,"repair":true});
+        let matches = if let Some(host) = &self.coordinator {
+            self.call(host, &query).unwrap_or_default()
+        } else {
+            self.matches(&query, None)?
+        };
+        let Ok(c) = serde_json::from_value::<CopyRef>(matches[&j.hash].clone()) else {
+            return Ok(None);
+        };
+        if c.remote == j.remote || !google::valid_id(&c.remote) || c.size != j.size {
+            return Ok(None);
+        }
+        let mut copy = j.clone();
+        copy.remote = c.remote;
+        copy.original_name = Some(c.name);
+        copy.parent = c.parent;
+        copy.checksum = c.checksum;
+        if self
+            .google
+            .meta(&copy.remote)?
+            .is_some_and(|m| copy.same(&m))
+            && copy.read_back(self, std::io::sink())? == copy.checksum
+        {
+            return Ok(Some(copy));
+        }
+        Ok(None)
+    }
     pub(super) fn reuse_plan(&self, db: &Connection) -> Result<(usize, u64)> {
         let mut cursor = 0i64;
+        let mut metadata = BTreeMap::new();
+        let cap = (self.prefs()?.metadata_mb * 128).min(16384) as usize;
         let (mut count, mut bytes) = (0, 0);
         loop {
             let group=db.prepare_cached("SELECT rowid,data FROM plan WHERE known IS NULL AND rowid>? ORDER BY rowid LIMIT 128")?
@@ -109,7 +158,7 @@ impl Hub {
                 .into_iter()
                 .map(|(id, data)| Ok((id, serde_json::from_str::<Job>(&data)?)))
                 .collect::<Result<Vec<_>>>()?;
-            let query = json!({"op":"lookup","hashes":jobs.iter().map(|(_,j)|&j.hash).collect::<Vec<_>>(),
+            let query = json!({"op":"lookup","hashes":jobs.iter().map(|(_,j)|&j.hash).collect::<std::collections::BTreeSet<_>>(),
                 "fingerprint":jobs[0].1.fingerprint,"encrypted":self.encrypted});
             let found = if let Some(host) = &self.coordinator {
                 self.call(host, &query).unwrap_or_default()
@@ -133,7 +182,13 @@ impl Hub {
                 j.remote = c.remote;
                 j.parent = c.parent;
                 j.checksum = c.checksum;
-                if !self.google.meta(&j.remote)?.is_some_and(|m| j.same(&m)) {
+                if metadata.len() >= cap {
+                    metadata.clear();
+                }
+                if !metadata.contains_key(&j.remote) {
+                    metadata.insert(j.remote.clone(), self.google.meta(&j.remote)?);
+                }
+                if !metadata[&j.remote].as_ref().is_some_and(|m| j.same(m)) {
                     continue;
                 }
                 db.execute(

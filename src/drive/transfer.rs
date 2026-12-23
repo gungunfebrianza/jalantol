@@ -146,6 +146,11 @@ impl Job {
             return Ok(stored);
         }
         let wire = auth::seal(key, &plain, &aad)?;
+        let _space = h.runtime.frame_lock.lock().unwrap();
+        ensure!(
+            h.temp_usage()? + wire.len() as u64 <= h.prefs()?.temp_mb * 1024 * 1024,
+            "hold: Temporary storage limit"
+        );
         let mut tmp = files::stage(&path)?;
         tmp.write_all(&wire)?;
         tmp.as_file().sync_all()?;
@@ -276,6 +281,8 @@ impl Job {
         if self.remote.is_empty() {
             self.parent = h.google.folder(&folder)?;
             self.remote = h.google.id()?;
+            h.db()
+                .execute("INSERT OR IGNORE INTO managed VALUES(?)", [&self.remote])?;
             self.checkpoint(h, id)?;
         } else if let Some(m) = h.google.meta(&self.remote)? {
             // A lost final response must not result in a second copy.
@@ -286,7 +293,7 @@ impl Job {
         } else {
             name.into()
         };
-        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":{"jalantol":if self.encrypted{"encrypted-v1"}else{"plain-v1"},"length":self.size.to_string()}});
+        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,"jalantol":if self.encrypted{"encrypted-v1"}else{"plain-v1"},"length":self.size.to_string()}});
         if total == 0 {
             let m = h.google.create_empty(&body)?;
             return self.finish(h, id, m, None);
@@ -334,7 +341,9 @@ impl Job {
                 start == 0 || !self.encrypted || self.frame_path(h, i).exists(),
                 "missing encrypted checkpoint"
             );
-            let end = (i + width).min(total.div_ceil(CHUNK));
+            let limits = h.limits(&h.prefs()?);
+            let end = (i + width.min(limits.1)).min(total.div_ceil(CHUNK));
+            let reading = Instant::now();
             let mut bytes = Vec::new();
             {
                 let _slot = h.read_slot()?;
@@ -360,6 +369,7 @@ impl Job {
             if start > 0 {
                 bytes.drain(..start);
             }
+            let disk_slow = reading.elapsed() > Duration::from_secs(2);
             let n = bytes.len() as u64;
             if let Some(d) = wire.as_mut() {
                 d.update(&bytes)
@@ -385,6 +395,11 @@ impl Job {
             if response.is_ok() {
                 self.confirm_offset(h, self.done + ack);
             }
+            h.runtime
+                .tuning
+                .lock()
+                .unwrap()
+                .report(ack < n || disk_slow || started.elapsed() > Duration::from_secs(5));
             width = if ack == n
                 && started.elapsed() < Duration::from_secs(2)
                 && h.runtime
@@ -392,7 +407,7 @@ impl Job {
                     .load(std::sync::atomic::Ordering::Relaxed)
                     < now()
             {
-                (width * 2).min(8).min(h.prefs()?.speed.div_ceil(8))
+                (width * 2).min(8).min(limits.2.div_ceil(8))
             } else {
                 (width / 2).max(1)
             };
@@ -441,7 +456,8 @@ impl Drop for ReadSlot<'_> {
 }
 impl Hub {
     fn read_slot(&self) -> Result<ReadSlot<'_>> {
-        let max = self.prefs()?.readers.clamp(1, 8);
+        let p = self.prefs()?;
+        let max = p.readers.clamp(1, self.limits(&p).0);
         let (lock, cv) = &self.runtime.readers;
         let mut n = cv.wait_while(lock.lock().unwrap(), |n| *n >= max).unwrap();
         *n += 1;

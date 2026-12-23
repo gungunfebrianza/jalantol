@@ -4,12 +4,16 @@ mod catalog;
 mod desktop;
 mod google;
 mod operations;
+mod peer_tls;
 mod queue;
+mod reliability;
 mod scan;
+mod security;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod tuning;
 mod web;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -30,6 +34,12 @@ use std::{
 pub enum Action {
     /// Check the local OS vault without printing Google credentials.
     Unlock,
+    /// Generate a fresh mutual TLS identity for this machine's Tailscale IPv4 address.
+    Identity {
+        directory: PathBuf,
+        #[arg(long)]
+        ip: std::net::IpAddr,
+    },
     /// Authorize a Google Desktop OAuth client on this machine.
     Login {
         client_json: PathBuf,
@@ -109,6 +119,12 @@ pub struct Options {
     /// Allow paired dashboard access to status only.
     #[arg(long)]
     read_only: bool,
+    /// Directory with public.pem, key.pem and trusted peer certificates.
+    #[arg(long)]
+    tls_dir: Option<PathBuf>,
+    /// Satellite permission ceiling. Comma-separated browse,upload,restore,admin or status.
+    #[arg(long, requires = "coordinator")]
+    allow: Option<String>,
     /// Reject legacy shared secrets. Use JALANTOL_PAIR_KEY_<device> on the coordinator.
     #[arg(long)]
     individual_keys: bool,
@@ -167,6 +183,19 @@ struct Prefs {
     dedup: bool,
     archive_days: u64,
     keep_models: usize,
+    adaptive: bool,
+    scrub_files: usize,
+    heal: bool,
+    temp_mb: u64,
+    metadata_mb: u64,
+    catalog_mb: u64,
+    log_mb: u64,
+    stale_hours: u64,
+    keep_daily: usize,
+    keep_weekly: usize,
+    keep_monthly: usize,
+    keep_versions: usize,
+    idle_minutes: i64,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -191,6 +220,19 @@ impl Default for Prefs {
             dedup: false,
             archive_days: 90,
             keep_models: 3,
+            adaptive: true,
+            scrub_files: 0,
+            heal: false,
+            temp_mb: 2048,
+            metadata_mb: 256,
+            catalog_mb: 8192,
+            log_mb: 100,
+            stale_hours: 24,
+            keep_daily: 30,
+            keep_weekly: 12,
+            keep_monthly: 12,
+            keep_versions: 3,
+            idle_minutes: 15,
         }
     }
 }
@@ -218,6 +260,15 @@ struct Hub {
 
 #[derive(Default)]
 struct Runtime {
+    idle: std::sync::atomic::AtomicI64,
+    dirty: Mutex<BTreeMap<(String, String), tuning::Changes>>,
+    tuning: Mutex<tuning::Tuning>,
+    gc: Mutex<Option<reliability::Review>>,
+    maintenance: Mutex<()>,
+    frame_lock: Mutex<()>,
+    auth_prompt: Mutex<()>,
+    tls: Option<peer_tls::Identity>,
+    grants: Option<String>,
     readers: (Mutex<usize>, std::sync::Condvar),
     read_only: bool,
     keys: BTreeMap<String, String>,
@@ -308,6 +359,40 @@ impl Hub {
       BEGIN UPDATE ledger SET ack=ack+new.ack,pending=pending-new.n WHERE day=new.day; END;
       CREATE TRIGGER IF NOT EXISTS ticket_refund AFTER DELETE ON tickets WHEN old.ack IS NULL
       BEGIN UPDATE ledger SET retry=retry-old.n*old.attempt,pending=pending-old.n WHERE day=old.day; END;
+      CREATE INDEX IF NOT EXISTS by_job ON members(job);
+      CREATE INDEX IF NOT EXISTS by_source ON snapshots(source,dest,id);
+      CREATE TABLE IF NOT EXISTS unfinished(snap INTEGER PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS pinned(remote TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS retired(remote TEXT PRIMARY KEY,data TEXT,at INTEGER);
+      CREATE TABLE IF NOT EXISTS repairs(old INTEGER PRIMARY KEY,replacement INTEGER);
+      CREATE INDEX IF NOT EXISTS repair_target ON repairs(replacement);
+      CREATE TABLE IF NOT EXISTS damage(remote TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS managed(remote TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS blocked(snap INTEGER,job INTEGER,PRIMARY KEY(snap,job)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS blocked_job ON blocked(job);
+      CREATE VIEW IF NOT EXISTS unverified AS SELECT m.snap,m.job FROM members m LEFT JOIN jobs j ON j.id=m.job
+        WHERE j.id IS NULL OR j.state NOT IN ('done','restoring') OR length(coalesce(json_extract(j.data,'$.checksum'),''))!=64
+        OR EXISTS(SELECT 1 FROM invalid WHERE job=m.job);
+      CREATE TRIGGER IF NOT EXISTS membership_add AFTER INSERT ON members
+        BEGIN INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE snap=new.snap AND job=new.job; END;
+      CREATE TRIGGER IF NOT EXISTS membership_drop AFTER DELETE ON members
+        BEGIN DELETE FROM blocked WHERE job=old.job AND snap=old.snap; END;
+      CREATE TRIGGER IF NOT EXISTS recheck_member AFTER UPDATE OF state,data ON jobs
+        WHEN new.state IN ('done','restoring') OR old.state IN ('done','restoring')
+        BEGIN
+          DELETE FROM blocked WHERE job=new.id;
+          INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE job=new.id;
+        END;
+      CREATE TRIGGER IF NOT EXISTS flag_member AFTER INSERT ON invalid
+        BEGIN INSERT OR IGNORE INTO blocked SELECT snap,job FROM members WHERE job=new.job; END;
+      CREATE TRIGGER IF NOT EXISTS clear_member AFTER DELETE ON invalid
+        BEGIN
+          DELETE FROM blocked WHERE job=old.job;
+          INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE job=old.job;
+        END;
+      CREATE VIEW IF NOT EXISTS ready_snapshots AS SELECT s.* FROM snapshots s JOIN snap_summary z ON s.id=z.snap
+        WHERE z.files>0 AND NOT EXISTS(SELECT 1 FROM unfinished WHERE snap=s.id)
+        AND NOT EXISTS(SELECT 1 FROM blocked WHERE snap=s.id);
       CREATE TABLE IF NOT EXISTS quota(day TEXT PRIMARY KEY,used INTEGER);
     ")?;
         let key_id = if self.encrypted {
@@ -328,7 +413,19 @@ impl Hub {
         );
         db.execute("UPDATE jobs SET state='queued' WHERE state='uploading'", [])?;
         db.execute("UPDATE jobs SET state='done',error='Restore interrupted. Run restore again.' WHERE state='restoring'",[])?;
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE k='publication_v1')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("BEGIN IMMEDIATE;
+                INSERT OR IGNORE INTO blocked SELECT * FROM unverified;
+                INSERT OR IGNORE INTO unfinished SELECT snap FROM snap_summary s WHERE files!=(SELECT count(*) FROM members WHERE snap=s.snap);
+                INSERT INTO meta VALUES('publication_v1','1');
+                COMMIT;")?;
+        }
         drop(db);
+        self.budgets(&self.prefs()?)?;
         self.cleanup()?;
         Ok(())
     }
@@ -405,6 +502,9 @@ pub fn run(action: Action) -> Result<()> {
         println!("{}", hex::encode(auth::random::<32>()?));
         return Ok(());
     }
+    if let Action::Identity { directory, ip } = &action {
+        return peer_tls::generate(directory, *ip);
+    }
     match &action {
         Action::Select {
             source,
@@ -444,6 +544,7 @@ pub fn run(action: Action) -> Result<()> {
     let base = data_path()?;
     let opts = match action {
         Action::Unlock => {
+            security::verify_user()?;
             let vault = auth::vault(false)?;
             auth::Credentials::load(&base, &vault)?;
             return Ok(());
@@ -530,7 +631,25 @@ pub fn run(action: Action) -> Result<()> {
         );
     }
     let coordinator = opts.coordinator.map(|s| resolve_peer(&s)).transpose()?;
+    let tls_dir = opts
+        .tls_dir
+        .or_else(|| std::env::var_os("JALANTOL_TLS_DIR").map(PathBuf::from));
+    if let Some(path) = &tls_dir {
+        let path = path.canonicalize()?;
+        ensure!(
+            !path.starts_with(&root) && !root.starts_with(&path) && !path.starts_with(&restore),
+            "Keep TLS identities outside backup and restore roots"
+        );
+        ensure!(
+            opts.tailscale || opts.desktop_child,
+            "Use --tailscale with peer TLS"
+        );
+    }
+    if let Some(allow) = &opts.allow {
+        security::validate(allow)?;
+    }
     let mut runtime = Runtime {
+        grants: opts.allow,
         read_only: opts.read_only,
         ..Default::default()
     };
@@ -540,6 +659,18 @@ pub fn run(action: Action) -> Result<()> {
         } else {
             ensure!(!opts.individual_keys, "missing individual key for {name}");
         }
+    }
+    if let Some(path) = &tls_dir {
+        let names = if coordinator.is_some() {
+            vec!["coordinator".into()]
+        } else {
+            peers.keys().cloned().collect()
+        };
+        ensure!(
+            !names.is_empty(),
+            "Configure a coordinator or peers for mutual TLS"
+        );
+        runtime.tls = Some(peer_tls::Identity::load(path, &names)?);
     }
     let pair = if peers.len() > runtime.keys.len() || coordinator.is_some() {
         Some(hex::encode(
@@ -576,7 +707,8 @@ pub fn run(action: Action) -> Result<()> {
     });
     hub.init()?;
     hub.sample_quota()?;
-    let ip = if opts.tailscale {
+    let split = (opts.desktop_child || hub.runtime.tls.is_some()) && !hub.peers.is_empty();
+    let ip = if opts.tailscale && !split {
         crate::tailscale_ip()?
     } else {
         std::net::Ipv4Addr::LOCALHOST
@@ -584,11 +716,12 @@ pub fn run(action: Action) -> Result<()> {
     crate::check_ip(ip)?;
     let listener = std::net::TcpListener::bind((ip, opts.port))?;
     listener.set_nonblocking(true)?;
-    let peer_listener = if opts.desktop_child && !hub.peers.is_empty() {
+    let peer_listener = if split {
         let addr = crate::tailscale_ip()?;
         crate::check_ip(addr)?;
-        let l = std::net::TcpListener::bind((addr, 7440))
-            .context("Cannot listen for paired agents on Tailscale port 7440")?;
+        let l =
+            std::net::TcpListener::bind((addr, if opts.desktop_child { 7440 } else { opts.port }))
+                .context("Cannot listen for paired agents on Tailscale port 7440")?;
         l.set_nonblocking(true)?;
         Some(l)
     } else {
@@ -614,7 +747,7 @@ pub fn run(action: Action) -> Result<()> {
         open::that(&url)?;
     }
     #[cfg(feature = "tray")]
-    if opts.tray {
+    if opts.tray && !split {
         return desktop::tray(listener, owner, hub, url);
     }
     tokio::runtime::Runtime::new()?.block_on(async {

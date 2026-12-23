@@ -14,7 +14,18 @@ struct StateData {
     owner: String,
     host: String,
     failures: Mutex<BTreeMap<std::net::IpAddr, (i64, u32)>>,
-    sessions: Mutex<BTreeMap<String, i64>>,
+    sessions: Mutex<BTreeMap<String, (i64, i64)>>,
+}
+fn redact(result: &mut Value) {
+    for key in ["history", "jobs", "schedules", "folders"] {
+        result[key] = json!([]);
+    }
+    for key in ["events", "snapshots"] {
+        result["info"][key] = json!([]);
+    }
+    result["info"]["source"] = json!("");
+    result["info"]["readonly"] = json!(true);
+    result["last"] = json!("");
 }
 fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().context("missing request field")
@@ -41,9 +52,27 @@ impl Hub {
         let mut data = body.clone();
         data["agent"] = json!(self.device);
         data["account"] = json!(self.identify());
-        let res = self
-            .http
-            .post(format!("{host}/peer"))
+        if self.coordinator.is_none() {
+            self.authorize(name, field(body, "op")?)?;
+        }
+        let req = if let Some(tls) = &self.runtime.tls {
+            let peer = if self.coordinator.is_some() {
+                "coordinator"
+            } else {
+                name
+            };
+            tls.clients
+                .get(peer)
+                .context("Untrusted peer")?
+                .post(format!(
+                    "https://{}/peer",
+                    host.strip_prefix("http://")
+                        .context("Invalid peer address")?
+                ))
+        } else {
+            self.http.post(format!("{host}/peer"))
+        };
+        let res = req
             .timeout(Duration::from_secs(
                 if matches!(
                     body["op"].as_str(),
@@ -71,7 +100,11 @@ impl Hub {
             v["account"] == self.identify(),
             "paired agent uses another Drive account"
         );
-        Ok(v["result"].clone())
+        let mut result = v["result"].clone();
+        if body["op"] == "status" && !security::allowed(&self.grants(name)?, "browse") {
+            redact(&mut result);
+        }
+        Ok(result)
     }
     fn snapshot(&self, query: &Value) -> Result<Value> {
         let last = self
@@ -181,7 +214,12 @@ impl Hub {
         );
         if self.coordinator.is_some() {
             ensure!(self.device == field(v, "device")?, "unexpected agent name");
-            return self.on_device(v);
+            self.authorize("coordinator", field(v, "op")?)?;
+            let mut response = self.on_device(v)?;
+            if v["op"] == "status" && !security::allowed(&self.grants("coordinator")?, "browse") {
+                redact(&mut response);
+            }
+            return Ok(response);
         }
         ensure!(
             self.peers.contains_key(field(v, "agent")?),
@@ -192,6 +230,7 @@ impl Hub {
             self.config(&format!("revoked:{agent}"))?.is_none(),
             "Access revoked"
         );
+        self.authorize(agent, field(v, "op")?)?;
         match field(v, "op")? {
             "lookup" => self.matches(v, Some(agent)),
             "reserve" => self.book(
@@ -213,7 +252,22 @@ impl Hub {
         }
     }
     fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        self.step_up(field(v, "op")?)?;
         match field(v, "op")? {
+            "permissions" => {
+                let device = field(v, "device")?;
+                ensure!(self.peers.contains_key(device), "Unknown device");
+                let grant = field(v, "allow")?;
+                security::validate(grant)?;
+                self.set(&format!("grant:{device}"), grant)?;
+                self.log("permissions", &format!("{device} {grant}"));
+                Ok(json!({}))
+            }
+            "review_cleanup" | "apply_cleanup" | "review_retention" | "apply_retention" => {
+                self.review_storage(v)
+            }
+            "repair" => self.repair(),
+            "activity" => Ok(json!({})),
             "receive" | "manifest" | "version" | "space" | "matches" | "lookup" => {
                 bail!("internal operation")
             }
@@ -250,6 +304,14 @@ impl Hub {
                         && (1..=1000).contains(&p.keep_models),
                     "invalid scan or network limits"
                 );
+                let previous = self.prefs()?;
+                if (p.heal && !previous.heal)
+                    || (p.dedup && !previous.dedup)
+                    || p.idle_minutes > previous.idle_minutes
+                {
+                    self.step_up("settings")?;
+                }
+                self.budgets(&p)?;
                 self.log("settings", "Coordinator policy updated");
                 self.set("prefs", &serde_json::to_string(&p)?)?;
                 self.db().execute(
@@ -263,10 +325,15 @@ impl Hub {
                 let mut names = vec![self.device.clone()];
                 names.extend(self.peers.keys().cloned());
                 let prefs = self.prefs()?;
+                let grants = self
+                    .peers
+                    .keys()
+                    .map(|n| Ok((n.clone(), self.grants(n)?)))
+                    .collect::<Result<BTreeMap<_, _>>>()?;
                 let sent = self.usage()?;
                 let accounting = self.accounting()?;
                 Ok(
-                    json!({"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth}),
+                    json!({"grants":grants,"tls":self.runtime.tls.as_ref().map(|t|&t.fingerprint),"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth}),
                 )
             }
             _ => {
@@ -283,11 +350,22 @@ impl Hub {
 async fn api(
     State(s): State<Arc<StateData>>,
     axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    verified: Option<axum::Extension<peer_tls::Verified>>,
     headers: HeaderMap,
     uri: axum::http::Uri,
     Json(v): Json<Value>,
 ) -> Response {
     let peer = uri.path() == "/peer";
+    if peer && s.hub.runtime.tls.is_some() {
+        let name = if s.hub.coordinator.is_some() {
+            "coordinator"
+        } else {
+            v["agent"].as_str().unwrap_or("")
+        };
+        if !verified.is_some_and(|cert| cert.0.0 == name) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
     let ip = remote.ip();
     {
         let mut failures = s.failures.lock().unwrap();
@@ -300,13 +378,25 @@ async fn api(
                 .into_response();
         }
     }
-    let expiry = s
-        .sessions
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(k, t)| **t > now() && authenticated(&headers, k))
-        .map(|(_, t)| *t);
+    let idle = || {
+        s.hub
+            .runtime
+            .idle
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let expiry = {
+        let mut sessions = s.sessions.lock().unwrap();
+        sessions.retain(|_, (end, last)| *end > now() && *last + idle() > now());
+        sessions
+            .iter_mut()
+            .find(|(k, _)| authenticated(&headers, k))
+            .map(|(key, (_, last))| {
+                if v["op"] == "activity" {
+                    *last = now();
+                }
+                key.clone()
+            })
+    };
     let ok = if peer {
         let address = s
             .hub
@@ -349,11 +439,11 @@ async fn api(
         };
         let key = hex::encode(raw);
         let mut sessions = s.sessions.lock().unwrap();
-        sessions.retain(|_, t| *t > now());
+
         if sessions.len() >= 32 {
             sessions.clear();
         }
-        sessions.insert(key.clone(), now() + 8 * 3600);
+        sessions.insert(key.clone(), (now() + 8 * 3600, now()));
         return (
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({"session":key})),
@@ -378,11 +468,31 @@ async fn api(
         let (tx, rx) =
             tokio::sync::mpsc::channel::<std::result::Result<Event, std::convert::Infallible>>(1);
         tokio::spawn(async move {
-            while expiry.is_none_or(|t| t > now()) {
+            let valid = || {
+                expiry.as_ref().is_none_or(|key| {
+                    s.sessions
+                        .lock()
+                        .unwrap()
+                        .get(key)
+                        .is_some_and(|(end, last)| {
+                            *end > now()
+                                && *last
+                                    + s.hub
+                                        .runtime
+                                        .idle
+                                        .load(std::sync::atomic::Ordering::Relaxed)
+                                    > now()
+                        })
+                })
+            };
+            while valid() {
                 tokio::select! {
                     _=tx.closed()=>break,
                     _=tokio::time::sleep(Duration::from_secs(30))=>{},
                     r=events.changed()=>{if r.is_err(){break} tokio::time::sleep(Duration::from_millis(600)).await;events.borrow_and_update();}
+                }
+                if !valid() {
+                    break;
                 }
                 if tx.send(Ok(Event::default().data("refresh"))).await.is_err() {
                     break;
@@ -429,17 +539,20 @@ pub(super) async fn serve_routes(
         .route("/workspace.css",get(async||([(header::CONTENT_TYPE,"text/css")],include_str!("../../web/drive/workspace.css"))))
         .route("/api",post(api));
     }
+    let routes = router.with_state(Arc::new(StateData {
+        hub: hub.clone(),
+        owner,
+        host,
+        failures: Mutex::default(),
+        sessions: Mutex::default(),
+    }));
+    let socket = tokio::net::TcpListener::from_std(listener)?;
+    if hub.runtime.tls.is_some() && (peer_only || hub.coordinator.is_some()) {
+        return peer_tls::serve(socket, hub, routes).await;
+    }
     axum::serve(
-        tokio::net::TcpListener::from_std(listener)?,
-        router
-            .with_state(Arc::new(StateData {
-                hub,
-                owner,
-                host,
-                failures: Mutex::default(),
-                sessions: Mutex::default(),
-            }))
-            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        socket,
+        routes.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await?;
     Ok(())

@@ -112,6 +112,19 @@ async function events() {
     }
   }
 }
+const protectionFields = [
+  ["idle_minutes","Lock dashboard after inactivity (minutes)",1440,1],
+  ["scrub_files","Full download checks per day (0 turns off scheduled checks)",1000,0],
+  ["temp_mb","Temporary upload and scan budget (MiB)",65536,128],
+  ["metadata_mb","Metadata cache budget (MiB)",4096,8],
+  ["catalog_mb","Catalog growth limit (MiB)",1048576,128],
+  ["log_mb","Log budget (MiB)",1024,1],
+  ["stale_hours","Remove abandoned working files after (hours)",720,1],
+  ["keep_daily","Daily snapshot buckets",3650,1],
+  ["keep_weekly","Weekly snapshot buckets",3650,1],
+  ["keep_monthly","Monthly snapshot buckets",3650,1],
+  ["keep_versions","Minimum versions per path",3650,1],
+];
 function settingsFields(p) {
   const number = (id, label, max, min = 1) =>
     "<label>" +
@@ -136,6 +149,8 @@ function settingsFields(p) {
     number("gpu", "Pause at GPU usage (%) · 0 disables", 100, 0) +
     number("archive_days", "Review files unchanged for this many days", 3650) +
     number("keep_models", "Keep newest checkpoints per folder", 1000) +
+    '<details class="protection"><summary>Protection, storage and session limits</summary><small>Daily checks download full objects. History and Drive cleanup always require a preview and local approval.</small>'+
+    protectionFields.map(args=>number(...args)).join("")+"</details>"+
     '<label>Exclude path fragments, comma separated<input id="excludes" value="' +
     esc(p.excludes.join(", ")) +
     '" placeholder="build/, scratch/, .bak"></label>' +
@@ -174,7 +189,7 @@ function readSettings() {
   for (const key of ["Compact", "Sound"]) localStorage["jt" + key] = $(key).checked ? "1" : "0";
   appearance();
   return {
-    ...Object.fromEntries(["workers", "readers", "hashers", "gpu", "settle", "archive_days", "keep_models"].map((k) => [k, +$(k).value])),
+    ...Object.fromEntries(["workers", "readers", "hashers", "gpu", "settle", "archive_days", "keep_models", ...protectionFields.map(([k])=>k)].map((k) => [k, +$(k).value])),
     excludes: $("excludes")
       .value.split(",")
       .map((x) => x.trim())
@@ -313,18 +328,33 @@ function workspace(list) {
   const q = overview.drive.storageQuota || {},
     acc = overview.accounting;
   let parts = [];
+  if (tab==="Recovery" || tab==="Overview") {
+    const online=onlineDevices(), issues=online.reduce((n,d)=>n+d.info.invalid,0);
+    const health=online.map(d=>{
+      const r=d.info.scrub, limits=d.info.limits;
+      return '<div><strong>'+esc(d.device)+'</strong><small>'+esc(r ?
+        date(r.at)+" / "+r.checked+" checked / "+r.bad+" failed / "+bytes(r.bytes)+" verified" :
+        "No full scrub recorded")+'</small><small>'+esc(limits?limits[0]+" workers / up to "+(limits[1]*8)+" MiB buffers / "+limits[2]+" MB/s":"")+'</small></div>';
+    }).join("");
+    parts.push('<section class="entry st health"><div class="st-row"><h3>Backup health</h3><strong>'+
+      online.reduce((n,d)=>n+(d.info.verified||0),0)+' verified / '+issues+' flagged versions</strong></div><div class="st-stats">'+health+'</div><small>'+
+      (devices.length-online.length)+" offline / "+(prefs().scrub_files?prefs().scrub_files+" objects per daily check":"Scheduled scrubbing off")+
+      ' / '+(prefs().heal?"Automatic repair on":"Manual repair")+'</small></section>');
+  }
+  if(tab==="Devices")parts.push(entry("Peer authentication",overview.tls?"Mutual TLS / certificate SHA-256 "+overview.tls:"Pairing keys / mutual TLS not configured"));
   if (["Overview", "Devices", "Recovery"].includes(tab)) {
     devices.forEach((d, i) => {
       const z = d.info || {},
         attr = 'data-index="' + i + '"';
       let controls = button("reconnect", "Reconnect", attr) + button("audit", "Check Drive copies", attr);
-      if (tab === "Recovery") controls += button("kit", "Export recovery kit", attr);
-      if (tab === "Devices" && i) controls += button("revoke", "Revoke access", attr);
+      if (tab === "Recovery") controls += button("scrub","Verify contents",attr)+button("kit","Export recovery kit",attr)+(i===0?button("repair","Repair damaged versions",attr):"");
+      if (tab === "Devices" && i) controls += button("permissions","Permissions",attr)+button("revoke", "Revoke access", attr);
       parts.push(
         entry(
           d.device + (z.platform ? " · " + z.platform : ""),
           d.offline ||
             [
+              tab==="Devices" && i ? overview.grants?.[d.device] : "",
               z.readonly ? "Status only" : "",
               d.power,
               d.encrypted ? "Encrypted" : "Standard",
@@ -366,7 +396,11 @@ function workspace(list) {
         button("speedTest", "Dashboard speed test") + button("diagnostics", "Redacted diagnostics");
   }
   if (tab === "Storage" || tab === "Analytics") {
-    if (tab === "Storage") parts.push(storagePanel());
+    if (tab === "Storage") {
+      parts.push(storagePanel());
+      parts.push(entry("Reviewed cleanup","Local coordinator only. Prune history first. Unreferenced managed objects become eligible for Drive Trash after 24 hours.",
+        '<div class="tools">'+button("retention","Review history")+button("cleanup","Review Drive Trash")+'</div>'));
+    }
     const left = Math.max(0, +q.limit - q.usage);
     parts.push(
       entry(
@@ -843,8 +877,21 @@ $("main").addEventListener(
         },
       );
     }
-    if (["audit", "reconnect", "kit", "revoke"].includes(op)) {
+    if(op==="permissions"){
+      const grants=(overview.grants?.[device]||"status").split(",");
+      modal("Permissions for "+device, '<p>Uncheck everything for status only. Upload previews need browse access. These grants cannot raise a satellite permission ceiling.</p>'+
+        ["browse","upload","restore","admin"].map(g=>'<label><input type="checkbox" name="grant" value="'+g+'" '+(grants.includes(g)?"checked":"")+"> "+g+"</label>").join(""),
+        "Authenticate and save", async()=>{
+          const allow=[...document.querySelectorAll('[name=grant]:checked')].map(x=>x.value).join(",")||"status";
+          await api("permissions",{device,allow});
+        });
+      return;
+    }
+    if(op==="retention"||op==="cleanup")return cleanupDialog(op);
+    if (["audit", "reconnect", "kit", "revoke","scrub","repair"].includes(op)) {
       const hints = {
+        scrub:"Download and verify the next "+Math.max(1,prefs().scrub_files)+" objects. This can use significant bandwidth.",
+        repair:"Check up to 32 flagged versions. Reuse verified copies or queue replacements from matching local files. Refresh recovery kits after repair.",
         audit:
           "Check size, location and checksum metadata for every version. Large catalogs can use many API requests.",
         reconnect:
@@ -854,6 +901,7 @@ $("main").addEventListener(
       };
       modal(el.textContent, "<p>" + esc(device) + " · " + hints[op] + "</p>", "Confirm", async () => {
         const result = await api(op, { device });
+        if(op==="repair")return notify(result.linked+" recovered / "+result.queued+" replacements queued");
         notify(result.file || "Request accepted · Check Activity log");
       });
     }

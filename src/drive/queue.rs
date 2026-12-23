@@ -245,9 +245,34 @@ impl Hub {
                 .config(&audit_key)?
                 .and_then(|v| v.parse::<i64>().ok())
                 .is_some_and(|t| now() - t < 86400);
-        let (preview, mut summary) = self.build_plan(selection, fast)?;
+        let full_key = format!("walk:{audit_key}");
+        let p = self.prefs()?;
+        let signature = serde_json::to_string(&(&p.excludes, p.settle, p.dedup))?;
+        let delta = if fast
+            && commit
+            && self.config(&full_key)?.is_some_and(|s| {
+                s.split_once('|').is_some_and(|(time, policy)| {
+                    policy == signature && time.parse::<i64>().is_ok_and(|t| now() - t < 300)
+                })
+            }) {
+            self.delta(source, dest, &p)?
+        } else {
+            if rule == "watch" && commit {
+                self.runtime
+                    .dirty
+                    .lock()
+                    .unwrap()
+                    .remove(&(source.into(), dest.into()));
+            }
+            None
+        };
+        let full = delta.is_none();
+        let (preview, mut summary) = self.build_plan(selection, fast && full, delta)?;
         if commit {
             let val = self.enqueue(preview, next, false)?;
+            if rule == "watch" && full {
+                self.set(&full_key, &format!("{}|{signature}", now()))?;
+            }
             if rule == "watch" && !fast {
                 self.set(&audit_key, &now().to_string())?;
             }
@@ -272,6 +297,22 @@ impl Hub {
                 params![now(), source, dest],
             )?;
             let snap = tx.last_insert_rowid();
+            if let Some(base) = p.base {
+                ensure!(
+                    tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=?)",
+                        [base],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "Previous snapshot changed"
+                );
+                tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS touched(path TEXT PRIMARY KEY); DELETE FROM touched;")?;
+                p.each(|j, _| {
+                    tx.execute("INSERT OR IGNORE INTO touched VALUES(?)", [j.path])?;
+                    Ok(())
+                })?;
+                tx.execute("INSERT INTO members SELECT ?,job FROM members JOIN jobs j ON j.id=job WHERE snap=? AND json_extract(j.data,'$.path') NOT IN (SELECT path FROM touched)",params![snap,base])?;
+            }
             let mut added = 0u64;
             p.each(|job, known| {
                 let job_id = if let Some(id) = known {
@@ -307,7 +348,9 @@ impl Hub {
                     r.get(0)
                 })?;
             let previous:Option<u64>=tx.query_row("SELECT files FROM snapshots JOIN snap_summary ON snap=id WHERE source=? AND dest=? ORDER BY id DESC LIMIT 1",params![source,dest],|r|r.get(0)).optional()?;
-            if added == 0 && !user && (files == 0 || previous == Some(files)) {
+            if added == 0 && !user && (files == 0 || (previous == Some(files) && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=(SELECT max(id) FROM snapshots WHERE source=? AND dest=? AND id<?) AND NOT EXISTS(SELECT job FROM members WHERE snap=? EXCEPT SELECT job FROM members WHERE snap=ready_snapshots.id))",
+                params![source,dest,snap,snap],|r|r.get::<_,bool>(0))?)) {
                 tx.execute("DELETE FROM members WHERE snap=?", [snap])?;
                 tx.execute("DELETE FROM snapshots WHERE id=?", [snap])?;
             } else {
@@ -315,6 +358,7 @@ impl Hub {
                     "INSERT INTO snap_summary VALUES(?,?,?)",
                     params![snap, files, p.excluded],
                 )?;
+                if p.deferred{tx.execute("INSERT INTO unfinished VALUES(?)",[snap])?;}
             }
             tx.execute("INSERT OR REPLACE INTO meta VALUES ('saved',CAST(COALESCE((SELECT v FROM meta WHERE k='saved'),0) AS INTEGER)+?)",[saved])?;
         }
@@ -465,7 +509,7 @@ impl Hub {
         )?;
         tx.commit()?;
         drop(db);
-        let rate = if p.quiet { p.speed.min(2) } else { p.speed };
+        let rate = self.limits(&p).2;
         *pace = (*pace).max(Instant::now())
             + Duration::from_secs_f64(n as f64 / (rate * 1_000_000) as f64);
         Ok(
@@ -624,6 +668,7 @@ impl Hub {
             )?;
             self.log("upload", &format!("Job {id} · {reason}"));
         } else {
+            self.finish_repairs(id)?;
             self.log("verified", &format!("Job {id} · {} bytes", j.done));
         }
         self.changed();
@@ -636,10 +681,14 @@ impl Hub {
             let p: Prefs = serde_json::from_value(v)?;
             let updated = serde_json::to_string(&p)?;
             if self.config("prefs")?.as_deref() != Some(&updated) {
+                self.budgets(&p)?;
                 self.set("prefs", &updated)?;
             }
         }
         let p = self.prefs()?;
+        if p.adaptive {
+            self.memory_sample();
+        }
         let reason = if desktop::gpu_busy(p.gpu) {
             "GPU busy"
         } else {
@@ -667,10 +716,27 @@ impl Hub {
                 thread::sleep(Duration::from_secs(5));
             }
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let events = Arc::new(Mutex::new(tuning::Changes::default()));
+            let queue = events.clone();
+            let root = h.root.clone();
             let Ok(mut w) = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
-                if !matches!(r,Ok(ref e) if e.kind.is_access()) {
-                    let _ = tx.try_send(());
+                let mut q = queue.lock().unwrap();
+                match r {
+                    Ok(e) if e.kind.is_access() => return,
+                    Ok(e) if !e.need_rescan() && !e.paths.is_empty() => {
+                        for path in e.paths {
+                            q.add(
+                                path.strip_prefix(&root)
+                                    .ok()
+                                    .and_then(|s| s.to_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.replace('\\', "/")),
+                            );
+                        }
+                    }
+                    _ => q.add(None),
                 }
+                let _ = tx.try_send(());
             }) else {
                 return;
             };
@@ -681,10 +747,10 @@ impl Hub {
             while rx.recv().is_ok() {
                 thread::sleep(Duration::from_secs(3));
                 let _ = rx.try_recv();
-                let _ = h.db().execute(
-                    "UPDATE schedules SET next=min(next,?) WHERE rule='watch'",
-                    [now() + 2],
-                );
+                let changes = std::mem::take(&mut *events.lock().unwrap());
+                if let Err(e) = h.wake_changes(changes) {
+                    h.log("watch", &e.to_string());
+                }
             }
         });
     }
@@ -708,6 +774,7 @@ impl Hub {
             let mut next_audit = 0;
             let mut next_review = 0;
             let mut next_receipt = 0;
+            let mut maintenance = 0;
             loop {
                 let result = (|| -> Result<()> {
                     if refresh < now() {
@@ -724,6 +791,15 @@ impl Hub {
                         }
                     }
                     let p = h.prefs()?;
+                    if maintenance <= now() {
+                        maintenance = now() + 900;
+                        let worker = h.clone();
+                        thread::spawn(move || {
+                            if let Err(e) = worker.housekeeping() {
+                                worker.log("maintenance", &e.to_string());
+                            }
+                        });
+                    }
                     if p.paused || h.config("power")?.is_some_and(|s| !s.is_empty()) {
                         return Ok(());
                     }
@@ -789,7 +865,7 @@ impl Hub {
                     {
                         1
                     } else {
-                        h.prefs().map_or(1, |p| p.workers)
+                        h.prefs().map_or(1, |p| h.limits(&p).0)
                     };
                     if index >= limit {
                         thread::sleep(Duration::from_secs(4));

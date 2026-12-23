@@ -393,3 +393,11 @@ kbd {
 #browseTools {
   margin-top: -6px;
 }
+
+.protection {padding:12px;border:1px solid var(--line);border-radius:12px}
+.protection summary {font-weight:650;cursor:pointer;color:var(--accent)}
+.protection[open] summary {margin-bottom:12px}
+.protection label {display:grid;gap:6px;margin-top:12px}
+.health .st-stats {grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.health .st-stats small {margin-top:6px}
+.review-list {max-height:32vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:var(--paper);border-radius:12px}

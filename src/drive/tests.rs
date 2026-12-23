@@ -20,6 +20,8 @@ struct Store {
     lost: bool,
     corrupt: bool,
     corrupt_download: bool,
+    tags: BTreeMap<String, Value>,
+    trashed: Vec<String>,
 }
 type Data = Arc<Mutex<Store>>;
 
@@ -59,6 +61,7 @@ async fn simulate(
     if url == "/upload/drive/v3/files" {
         let m: Value = serde_json::from_slice(&body).unwrap();
         let key = m["id"].as_str().unwrap().to_owned();
+        s.tags.insert(key.clone(), m["appProperties"].clone());
         s.files.insert(key.clone(), vec![]);
         return (
             [(
@@ -116,6 +119,14 @@ async fn simulate(
     if !s.finished.contains_key(id) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if method == Method::PATCH {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"trashed":true})
+        );
+        s.trashed.push(id.into());
+        return Json(json!({"id":id,"trashed":true})).into_response();
+    }
     if uri.query() == Some("alt=media") {
         if s.corrupt_download {
             return b"wrong".to_vec().into_response();
@@ -126,7 +137,7 @@ async fn simulate(
 }
 fn metadata(s: &Store, id: &str) -> Response {
     let bytes = &s.files[id];
-    Json(json!({"id":id,"parents":["folder"],"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
+    Json(json!({"id":id,"appProperties":s.tags.get(id),"parents":["folder"],"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
 }
 fn account() -> Value {
     json!({"user":{"permissionId":"abc","emailAddress":"drive-test@example.invalid"},"storageQuota":{"limit":"20000000000000","usage":"6420000000000","usageInDrive":"6210000000000"}})
@@ -846,5 +857,238 @@ fn large_catalog() -> Result<()> {
         "Synthetic {n} queued rows in {elapsed:?}. First status {:?}",
         refresh.elapsed()
     );
+    Ok(())
+}
+
+#[test]
+fn targeted_watch_keeps_unchanged_members_and_hides_partial_snapshot() -> Result<()> {
+    let (_t, h, _data) = fixture(false);
+    for file in ["a.txt", "b.txt"] {
+        fs::write(h.root.join(file), "data")?;
+    }
+    h.scan("", "archive", "watch", true, "")?;
+    assert_eq!(h.insights()?["snapshots"], json!([]));
+    h.work()?;
+    assert!(h.snapshot_manifest(1, 0).is_err());
+    h.work()?;
+    assert_eq!(h.snapshot_manifest(1, 0)?["count"], 2);
+    h.db().execute(
+        "INSERT INTO schedules VALUES(1,'','archive','watch',9999999999,'')",
+        [],
+    )?;
+    h.db().execute(
+        "INSERT INTO schedules VALUES(2,'other','ignored','watch',9999999999,'')",
+        [],
+    )?;
+    fs::write(h.root.join("a.txt"), "next")?;
+    let mut changes = tuning::Changes::default();
+    changes.add(Some("a.txt".into()));
+    h.wake_changes(changes)?;
+    let next: i64 = h
+        .db()
+        .query_row("SELECT next FROM schedules WHERE id=2", [], |r| r.get(0))?;
+    assert_eq!(next, 9999999999);
+    h.scan("", "archive", "watch", true, "")?;
+    assert_eq!(h.insights()?["scanned"], 1);
+    assert_eq!(h.insights()?["snapshots"].as_array().unwrap().len(), 1);
+    h.init()?;
+    h.work()?;
+    assert_eq!(h.snapshot_manifest(2, 0)?["count"], 2);
+    Ok(())
+}
+#[test]
+fn scrub_and_repair_preserve_snapshot_after_network_failure() -> Result<()> {
+    let (_t, h, data) = fixture(false);
+    let path = h.root.join("one.txt");
+    fs::write(&path, "hello")?;
+    h.scan("", "archive", "once", true, "")?;
+    h.work()?;
+    let old = h.version(1)?.remote;
+    data.lock().unwrap().corrupt_download = true;
+    assert_eq!(h.scrub(4)?["bad"], 1);
+    data.lock().unwrap().corrupt_download = false;
+    h.audit()?;
+    assert!(h.version(1).is_err());
+    fs::write(&path, "other")?;
+    assert_eq!(h.repair()?["queued"], 0);
+    fs::write(&path, "hello")?;
+    assert_eq!(h.repair()?["queued"], 1);
+    data.lock().unwrap().interrupt = true;
+    h.work()?;
+    assert!(h.snapshot_manifest(1, 0).is_err());
+    h.init()?;
+    h.control(2, "resume")?;
+    h.work()?;
+    assert_ne!(h.version(1)?.remote, old);
+    assert_eq!(h.snapshot_manifest(1, 0)?["count"], 1);
+    assert_eq!(h.scrub(4)?["bad"], 0);
+    Ok(())
+}
+#[test]
+fn retention_gc_is_reviewed_and_protects_references() -> Result<()> {
+    let (_t, h, data) = fixture(false);
+    let p = Prefs {
+        keep_versions: 1,
+        ..Default::default()
+    };
+    h.set("prefs", &serde_json::to_string(&p)?)?;
+    for s in ["old", "new"] {
+        fs::write(h.root.join("notes.txt"), s)?;
+        h.scan("", "archive", "once", true, "")?;
+        h.work()?;
+    }
+    h.db().execute("UPDATE snapshots SET at=1700000000", [])?;
+    let old = h.version(1)?.remote;
+    let review = |op: &str| h.review_storage(&json!({"device":"studio","op":op}));
+    let apply = |op: &str, token: &Value| {
+        h.review_storage(&json!({"device":"studio","op":op,"token":token}))
+    };
+    let v = review("review_retention")?;
+    assert_eq!(v["plan"]["versions"][0]["id"], 1, "{v}");
+    apply("apply_retention", &v["token"])?;
+    assert!(apply("apply_retention", &v["token"]).is_err());
+    assert!(h.version(1).is_err());
+    h.version(2)?;
+    assert_eq!(review("review_cleanup")?["plan"]["objects"], json!([]));
+    h.db().execute("UPDATE retired SET at=0", [])?;
+    let preview = review("review_cleanup")?;
+    assert_eq!(preview["plan"]["objects"][0]["remote"], old, "{preview}");
+    h.db().execute("INSERT INTO pinned VALUES(?)", [&old])?;
+    apply("apply_cleanup", &preview["token"])?;
+    assert!(data.lock().unwrap().trashed.is_empty());
+    h.db().execute("DELETE FROM pinned", [])?;
+    let token = review("review_cleanup")?;
+    apply("apply_cleanup", &token["token"])?;
+    assert_eq!(data.lock().unwrap().trashed, vec![old]);
+    Ok(())
+}
+#[test]
+fn temp_cleanup_and_adaptive_limits_are_bounded() -> Result<()> {
+    let (_t, h, _data) = fixture(true);
+    let p = h.prefs()?;
+    for name in ["old-1.part", "active-0.part", ".plan-ABC123", "keep.txt"] {
+        let f = fs::File::create(h.dir.join(name))?;
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1700000000))?;
+    }
+    h.db().execute("INSERT INTO jobs(data,state) VALUES('{\"remote\":\"active\",\"size\":0,\"done\":0}', 'review')",[])?;
+    assert_eq!(h.collect(&p)?, 2);
+    assert_eq!(h.collect(&p)?, 0);
+    assert!(h.dir.join("active-0.part").exists() && h.dir.join("keep.txt").exists());
+    let initial = h.limits(&p);
+    h.runtime.tuning.lock().unwrap().report(true);
+    assert!(h.limits(&p).2 < initial.2);
+    for _ in 0..8 {
+        h.runtime.tuning.lock().unwrap().report(false);
+    }
+    assert_eq!(h.limits(&p), initial);
+    h.runtime.tuning.lock().unwrap().low_memory = true;
+    assert_eq!(h.limits(&p).0, 1);
+    Ok(())
+}
+#[test]
+fn mutual_tls_authenticates_pinned_devices_and_enforces_grants() -> Result<()> {
+    let (_t, mut h, _) = fixture(false);
+    let (_t2, mut s, _) = fixture(false);
+    let (l, host) = listener();
+    let (_unused, back) = listener();
+    let a = h.dir.join("identity");
+    let b = s.dir.join("identity");
+    for path in [&a, &b] {
+        peer_tls::generate(path, "127.0.0.1".parse()?)?;
+    }
+    fs::copy(a.join("public.pem"), b.join("peers/coordinator.pem"))?;
+    fs::copy(b.join("public.pem"), a.join("peers/studio.pem"))?;
+    let key = "f".repeat(64);
+    let co = Arc::get_mut(&mut h).unwrap();
+    co.device = "master".into();
+    co.peers.insert("studio".into(), host.clone());
+    co.runtime.tls = Some(peer_tls::Identity::load(&a, &["studio".into()])?);
+    co.runtime.keys.insert("studio".into(), key.clone());
+    let satellite = Arc::get_mut(&mut s).unwrap();
+    satellite.coordinator = Some(back);
+    satellite.pair = Some(key.clone());
+    satellite.runtime.tls = Some(peer_tls::Identity::load(&b, &["coordinator".into()])?);
+    satellite.runtime.grants = Some("browse".into());
+    let rt = runtime();
+    let _server = rt.spawn(web::serve(l, "".into(), s));
+    let call = |op: &str| h.call(&host, &json!({"device":"studio","op":op,"source":""}));
+    assert_eq!(call("status")?["device"], "studio");
+    call("browse")?;
+    assert!(
+        call("preview")
+            .unwrap_err()
+            .to_string()
+            .contains("Permission denied")
+    );
+    assert!(
+        h.http
+            .post(format!("{host}/peer"))
+            .bearer_auth(key)
+            .json(&json!({"op":"status"}))
+            .send()
+            .is_err()
+    );
+    h.set("grant:studio", "status")?;
+    assert!(call("browse").is_err());
+    assert_eq!(call("status")?["info"]["readonly"], true);
+    h.set("revoked:studio", "1")?;
+    assert!(call("status").is_err());
+    Ok(())
+}
+
+#[test]
+fn idle_session_cannot_be_extended_by_polling_or_replayed_after_lock() -> Result<()> {
+    let (_t, h, _) = fixture(false);
+    let (listener, addr) = listener();
+    let rt = runtime();
+    let _server = rt.spawn(web::serve(listener, "test-owner".into(), h.clone()));
+    let request = |key: &str, op: &str| {
+        h.http
+            .post(format!("{addr}/api"))
+            .bearer_auth(key)
+            .json(&json!({"op":op}))
+            .send()
+    };
+    let session = request("test-owner", "login")?.json::<Value>()?["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(request(&session, "activity")?.status(), 200);
+    h.runtime
+        .idle
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(request(&session, "overview")?.status(), 401);
+    h.runtime
+        .idle
+        .store(900, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(request(&session, "activity")?.status(), 401);
+    let session = request("test-owner", "login")?.json::<Value>()?["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(request(&session, "lock")?.status(), 200);
+    assert_eq!(request(&session, "overview")?.status(), 401);
+    Ok(())
+}
+#[test]
+fn recovery_kit_pins_content_and_partial_snapshots_never_export() -> Result<()> {
+    let (_t, h, _) = fixture(false);
+    for path in ["first.txt", "second.txt"] {
+        fs::write(h.root.join(path), path)?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    h.work()?;
+    let key = [42; 32];
+    let kit = h.kit(&key)?;
+    let out = h.restore.join("kit.jsonl");
+    catalog::unpack(&kit, &out, &key)?;
+    assert!(!fs::read_to_string(out)?.contains("job_id"));
+    let n: i64 = h
+        .db()
+        .query_row("SELECT count(*) FROM pinned", [], |r| r.get(0))?;
+    assert_eq!(n, 1);
+    h.work()?;
+    h.init()?;
+    assert_eq!(h.snapshot_manifest(1, 0)?["count"], 2);
     Ok(())
 }

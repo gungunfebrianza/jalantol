@@ -188,3 +188,40 @@ $("rows").addEventListener("click",run(async e=>{
   if(op==="next")storagePage++;
   render();
 }));
+
+async function cleanupDialog(kind){
+  const device=overview.devices[0], cloud=kind==="cleanup";
+  const {plan,token}=await api("review_"+kind,{device});
+  const rows=cloud?plan.objects:[...plan.snapshots,...plan.versions];
+  const summary=cloud?rows.length+" Drive objects / "+bytes(rows.reduce((n,r)=>n+r.size,0)):
+    plan.snapshots.length+" snapshots / "+plan.versions.length+" versions";
+  const detail=rows.map(r=>[r.remote||"#"+r.id,r.dest,r.path||"(root)",r.at?date(r.at):"",r.size==null?"":bytes(r.size)].map(esc).join(" / ")).join("\n");
+  modal(cloud?"Review Drive Trash":"Review backup history",
+    "<strong>"+esc(summary)+"</strong><p>"+(cloud?
+    "Only these objects will move to Google Drive Trash. Emptying Trash is separate.":
+    "This permanently removes listed snapshot and version records from the local catalog. Drive objects remain in place.")+
+    "</p>"+(rows.length?'<pre class="review-list">'+detail+'</pre><label><input type="checkbox" required> I reviewed every listed item. Authenticate on this computer within five minutes.</label>':"<p>No eligible items.</p>"),
+    rows.length?(cloud?"Authenticate and move to Trash":"Authenticate and prune history"):"Done",async()=>{
+      if(!rows.length)return;
+      const result=await api("apply_"+kind,{device,token});
+      notify(cloud?result.objects.length+" objects moved to Trash. Other objects were protected.":"History pruned. Drive copies retained.");
+      await analyzeStorage();
+    });
+}
+
+let lastInput=Date.now(),lastPing=0;
+for(const name of ["pointerdown","keydown","wheel","touchstart"]){
+  document.addEventListener(name,e=>{
+    if(!e.isTrusted||!overview||!owner)return;
+    const time=Date.now();
+    if(time-lastInput>=prefs().idle_minutes*60000){$("reset").click();return;}
+    lastInput=time;
+    if(time-lastPing>10000){
+      lastPing=time;
+      api("activity").catch(report);
+    }
+  },{passive:true,capture:true});
+}
+setInterval(()=>{
+  if(overview && owner && Date.now()-lastInput>=prefs().idle_minutes*60000)$("reset").click();
+},3000);

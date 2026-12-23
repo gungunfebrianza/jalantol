@@ -3,6 +3,10 @@ use std::sync::atomic::Ordering;
 
 impl Hub {
     pub fn insights(&self) -> Result<Value> {
+        let scrub = self
+            .config("scrub_report")?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let limits = self.limits(&self.prefs()?);
         let status = self.config("health")?.unwrap_or_default();
         let source = self.config("last_source")?.unwrap_or_default();
         let audit = self.config("audit_report")?;
@@ -11,8 +15,10 @@ impl Hub {
         let db = self.db();
         let mut stmt = db.prepare("SELECT at,op,detail FROM events ORDER BY id DESC LIMIT 100")?;
         let events=stmt.query_map([],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"op":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut stmt=db.prepare("SELECT id,at,source,dest,coalesce(files,(SELECT count(*) FROM members WHERE snap=snapshots.id)),coalesce(excluded,0) FROM snapshots LEFT JOIN snap_summary ON snap=id ORDER BY id DESC LIMIT 40")?;
+        let mut stmt=db.prepare("SELECT id,at,source,dest,coalesce(files,(SELECT count(*) FROM members WHERE snap=ready_snapshots.id)),coalesce(excluded,0) FROM ready_snapshots LEFT JOIN snap_summary ON snap=id ORDER BY id DESC LIMIT 40")?;
         let snaps=stmt.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"source":r.get::<_,String>(2)?,"dest":r.get::<_,String>(3)?,"files":r.get::<_,u64>(4)?,"excluded":r.get::<_,u64>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let verified: u64 =
+            db.query_row("SELECT coalesce(sum(n),0) FROM totals", [], |r| r.get(0))?;
         let invalid: u64 = db.query_row("SELECT count(*) FROM invalid", [], |r| r.get(0))?;
         let remaining: u64 =
             db.query_row("SELECT remaining FROM backlog WHERE id=1", [], |r| r.get(0))?;
@@ -22,7 +28,7 @@ impl Hub {
             |r| r.get(0),
         )?;
         Ok(
-            json!({"source":source,"health":status,"events":events,"snapshots":snaps,"invalid":invalid,"remaining":remaining,"latest":latest,"audit":audit,"auditAt":audited,"checked":checked,"available":fs2::available_space(&self.restore).ok(),"scanned":self.runtime.scan_count.load(Ordering::Relaxed),"readonly":self.runtime.read_only,"platform":std::env::consts::OS,"congested":self.runtime.congestion.load(Ordering::Relaxed)>now()}),
+            json!({"verified":verified.saturating_sub(invalid),"scrub":scrub,"limits":limits,"source":source,"health":status,"events":events,"snapshots":snaps,"invalid":invalid,"remaining":remaining,"latest":latest,"audit":audit,"auditAt":audited,"checked":checked,"available":fs2::available_space(&self.restore).ok(),"scanned":self.runtime.scan_count.load(Ordering::Relaxed),"readonly":self.runtime.read_only,"platform":std::env::consts::OS,"congested":self.runtime.congestion.load(Ordering::Relaxed)>now()}),
         )
     }
     pub fn accounting(&self) -> Result<Value> {
@@ -39,6 +45,15 @@ impl Hub {
     pub fn extras(self: &Arc<Self>, v: &Value) -> Result<Value> {
         let id = v["id"].as_i64().unwrap_or(-1);
         match v["op"].as_str().unwrap_or_default() {
+            "scrub" => {
+                let h = self.clone();
+                let count = h.prefs()?.scrub_files.max(1);
+                std::thread::spawn(move || {
+                    if let Err(e) = h.scrub(count) {
+                        h.log("scrub failed", &e.to_string())
+                    }
+                });
+            }
             "audit" | "reconnect" => {
                 let audit = v["op"] == "audit";
                 let h = self.clone();
