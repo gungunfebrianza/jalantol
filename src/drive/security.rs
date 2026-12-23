@@ -50,6 +50,8 @@ impl Hub {
         if !matches!(
             op,
             "baper_pair"
+                | "baper_stop"
+                | "baper_dashboard"
                 | "baper_restore"
                 | "baper_cleanup"
                 | "archive_local"

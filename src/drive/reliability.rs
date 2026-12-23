@@ -530,7 +530,7 @@ impl Hub {
         let _restore = self
             .runtime
             .restore
-            .try_lock()
+            .try_write()
             .map_err(|_| anyhow::anyhow!("Recovery in progress"))?;
         let op = v["op"].as_str().context("Missing operation")?;
         let (action, kind) = op.split_once('_').context("Unknown review")?;

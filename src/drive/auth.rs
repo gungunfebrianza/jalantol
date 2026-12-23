@@ -138,8 +138,20 @@ impl Credentials {
     }
 }
 
-pub fn login(path: &Path, json: &Path, no_browser: bool) -> Result<()> {
-    let file: Value = serde_json::from_slice(&fs::read(json)?)?;
+// Installed-app OAuth clients are public. Never bundle refresh tokens.
+const DESKTOP: Option<&str> = option_env!("JALANTOL_DESKTOP_OAUTH_JSON");
+pub fn managed() -> bool {
+    DESKTOP.is_some_and(|s| !s.is_empty())
+}
+pub fn login(path: &Path, json: Option<&Path>, no_browser: bool) -> Result<()> {
+    let file: Value = if let Some(json) = json {
+        serde_json::from_slice(&fs::read(json)?)?
+    } else if path.join("oauth.bin").is_file() {
+        let saved = Credentials::load(path, &vault(false)?)?;
+        serde_json::json!({"installed":{"client_id":saved.client_id,"client_secret":saved.client_secret}})
+    } else {
+        serde_json::from_str(DESKTOP.context("Choose your Google Desktop OAuth client JSON")?)?
+    };
     let app = &file["installed"];
     let id = app["client_id"]
         .as_str()

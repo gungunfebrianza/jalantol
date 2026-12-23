@@ -498,7 +498,7 @@ impl Hub {
         };
         let h = self.clone();
         std::thread::spawn(move || {
-            let _guard = h.runtime.restore.lock().unwrap();
+            let _guard = h.runtime.restore.write().unwrap();
             let res = (|| -> Result<String> {
                 if verify {
                     job.read_back(&h, std::io::sink())?;

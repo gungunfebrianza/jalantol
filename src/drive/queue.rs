@@ -202,6 +202,9 @@ impl Hub {
             .scanning
             .try_lock()
             .map_err(|_| anyhow::anyhow!("A scan is already in progress"))?;
+        if baper::channel(source) {
+            ensure!(!self.db().query_row("SELECT EXISTS(SELECT 1 FROM baper_gate WHERE source=? AND (mode!='' OR cleanup!=''))",[source], |r| r.get::<_,bool>(0))?, "Resume this project or finish cleanup in Baper");
+        }
         files::validate(dest)?;
         ensure!(dest.len() <= 200, "destination too long");
         if !source.is_empty() {
@@ -368,6 +371,11 @@ impl Hub {
             [source],
         )?;
         tx.commit()?;
+        if baper::channel(source)
+            && let Some(t) = self.runtime.bridge.receipts.get()
+        {
+            t.unpark();
+        }
         self.changed();
         Ok(json!({"queued":true}))
     }
@@ -398,7 +406,7 @@ impl Hub {
         let row = self
             .db()
             .query_row(
-                "SELECT id,source,dest,rule FROM schedules WHERE next<=? ORDER BY next LIMIT 1",
+                "SELECT id,source,dest,rule FROM schedules WHERE next<=? AND NOT EXISTS(SELECT 1 FROM baper_gate g WHERE g.source=schedules.source AND (g.mode!='' OR g.cleanup!='')) ORDER BY next LIMIT 1",
                 [now()],
                 |r| {
                     Ok((
@@ -462,7 +470,7 @@ impl Hub {
     }
     fn claim(&self) -> Result<Option<(i64, Job)>> {
         let db = self.db();
-        let found=db.query_row("WITH ready AS MATERIALIZED (SELECT id,data,next FROM jobs WHERE state='queued' AND hold=0 AND next<=? ORDER BY next,id LIMIT 64) SELECT id,data FROM ready ORDER BY (next<0) DESC, (json_extract(data,'$.created')<=?2) DESC, (json_extract(data,'$.size')<1048576) DESC,id LIMIT 1",params![now(),now()-60],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
+        let found=db.query_row("WITH ready AS MATERIALIZED (SELECT id,data,next FROM jobs WHERE state='queued' AND hold=0 AND next<=? AND NOT EXISTS(SELECT 1 FROM baper_gate g WHERE g.source=substr(json_extract(data,'$.path'),1,47) AND substr(json_extract(data,'$.path'),48,1)='/' AND g.dest=json_extract(data,'$.dest') AND g.mode!='') ORDER BY next,id LIMIT 64) SELECT id,data FROM ready ORDER BY (next<0) DESC, (json_extract(data,'$.created')<=?2) DESC, (json_extract(data,'$.size')<1048576) DESC,id LIMIT 1",params![now(),now()-60],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
         if let Some((id, data)) = found {
             let job = serde_json::from_str(&data)?;
             db.execute(
@@ -594,7 +602,7 @@ impl Hub {
         let held = || -> Result<bool> {
             Ok(self
                 .db()
-                .query_row("SELECT hold FROM jobs WHERE id=?", [id], |r| r.get(0))?)
+                .query_row("SELECT hold OR NOT (NOT EXISTS(SELECT 1 FROM baper_gate g WHERE g.source=substr(json_extract(data,'$.path'),1,47) AND substr(json_extract(data,'$.path'),48,1)='/' AND g.dest=json_extract(data,'$.dest') AND g.mode!='')) FROM jobs WHERE id=?", [id], |r| r.get(0))?)
         };
         if held()? {
             bail!("hold: Paused")
@@ -669,6 +677,11 @@ impl Hub {
             self.log("upload", &format!("Job {id} · {reason}"));
         } else {
             self.finish_repairs(id)?;
+            if j.path.starts_with("Baper-")
+                && let Some(t) = self.runtime.bridge.receipts.get()
+            {
+                t.unpark();
+            }
             self.log("verified", &format!("Job {id} · {} bytes", j.done));
         }
         self.changed();
@@ -770,10 +783,21 @@ impl Hub {
         });
         let h = self.clone();
         thread::spawn(move || {
+            let _ = h.runtime.bridge.receipts.set(thread::current());
+            loop {
+                if let Err(e) = h.baper_receipts() {
+                    h.log("Baper receipt", &e.to_string());
+                }
+                thread::park_timeout(Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(350));
+            }
+        });
+        let h = self.clone();
+        thread::spawn(move || {
+            let _ = h.runtime.bridge.scheduler.set(thread::current());
             let mut refresh = 0;
             let mut next_audit = 0;
             let mut next_review = 0;
-            let mut next_receipt = 0;
             let mut maintenance = 0;
             loop {
                 let result = (|| -> Result<()> {
@@ -782,12 +806,6 @@ impl Hub {
                         if let Err(e) = h.reconcile() {
                             h.set("health", &e.to_string())?;
                             h.changed();
-                        }
-                    }
-                    if now() >= next_receipt {
-                        next_receipt = now() + 60;
-                        if let Err(e) = h.baper_receipts() {
-                            h.log("Baper receipt", &e.to_string());
                         }
                     }
                     let p = h.prefs()?;
@@ -850,7 +868,7 @@ impl Hub {
                 if let Err(e) = result {
                     eprintln!("Schedule: {e}")
                 }
-                thread::sleep(Duration::from_secs(10));
+                thread::park_timeout(Duration::from_secs(10));
             }
         });
         for index in 0..8 {

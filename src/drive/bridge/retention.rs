@@ -135,7 +135,7 @@ impl Hub {
         let _restore = self
             .runtime
             .restore
-            .try_lock()
+            .try_write()
             .map_err(|_| anyhow::anyhow!("Restore active"))?;
         let sessions = self.runtime.bridge.recovery.lock().unwrap();
         ensure!(
@@ -175,6 +175,10 @@ impl Hub {
                 "UPDATE schedules SET next=? WHERE source=? AND dest=?",
                 params![now() + 60, channel, dest],
             )?;
+            if body["journal"] == true {
+                let n=tx.execute("INSERT INTO baper_gate(source,dest,cleanup) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET cleanup=excluded.cleanup WHERE cleanup=''",params![channel,dest,r.token])?;
+                ensure!(n == 1, "Resolve the previous cleanup first");
+            }
             tx.commit()?;
             drop(db);
             self.log("Baper retention", channel);

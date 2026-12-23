@@ -81,13 +81,15 @@ The dashboard defaults to localhost on port 7440. Run `jalantol drive --help` fo
 
 ## Baper backup health
 
-With matching builds, open **Backup & Sync Center ? Test connection** in Baper. The local coordinator publishes a private discovery record for its actual port. Choose **Pair and watch** to approve one project with your OS account. Baper stores its project grant in the keyring and can follow the queue and retry temporary failures. **Disconnect monitoring** revokes the grant and leaves the watch intact. Remove that schedule separately to stop uploads. Use a loopback dashboard on the same OS account. Tailscale-only listeners do not expose this API.
+With [matching companion builds](docs/drive/README.md#connect-from-baper), open **Project → Backup & Sync → Backup & Sync Center → Protection settings** in Baper. Save the recovery key separately, choose **Set up Google Drive** and then **Enable Drive backup**. Baper can start Jalantol on an available loopback port, reuse a saved sign-in and pair a single project after OS approval. Tailscale-only listeners do not expose this API.
+
+**Pause uploads** keeps the watch. **Stop cloud backups** removes it and keeps recovery available. **Disconnect monitoring** only revokes Baper's grant. Stop first if you want both.
 
 For manual setup or older agents, choose a dedicated local folder in Baper under **Protection settings → Jalantol source folder**. Run the Drive agent with that same folder as its source. In the dashboard, select the project's `Baper-…` subfolder and choose **Watch for changes**. Keep the agent running under the same OS account as Baper.
 
-Once a minute, the agent publishes a local completion report for the newest watched snapshot under `.jalantol/Drive/<device>/baper` in the user's local data directory. Baper matches the uploaded manifest and every encrypted block against this report. Incomplete or invalidated jobs withhold confirmation. The agent retries exhausted temporary upload errors after an hour and leaves held jobs and integrity failures for review.
+After transfers and on a one-minute heartbeat, the agent publishes a local completion report for the newest watched snapshot under `.jalantol/Drive/<device>/baper` in the user's local data directory. Baper matches the uploaded manifest and every encrypted block against this report. Incomplete or invalidated jobs withhold confirmation. The agent retries exhausted temporary upload errors after an hour and leaves held jobs and integrity failures for review.
 
-The report records upload completion. To test retrieval from Google, restore the whole folder in Jalantol and use **Recover from another copy** in Baper. See the [Baper recovery guide](https://github.com/gungunfebrianza/baper/blob/main/docs/backup-recovery.md).
+The report records upload completion. Choose **Load Drive snapshots** and **Test cloud recovery** to check retrieval. On a replacement computer, restore the whole folder in Jalantol and use **Recover from another copy** in Baper. See the [Baper recovery guide](https://github.com/gungunfebrianza/baper/blob/main/docs/backup-recovery.md).
 
 ## Get Jalantol
 

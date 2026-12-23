@@ -37,13 +37,20 @@ impl Hub {
                     WHERE state='review' AND hold=0 AND error LIKE 'retry:%' AND next<=?
                     AND json_extract(data,'$.path') GLOB ? AND json_extract(data,'$.dest')=(SELECT dest FROM snapshots WHERE id=?)",
                     params![now()-3600, format!("{prefix}*"), snap])?;
+                if !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=?)",
+                    [snap],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    complete = false;
+                }
                 let mut q = db.prepare(
                     "SELECT json_extract(data,'$.path'),json_extract(data,'$.hash'),finished,
                     state IN ('done','restoring') AND length(json_extract(data,'$.checksum'))=64
                     AND NOT EXISTS (SELECT 1 FROM invalid WHERE job=j.id)
-                    FROM members m JOIN jobs j ON j.id=m.job WHERE m.snap=?",
+                    FROM members m JOIN jobs j ON j.id=m.job WHERE m.snap=? AND ?",
                 )?;
-                let mut rows = q.query([snap])?;
+                let mut rows = q.query(params![snap, complete])?;
                 while let Some(row) = rows.next()? {
                     if !row.get::<_, bool>(3)? {
                         complete = false;
@@ -75,6 +82,7 @@ impl Hub {
             )?;
             temp.flush()?;
             temp.persist(dir.join(format!("{source}.json")))?;
+            self.changed();
         }
         Ok(())
     }

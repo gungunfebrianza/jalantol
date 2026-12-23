@@ -342,7 +342,7 @@ impl Hub {
         let _guard = self
             .runtime
             .restore
-            .try_lock()
+            .try_write()
             .map_err(|_| anyhow::anyhow!("Another recovery is active"))?;
         let j = self.version(id)?;
         if v["op"] == "review_archive" {

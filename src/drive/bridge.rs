@@ -7,6 +7,10 @@ use subtle::ConstantTimeEq;
 
 #[derive(Default)]
 pub(super) struct Bridge {
+    pub dashboard: Mutex<Option<(String, Instant)>>,
+    pub scheduler: std::sync::OnceLock<std::thread::Thread>,
+    pub receipts: std::sync::OnceLock<std::thread::Thread>,
+    pub downloads: std::sync::OnceLock<tokio::sync::Semaphore>,
     pub secret: std::sync::OnceLock<String>,
     approval: Mutex<Option<retention::Approval>>,
     recovery: Mutex<BTreeMap<String, Recovery>>,
@@ -45,7 +49,13 @@ fn block(path: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 impl Hub {
-    fn grant(&self, channel: &str, key: &str) -> Result<(String, String, bool)> {
+    fn wake_schedule(&self) {
+        if let Some(t) = self.runtime.bridge.scheduler.get() {
+            t.unpark();
+        }
+        self.changed();
+    }
+    pub(super) fn grant(&self, channel: &str, key: &str) -> Result<(String, String, bool)> {
         ensure!(
             baper::channel(channel) && !self.runtime.read_only && self.coordinator.is_none(),
             "Unavailable"
@@ -64,8 +74,9 @@ impl Hub {
     fn begin_recovery(&self, channel: &str, dest: &str, body: &Value) -> Result<Value> {
         let name = body["manifest"].as_str().context("Select a manifest")?;
         ensure!(manifest(name), "Invalid manifest");
-        let snap:i64=self.db().query_row("SELECT max(s.id) FROM ready_snapshots s JOIN members m ON m.snap=s.id JOIN jobs j ON j.id=m.job
-            WHERE s.source=? AND s.dest=? AND json_extract(j.data,'$.path')=?",params![channel,dest,format!("{channel}/{name}")],|r|r.get(0))?;
+        let (snap,index_size):(i64,u64)=self.db().query_row("SELECT s.id,json_extract(j.data,'$.size') FROM ready_snapshots s JOIN members m ON m.snap=s.id JOIN jobs j ON j.id=m.job
+            WHERE s.source=? AND s.dest=? AND json_extract(j.data,'$.path')=? ORDER BY s.id DESC LIMIT 1",params![channel,dest,format!("{channel}/{name}")],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        catalog::space(&self.dir, index_size.max(4 * 1024 * 1024 * 3))?;
         self.step_up("baper_restore")?;
         let ticket = hex::encode(auth::random::<32>()?);
         let mut sessions = self.runtime.bridge.recovery.lock().unwrap();
@@ -81,7 +92,7 @@ impl Hub {
                 created: Instant::now(),
             },
         );
-        Ok(json!({"ticket":ticket,"snapshot":snap}))
+        Ok(json!({"ticket":ticket,"snapshot":snap,"index_size":index_size}))
     }
     pub(super) fn recovery_part(
         &self,
@@ -109,11 +120,12 @@ impl Hub {
         let _guard = self
             .runtime
             .restore
-            .try_lock()
+            .try_read()
             .map_err(|_| anyhow::anyhow!("Another restore is active"))?;
         let data:String=self.db().query_row("SELECT j.data FROM ready_snapshots s JOIN members m ON m.snap=s.id JOIN jobs j ON j.id=m.job
          WHERE s.id=? AND s.source=? AND json_extract(j.data,'$.path')=? AND json_extract(j.data,'$.dest')=s.dest", params![snap,channel,format!("{channel}/{path}")],|r|r.get(0))?;
         let job: transfer::Job = serde_json::from_str(&data)?;
+        catalog::space(&self.dir, job.size)?;
         ensure!(
             job.size
                 <= if block(path) {
@@ -155,7 +167,10 @@ impl Hub {
             return status;
         }
         let status = match self.google.account() {
-            Ok(v) if v["user"]["permissionId"] == self.identify() => "connected",
+            Ok(v) if v["user"]["permissionId"] == self.identify() => {
+                *self.account.lock().unwrap() = v;
+                "connected"
+            }
             Ok(_) => "reconnect",
             Err(e) => {
                 let msg = e.to_string().to_lowercase();
@@ -207,11 +222,14 @@ impl Hub {
             self.step_up("baper_pair")?;
             if self.bridge_watch(channel)?.is_none() {
                 self.db().execute(
-                    "INSERT INTO schedules(source,dest,rule,next) VALUES(?,'Baper','watch',?)",
+                    "INSERT INTO schedules(source,dest,rule,next) VALUES(?1,coalesce((SELECT dest FROM baper_gate WHERE source=?1),'Baper'),'watch',?2)",
                     params![channel, now()],
                 )?;
             }
+            let dest = self.bridge_watch(channel)?.context("Missing watch")?;
+            self.db().execute("INSERT INTO baper_gate(source,dest) VALUES(?,?) ON CONFLICT(source) DO UPDATE SET dest=excluded.dest,mode=''",params![channel,dest])?;
             self.set(&name, &hash)?;
+            self.wake_schedule();
             self.log("Baper paired", channel);
         } else if !paired {
             ensure!(
@@ -219,20 +237,118 @@ impl Hub {
                 "Pair this project first"
             );
             return Ok(
-                json!({"paired":false,"auth":if op=="test"{self.drive_health(true)}else{"unknown"}}),
+                json!({"paired":false,"companion":self.runtime.companion,"auth":if op=="test"{self.drive_health(true)}else{"unknown"}}),
             );
         }
         if op == "unpair" {
+            ensure!(
+                !self.db().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM baper_gate WHERE source=? AND cleanup!='')",
+                    [channel],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "Finish pending cleanup first"
+            );
             self.set(&name, "")?;
+            self.runtime
+                .bridge
+                .recovery
+                .lock()
+                .unwrap()
+                .retain(|_, r| r.channel != channel);
             self.log("Baper disconnected", channel);
             return Ok(json!({"paired":false}));
         }
-        let dest = self.bridge_watch(channel)?;
+        let mut dest = self.bridge_watch(channel)?;
+        let (saved, mut mode, cleanup) = self
+            .db()
+            .query_row(
+                "SELECT dest,mode,cleanup FROM baper_gate WHERE source=?",
+                [channel],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or_default();
+        let fallback = if !matches!(op, "points" | "restore") {
+            None
+        } else if saved.is_empty() {
+            self.db()
+                .query_row(
+                    "SELECT dest FROM ready_snapshots WHERE source=? ORDER BY id DESC LIMIT 1",
+                    [channel],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            Some(saved)
+        };
+        if op == "cleanup_status" || op == "cleanup_done" {
+            let matches = !cleanup.is_empty() && body["token"] == cleanup;
+            if op == "cleanup_done" && matches {
+                self.db().execute(
+                    "UPDATE baper_gate SET cleanup='' WHERE source=? AND cleanup=?",
+                    params![channel, cleanup],
+                )?;
+                self.wake_schedule();
+            }
+            return Ok(json!({"committed":matches,"pending":!cleanup.is_empty()}));
+        }
+        if op == "reconnect" {
+            self.step_up("reconnect")?;
+            self.google.reconnect(
+                self.dir.parent().context("Missing data folder")?,
+                &self.vault,
+                &self.identify(),
+            )?;
+            *self.runtime.bridge.account.lock().unwrap() = None;
+        }
+        if matches!(op, "pause" | "resume" | "stop") {
+            let d = dest.as_ref().context("No active watch")?;
+            if op == "stop" {
+                self.step_up("baper_stop")?;
+            }
+            let _scan = self
+                .scanning
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("Scan active"))?;
+            mode = match op {
+                "pause" => "paused",
+                "stop" => "stopped",
+                _ => "",
+            }
+            .into();
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            tx.execute("INSERT INTO baper_gate(source,dest,mode) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET dest=excluded.dest,mode=excluded.mode",params![channel,d,mode])?;
+            if op == "stop" {
+                tx.execute(
+                    "DELETE FROM schedules WHERE source=? AND dest=? AND rule='watch'",
+                    params![channel, d],
+                )?;
+                dest = None;
+            }
+            tx.commit()?;
+            drop(db);
+            self.wake_schedule();
+        }
+        if op == "notify" || op == "resume" {
+            self.db().execute(
+                "UPDATE schedules SET next=? WHERE source=? AND rule='watch'",
+                params![now(), channel],
+            )?;
+            self.wake_schedule();
+        }
         if matches!(op, "review_storage" | "apply_storage") {
             return self.baper_storage(channel, &dest.context("Missing watch")?, op, body);
         }
         if op == "points" {
-            let dest = dest.context("Missing watch")?;
+            let dest = dest.or(fallback).context("No project history")?;
             let db = self.db();
             let mut q=db.prepare("SELECT DISTINCT json_extract(j.data,'$.path') AS path FROM jobs j
                 WHERE json_extract(j.data,'$.dest')=?2 AND json_extract(j.data,'$.path') GLOB ?3
@@ -252,7 +368,11 @@ impl Hub {
             return Ok(json!({"points":points}));
         }
         if op == "restore" {
-            return self.begin_recovery(channel, &dest.context("Missing watch")?, body);
+            return self.begin_recovery(
+                channel,
+                &dest.or(fallback).context("No project history")?,
+                body,
+            );
         }
         if op == "finish" {
             let mut sessions = self.runtime.bridge.recovery.lock().unwrap();
@@ -263,8 +383,25 @@ impl Hub {
             return Ok(json!({}));
         }
         let auth = self.drive_health(op == "test");
+        let mut result = json!({"paired":true,"watch":dest.is_some(),"auth":auth,"paused":mode=="paused","stopped":mode=="stopped","cleanup_pending":!cleanup.is_empty()});
+        result["companion"] = json!(self.runtime.companion);
+        if auth == "connected" {
+            let info = self.account.lock().unwrap();
+            if let Some((user, domain)) = info["user"]["emailAddress"]
+                .as_str()
+                .and_then(|s| s.split_once('@'))
+            {
+                result["email"] = json!(format!(
+                    "{}***@{domain}",
+                    user.chars().next().unwrap_or('*')
+                ));
+            }
+            for k in ["usage", "limit"] {
+                result[k] = info["storageQuota"][k].clone();
+            }
+        }
         let Some(dest) = dest else {
-            return Ok(json!({"paired":true,"watch":false,"auth":auth}));
+            return Ok(result);
         };
         if op == "retry" {
             self.db().execute("UPDATE jobs SET state='queued',next=0,error='',data=json_set(data,'$.retries',0)
@@ -274,28 +411,38 @@ impl Hub {
                 "UPDATE schedules SET next=? WHERE source=? AND dest=? AND rule='watch'",
                 params![now(), channel, dest],
             )?;
-            self.changed();
+            self.wake_schedule();
         }
         ensure!(
             matches!(
                 op,
-                "watch" | "status" | "progress" | "test" | "retry" | "events"
+                "watch"
+                    | "status"
+                    | "progress"
+                    | "test"
+                    | "retry"
+                    | "events"
+                    | "pause"
+                    | "resume"
+                    | "notify"
+                    | "reconnect"
             ),
             "Unsupported action"
         );
         let db = self.db();
         let (snap,scan_error):(Option<i64>,bool)=db.query_row(
             "SELECT (SELECT max(id) FROM snapshots WHERE source=?1 AND dest=?2),error!='' FROM schedules WHERE source=?1 AND dest=?2 AND rule='watch'",params![channel,dest],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let mut result=db.query_row("SELECT count(*),coalesce(sum(state IN ('done','restoring') AND bad=0),0),
+        let stats=db.query_row("SELECT count(*),coalesce(sum(state IN ('done','restoring') AND bad=0),0),
             coalesce(sum(bad OR state IN ('cancelled','review') OR hold),0),
             coalesce(sum(state='review' AND hold=0 AND error LIKE 'retry:%' AND bad=0),0),
-            coalesce(sum(size),0),coalesce(sum(CASE WHEN state IN ('done','restoring') THEN size ELSE min(done,size) END),0)
-            FROM (SELECT state,hold,error,EXISTS(SELECT 1 FROM invalid WHERE job=j.id) AS bad,
+            coalesce(sum(size),0),coalesce(sum(CASE WHEN state IN ('done','restoring') THEN size ELSE min(done,size) END),0),min(CASE WHEN state='queued' AND error LIKE 'retry:%' THEN next END)
+            FROM (SELECT state,hold,error,next,EXISTS(SELECT 1 FROM invalid WHERE job=j.id) AS bad,
             json_extract(data,'$.size') AS size,json_extract(data,'$.done') AS done FROM members m JOIN jobs j ON j.id=m.job WHERE m.snap=?)",[snap],
-            |r|Ok(json!({"files":r.get::<_,u64>(0)?,"complete":r.get::<_,u64>(1)?,"blocked":r.get::<_,u64>(2)?,"retryable":r.get::<_,u64>(3)?,"bytes":r.get::<_,u64>(4)?,"sent":r.get::<_,u64>(5)?})))?;
-        result["paired"] = json!(true);
-        result["watch"] = json!(true);
-        result["auth"] = json!(auth);
+            |r|Ok(json!({"files":r.get::<_,u64>(0)?,"complete":r.get::<_,u64>(1)?,"blocked":r.get::<_,u64>(2)?,"retryable":r.get::<_,u64>(3)?,"bytes":r.get::<_,u64>(4)?,"sent":r.get::<_,u64>(5)?,"retry_at":r.get::<_,Option<i64>>(6)?})))?;
+        result
+            .as_object_mut()
+            .unwrap()
+            .extend(stats.as_object().unwrap().clone());
         result["snapshot"] = json!(snap);
         result["scan_error"] = json!(scan_error);
         Ok(result)

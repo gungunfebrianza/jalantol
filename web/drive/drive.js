@@ -373,9 +373,12 @@ async function refresh() {
 function report(e) {
   $("error").textContent = e.message;
 }
-$("login").onsubmit = async (e) => {
+$("login").onsubmit = (e) => {
   e.preventDefault();
-  owner = $("owner").value.trim();
+  return signIn($("owner").value.trim());
+};
+async function signIn(credential) {
+  owner = credential;
   $("gate").classList.add("loading");
   $("failure").textContent = "Connecting…";
   try {
@@ -393,7 +396,16 @@ $("login").onsubmit = async (e) => {
     $("gate").classList.remove("loading");
     $("failure").textContent = err.message;
   }
-};
+}
+if (!nativeDrive) {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const launch = params.get("launch");
+  if (launch && /^[a-f0-9]{64}$/.test(launch)) {
+    params.delete("launch");
+    history.replaceState(null, "", location.pathname + "#" + params);
+    window.addEventListener("DOMContentLoaded", () => signIn(launch), { once: true });
+  }
+}
 function go(t) {
   if (projectQueue && t !== "Transfers") {
     projectQueue = null;

@@ -156,7 +156,7 @@ impl Hub {
                     google::valid_id(run) && run.starts_with("restore-"),
                     "invalid restore id"
                 );
-                let _g = self.runtime.restore.lock().unwrap();
+                let _g = self.runtime.restore.write().unwrap();
                 self.materialize(&job, &format!("{run}/{}", job.path))?;
             }
             "space" => catalog::space(&self.restore, v["size"].as_u64().context("missing size")?)?,

@@ -41,9 +41,11 @@ pub enum Action {
         #[arg(long)]
         ip: std::net::IpAddr,
     },
+    /// Report companion compatibility and saved login availability (no secrets).
+    Companion,
     /// Authorize a Google Desktop OAuth client on this machine.
     Login {
-        client_json: PathBuf,
+        client_json: Option<PathBuf>,
         #[arg(long)]
         no_browser: bool,
     },
@@ -136,6 +138,9 @@ pub struct Options {
     /// Open the local dashboard at startup.
     #[arg(long)]
     open: bool,
+    /// Run as a local Baper companion with OS-approved dashboard launch.
+    #[arg(long,conflicts_with_all=["tailscale","coordinator","peer","read_only","desktop_child"])]
+    companion: bool,
     /// The desktop supervisor owns a pipe for the lifetime of this agent.
     #[arg(long, hide = true)]
     desktop_child: bool,
@@ -261,6 +266,7 @@ struct Hub {
 
 #[derive(Default)]
 struct Runtime {
+    companion: bool,
     bridge: bridge::Bridge,
     idle: std::sync::atomic::AtomicI64,
     dirty: Mutex<BTreeMap<(String, String), tuning::Changes>>,
@@ -277,7 +283,7 @@ struct Runtime {
     congestion: std::sync::atomic::AtomicI64,
     recheck: Mutex<()>,
     audit: Mutex<()>,
-    restore: Mutex<()>,
+    restore: std::sync::RwLock<()>,
     archive: Mutex<Option<(i64, String, Instant)>>,
     scan_count: std::sync::atomic::AtomicU64,
     change: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
@@ -329,6 +335,7 @@ impl Hub {
           AND state IN ('done','restoring') ORDER BY id DESC LIMIT 1 OFFSET 3),0))
         ON CONFLICT(dest) DO UPDATE SET n=n+1,bytes=bytes+excluded.bytes,older=older+excluded.older;
       END;
+      CREATE TABLE IF NOT EXISTS baper_gate(source TEXT PRIMARY KEY, dest TEXT NOT NULL, mode TEXT NOT NULL DEFAULT '', cleanup TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY,source TEXT,dest TEXT,rule TEXT,next INTEGER,error TEXT DEFAULT '', UNIQUE(source,dest));
       CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY,sent INTEGER DEFAULT 0);
       CREATE INDEX IF NOT EXISTS remote ON jobs(json_extract(data,'$.remote'));
@@ -551,10 +558,19 @@ pub fn run(action: Action) -> Result<()> {
             auth::Credentials::load(&base, &vault)?;
             return Ok(());
         }
+        Action::Companion => {
+            let saved = base.join("oauth.bin").is_file();
+            println!(
+                "{}",
+                json!({"bridge":2, "release":env!("CARGO_PKG_VERSION"), "managed":auth::managed(), "saved":saved,
+                "locked":saved && auth::vault(false).and_then(|key| auth::Credentials::load(&base,&key)).is_err()})
+            );
+            return Ok(());
+        }
         Action::Login {
             client_json,
             no_browser,
-        } => return auth::login(&base, &client_json, no_browser),
+        } => return auth::login(&base, client_json.as_deref(), no_browser),
         Action::RestoreKit {
             input,
             output,
@@ -651,6 +667,7 @@ pub fn run(action: Action) -> Result<()> {
         security::validate(allow)?;
     }
     let mut runtime = Runtime {
+        companion: opts.companion,
         grants: opts.allow,
         read_only: opts.read_only,
         ..Default::default()

@@ -401,6 +401,31 @@ async fn api(
                 key.clone()
             })
     };
+    // A companion can hand its local browser a single-use login. Never put
+    // the agent credential, project grant or owner key in the browser URL.
+    let approved = if !peer
+        && ip.is_loopback()
+        && s.hub.runtime.companion
+        && v["op"] == "login"
+        && headers
+            .get(header::HOST)
+            .is_some_and(|h| h == s.host.as_str())
+        && headers
+            .get(header::ORIGIN)
+            .is_some_and(|h| h == format!("http://{}", s.host).as_str())
+    {
+        let mut slot = s.hub.runtime.bridge.dashboard.lock().unwrap();
+        if slot.as_ref().is_some_and(|(token, start)| {
+            start.elapsed() < Duration::from_secs(30) && authenticated(&headers, token)
+        }) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let ok = if peer {
         let address = s
             .hub
@@ -415,7 +440,8 @@ async fn api(
                 .or(s.hub.pair.as_ref())
                 .is_some_and(|k| authenticated(&headers, k))
     } else {
-        s.hub.coordinator.is_none() && (expiry.is_some() || authenticated(&headers, &s.owner))
+        s.hub.coordinator.is_none()
+            && (approved || expiry.is_some() || authenticated(&headers, &s.owner))
     };
     if !ok
         || headers
@@ -524,6 +550,16 @@ async fn api(
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
+fn bridge_error(error: &anyhow::Error) -> Response {
+    let message = error.to_string();
+    if message.contains("Not enough restore space") {
+        return StatusCode::INSUFFICIENT_STORAGE.into_response();
+    }
+    if message.contains("OS authorization") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    StatusCode::CONFLICT.into_response()
+}
 async fn bridge(
     State(s): State<Arc<StateData>>,
     axum::extract::Path((channel, op)): axum::extract::Path<(String, String)>,
@@ -546,7 +582,47 @@ async fn bridge(
         .and_then(|x| x.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    if op == "dashboard" && s.hub.runtime.companion {
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            ensure!(s.hub.grant(&channel, &key)?.2, "Pair project first");
+            s.hub.step_up("baper_dashboard")?;
+            ensure!(s.hub.grant(&channel, &key)?.2, "Grant revoked");
+            let token = hex::encode(auth::random::<32>()?);
+            *s.hub.runtime.bridge.dashboard.lock().unwrap() = Some((token.clone(), Instant::now()));
+            open::that(format!(
+                "http://{}/#source={channel}&launch={token}",
+                s.host
+            ))?;
+            Ok(())
+        })
+        .await;
+        return match result {
+            Ok(Ok(())) => Json(json!({"opened":true})).into_response(),
+            _ => StatusCode::FORBIDDEN.into_response(),
+        };
+    }
+    let changes = s
+        .hub
+        .runtime
+        .change
+        .get_or_init(|| tokio::sync::watch::channel(0).0);
+    let mut events = changes.subscribe();
+    if op == "events" && body["cursor"].as_u64() == Some(*events.borrow_and_update()) {
+        let _ = tokio::time::timeout(Duration::from_secs(4), events.changed()).await;
+    }
+    let cursor = *events.borrow_and_update();
     if op == "part" {
+        let gate = s.clone();
+        let Ok(_slot) = gate
+            .hub
+            .runtime
+            .bridge
+            .downloads
+            .get_or_init(|| tokio::sync::Semaphore::new(4))
+            .try_acquire()
+        else {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
             use std::io::Seek;
             let mut file = tempfile::tempfile_in(&s.hub.dir)?;
@@ -566,13 +642,18 @@ async fn bridge(
                 )),
             )
                 .into_response(),
+            Ok(Err(e)) => bridge_error(&e),
             _ => StatusCode::CONFLICT.into_response(),
         };
     }
     let result =
         tokio::task::spawn_blocking(move || s.hub.project_api(&channel, &op, &key, &body)).await;
     match result {
-        Ok(Ok(v)) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        Ok(Ok(mut v)) => {
+            v["cursor"] = json!(cursor);
+            ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
+        }
+        Ok(Err(e)) => bridge_error(&e),
         _ => StatusCode::CONFLICT.into_response(),
     }
 }
@@ -591,7 +672,7 @@ async fn health(State(s): State<Arc<StateData>>, headers: HeaderMap) -> Response
     }
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"version":1,"instance":hex::encode(Sha256::digest(secret.as_bytes()))})),
+        Json(json!({"version":1,"bridge":2,"release":env!("CARGO_PKG_VERSION"),"instance":hex::encode(Sha256::digest(secret.as_bytes()))})),
     )
         .into_response()
 }

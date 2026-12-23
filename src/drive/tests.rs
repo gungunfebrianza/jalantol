@@ -1119,6 +1119,9 @@ fn local_bridge_scopes_watch_and_retries() -> Result<()> {
         .execute("UPDATE jobs SET error='retry: network'", [])?;
     call("retry")?;
     assert_eq!(call("events")?["blocked"], 0);
+    assert_eq!(call("pause")?["paused"], true);
+    assert!(!h.work()?);
+    assert_eq!(call("resume")?["paused"], false);
     assert!(h.work()?);
     assert_eq!(call("status")?["sent"], 5);
     call("unpair")?;
@@ -1185,6 +1188,14 @@ fn project_restore_requires_ready_snapshot_and_checks_drive_bytes() -> Result<()
     let start = || h.project_api(channel, "restore", &key, &json!({"manifest":name}));
     assert!(start().is_err());
     assert!(h.work()? && h.work()?);
+    assert_eq!(
+        h.project_api(channel, "points", &key, &Value::Null)?["points"],
+        json!([name])
+    );
+    assert_eq!(
+        h.project_api(channel, "stop", &key, &Value::Null)?["watch"],
+        false
+    );
     assert_eq!(
         h.project_api(channel, "points", &key, &Value::Null)?["points"],
         json!([name])
@@ -1290,5 +1301,36 @@ fn baper_round_trip_server() -> Result<()> {
     h.baper_receipts()?;
     fs::write(h.dir.join("ready"), "")?;
     wait(h.dir.join("stop"))?;
+    Ok(())
+}
+
+#[test]
+fn companion_dashboard_launch_requires_a_fresh_single_use_local_approval() -> Result<()> {
+    let (_tmp, mut h, _) = fixture(false);
+    Arc::get_mut(&mut h).unwrap().runtime.companion = true;
+    let (l, url) = listener();
+    let server = h.clone();
+    let rt = runtime();
+    rt.spawn(async move {
+        web::serve(l, "different-owner".into(), server)
+            .await
+            .unwrap()
+    });
+    let launch = "e".repeat(64);
+    let login = |origin: &str| {
+        h.http
+            .post(format!("{url}/api"))
+            .header("origin", origin)
+            .bearer_auth(&launch)
+            .json(&json!({"op":"login"}))
+            .send()
+    };
+    *h.runtime.bridge.dashboard.lock().unwrap() =
+        Some((launch.clone(), Instant::now() - Duration::from_secs(31)));
+    assert_eq!(login(&url)?.status(), 401);
+    *h.runtime.bridge.dashboard.lock().unwrap() = Some((launch.clone(), Instant::now()));
+    assert_eq!(login("null")?.status(), 401);
+    assert!(login(&url)?.json::<Value>()?["session"].is_string());
+    assert_eq!(login(&url)?.status(), 401);
     Ok(())
 }
