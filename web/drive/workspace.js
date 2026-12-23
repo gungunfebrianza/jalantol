@@ -2,12 +2,19 @@
 const selected = new Set(),
   notices = [],
   cache = new Map();
-let initialSource = null;
+let initialSource = null, projectQueue = null;
 function prefill() {
   const args = new URLSearchParams(location.hash.slice(1));
   if (!args.has("source")) return;
   history.replaceState(null, "", location.pathname);
-  initialSource = args.get("source");
+  const source = args.get("source");
+  if (/^Baper-[a-f0-9]{24}-[a-f0-9]{16}$/i.test(source)) {
+    projectQueue = source;
+    go("Transfers");
+    refresh().catch(report);
+    return;
+  }
+  initialSource = source;
   $("new").click();
 }
 let view = localStorage.jtView || "list",
@@ -277,6 +284,22 @@ function workspace(list) {
   $("road").hidden = !["Transfers", "Overview", "Storage", "Schedules"].includes(tab);
   rows.classList.toggle("tiles", history && view === "grid");
   toolbar.innerHTML = "";
+  if (queue && projectQueue) {
+    $("pause").hidden = true;
+    $("road").hidden = true;
+    $("subtitle").textContent = projectQueue;
+    $("section").textContent = "Baper project queue";
+    toolbar.innerHTML = '<button id="allProjects">All uploads</button><button id="watchProject">Watch folder</button>';
+    $("allProjects").onclick = () => {
+      projectQueue = null;
+      refresh().catch(report);
+    };
+    $("watchProject").onclick = () => {
+      initialSource = projectQueue;
+      $("new").click();
+    };
+    return;
+  }
   if (history || queue) {
     toolbar.innerHTML =
       button("bulk", "Selected (" + selected.size + ")", 'id="bulk"') +

@@ -1,5 +1,6 @@
 //! Native Baper bridge. The agent capability is private to this login session.
 //! Project grants are separate from dashboard sessions and peer credentials.
+mod retention;
 use super::*;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -7,6 +8,7 @@ use subtle::ConstantTimeEq;
 #[derive(Default)]
 pub(super) struct Bridge {
     pub secret: std::sync::OnceLock<String>,
+    approval: Mutex<Option<retention::Approval>>,
     recovery: Mutex<BTreeMap<String, Recovery>>,
     account: Mutex<Option<(Instant, &'static str)>>,
 }
@@ -226,6 +228,9 @@ impl Hub {
             return Ok(json!({"paired":false}));
         }
         let dest = self.bridge_watch(channel)?;
+        if matches!(op, "review_storage" | "apply_storage") {
+            return self.baper_storage(channel, &dest.context("Missing watch")?, op, body);
+        }
         if op == "points" {
             let dest = dest.context("Missing watch")?;
             let db = self.db();

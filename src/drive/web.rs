@@ -116,11 +116,15 @@ impl Hub {
         let db = self.db();
         let search = query["search"].as_str().unwrap_or("");
         let offset = query["offset"].as_u64().unwrap_or(0).min(100_000_000);
+        let project = query["project"]
+            .as_str()
+            .filter(|s| baper::channel(s))
+            .map(|s| format!("{s}/*"));
         let mut jobs = vec![];
         let mut history = vec![];
         for (sql, out) in [
             (
-                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state NOT IN ('done','restoring','cancelled') ORDER BY state='uploading' DESC,state='review' DESC,id LIMIT 100",
+                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state NOT IN ('done','restoring','cancelled') AND (:project IS NULL OR json_extract(data,'$.path') GLOB :project) ORDER BY state='uploading' DESC,state='review' DESC,id LIMIT 100",
                 &mut jobs,
             ),
             (
@@ -132,7 +136,7 @@ impl Hub {
             let mut rows = if sql.contains("?1") {
                 stmt.query(params![search, offset])?
             } else {
-                stmt.query([])?
+                stmt.query([project.as_deref()])?
             };
             while let Some(r) = rows.next()? {
                 let j: Job = serde_json::from_str(&r.get::<_, String>(3)?)?;

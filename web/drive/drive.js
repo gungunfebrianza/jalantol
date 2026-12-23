@@ -306,17 +306,18 @@ function render() {
   const key = queue ? "jobs" : scheduled ? "schedules" : "history";
   const list = devices
     .flatMap((d) => (d[key] || []).map((j) => ({ ...j, device: d.device, power: d.power })))
+    .filter((j) => !queue || !projectQueue || j.path.startsWith(projectQueue + "/"))
     .filter((j) => !queue || filter === "All" || filter === state(j));
   $("prev").disabled = offset === 0;
   $("next").disabled = !devices.some((d) => d.history?.length === 50);
   const count = devices.reduce((sum, d) => sum + (d.count || 0), 0);
-  $("number").textContent = queue ? count : list.length;
+  $("number").textContent = queue && !projectQueue ? count : list.length;
   $("rows").innerHTML =
     list.map(row).join("") ||
     (queue
       ? '<div class="empty"><h3>Nothing in this view</h3><p>Select New upload to preview an approved folder.</p></div>'
       : '<p class="empty">Nothing here yet.</p>');
-  if (queue && devices.some((d) => d.count > 100))
+  if (queue && devices.some((d) => projectQueue ? d.jobs?.length === 100 : d.count > 100))
     $("rows").insertAdjacentHTML(
       "beforeend",
       '<p class="pad muted">Showing the first 100 jobs per device. More load as uploads finish.</p>',
@@ -330,7 +331,7 @@ async function refresh() {
   const data = await Promise.all(
     info.devices.map(async (device) => {
       try {
-        return await api("status", { device, search: $("search").value, offset });
+        return await api("status", { device, project: projectQueue, search: $("search").value, offset });
       } catch (e) {
         return { device, offline: "Waiting for device · " + e.message };
       }
@@ -394,6 +395,10 @@ $("login").onsubmit = async (e) => {
   }
 };
 function go(t) {
+  if (projectQueue && t !== "Transfers") {
+    projectQueue = null;
+    refresh().catch(report);
+  }
   selected.clear();
   if (t === "Storage" && tab !== t) lastScan = 0;
   tab = t;

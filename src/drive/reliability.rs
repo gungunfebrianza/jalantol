@@ -444,7 +444,7 @@ impl Hub {
         }
         Ok(json!({"snapshots":snapshots,"versions":versions}))
     }
-    fn prune(db: &Connection, plan: &Value) -> Result<()> {
+    pub(super) fn prune(db: &Connection, plan: &Value) -> Result<()> {
         for s in plan["snapshots"].as_array().unwrap() {
             let id = s["id"].as_i64().unwrap();
             db.execute("DELETE FROM members WHERE snap=?", [id])?;

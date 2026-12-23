@@ -232,3 +232,9 @@ The separate live test creates a synthetic encrypted file in a disposable Drive 
 In Baper, choose **Load Drive snapshots** to list up to 100 recent encrypted manifests from complete snapshots of the paired watch. Select a date, then **Test cloud recovery** or **Restore from Drive**. Approve the OS prompt. Jalantol checks the Drive transfer checksum and the original input digest before handing each encrypted part to Baper. The short-lived download session is scoped to one project and snapshot and expires after 15 minutes of inactivity. Baper authenticates the manifest, downloads only the required blocks and checks reconstructed files. It never sends its recovery key to Jalantol.
 
 A drill requires local temporary space for encrypted blocks and a decrypted project. An actual restore writes a new folder. If the project configuration and keyring are lost, use the independent folder restore and saved Baper recovery key instead.
+
+## Baper retention
+
+Start **Storage and retention ? Handoff and Drive** in Baper. The integration compares a digest of every staged manifest and encrypted block with the newest complete watched snapshot. Only matching inventories can be reviewed together. Both apps issue single-use five-minute approvals. The agent rechecks references, asks for OS authorization and commits a replacement catalog snapshot for retained members in one transaction. Older snapshots outside the reviewed inventory stay protected. Shared content, pinned kits and other live references cannot be moved to Trash by this operation.
+
+After checking the remaining history, use **Storage ? Review Drive Trash** in Jalantol for separately reviewed cleanup after 24 hours. If the apps were interrupted, let the watch rescan and request a new preview. Baper needs its own key to verify the retained recovery points. Jalantol never receives that key.

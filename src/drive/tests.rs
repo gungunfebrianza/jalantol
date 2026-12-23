@@ -1208,3 +1208,87 @@ fn project_restore_requires_ready_snapshot_and_checks_drive_bytes() -> Result<()
     assert!(get(&request).is_err());
     Ok(())
 }
+
+#[test]
+fn project_retention_requires_exact_inventory_protects_pins_and_never_trashes() -> Result<()> {
+    let (_tmp, h, data) = fixture(false);
+    let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
+    let key = "b".repeat(64);
+    let old = "00000000000000000001-0123456789abcdef.bapsnap";
+    let new = "00000000000000000002-0123456789abcdef.bapsnap";
+    let block = format!("objects/ab/{}.bin", "ab".repeat(32));
+    let dir = h.root.join(channel);
+    fs::create_dir_all(dir.join("objects/ab"))?;
+    let call = |op: &str, v: &Value| h.project_api(channel, op, &key, v);
+    let mut hash = Sha256::new();
+    for rel in [old, new, &block] {
+        fs::write(dir.join(rel), rel)?;
+        hash.update(format!("{rel}\0{}\n", hex::encode(Sha256::digest(rel))));
+    }
+    call("watch", &Value::Null)?;
+    h.scan(channel, "Baper", "watch", true, "")?;
+    for _ in 0..3 {
+        assert!(h.work()?)
+    }
+    let mut request = json!({"inventory":"mismatch","remove":[old]});
+    assert!(call("review_storage", &request).is_err());
+    request["inventory"] = json!(hex::encode(hash.finalize()));
+    request["remove"] = json!([new]);
+    assert!(call("review_storage", &request).is_err());
+    request["remove"] = json!([old]);
+    let preview = call("review_storage", &request)?;
+    assert_eq!(preview["summary"]["versions"], 1);
+    h.db().execute(
+        "INSERT INTO pinned SELECT json_extract(data,'$.remote') FROM jobs",
+        [],
+    )?;
+    assert!(call("apply_storage", &preview).is_err());
+    let pinned = call("review_storage", &request)?;
+    assert_eq!(pinned["summary"]["versions"], 0);
+    h.db().execute("DELETE FROM pinned", [])?;
+    let approved = call("review_storage", &request)?;
+    call("apply_storage", &approved)?;
+    assert!(call("apply_storage", &approved).is_err());
+    assert_eq!(call("points", &Value::Null)?["points"], json!([new]));
+    assert!(data.lock().unwrap().trashed.is_empty());
+    assert_eq!(
+        h.db()
+            .query_row("SELECT count(*) FROM retired", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+/// Launched by the ignored Baper integration test. All state lives in a fresh fixture.
+#[test]
+#[ignore]
+fn baper_round_trip_server() -> Result<()> {
+    let (_dir, h, _) = fixture(true);
+    let (l, _) = listener();
+    let rt = runtime();
+    let server = h.clone();
+    rt.spawn(async move { web::serve(l, "demo".into(), server).await.unwrap() });
+    let start = Instant::now();
+    let wait = |path: PathBuf| -> Result<()> {
+        while !path.exists() {
+            ensure!(
+                start.elapsed() < Duration::from_secs(100),
+                "Baper fixture timed out"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    };
+    let record = h.dir.join("baper-agent.json");
+    wait(record.clone())?;
+    println!("BAPER_FIXTURE={}", record.display());
+    std::io::stdout().flush()?;
+    wait(h.dir.join("begin"))?;
+    let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
+    h.scan(channel, "Baper", "watch", true, "")?;
+    while h.work()? {}
+    h.baper_receipts()?;
+    fs::write(h.dir.join("ready"), "")?;
+    wait(h.dir.join("stop"))?;
+    Ok(())
+}
