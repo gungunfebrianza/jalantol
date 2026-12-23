@@ -52,7 +52,7 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 ## Google Drive
 
-**[Jalantol 0.6.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.6.0)** brings backup health checks, repair, reviewed history cleanup and optional mutual TLS to Jalantol Desktop. Each agent uploads directly to Google. The coordinator manages the queue, schedules, storage insights and a shared bandwidth and daily budget. File-sharing keys do not grant Drive access.
+**[Jalantol 0.7.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.7.0)** adds the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.7.0/Jalantol-0.7.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-070) before replacing an existing installation.
 
 Open **Recovery → Verify contents** to test a real download. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 

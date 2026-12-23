@@ -6,7 +6,7 @@ Jalantol uploads a selected tree to **My Drive / Jalantol / device / destination
 
 This is an early implementation. The automated integration tests use a loopback Drive simulator. Test a small folder against your account and restore it before trusting the application with your only copy.
 
-## Upgrading to 0.6.0
+## Upgrading to 0.7.0
 
 1. Finish or pause transfers and export a recovery kit with your existing version. Keep the original vault, backup and recovery keys. Stop the previous agent for this device. Take a separate copy of the stopped agent's full local state directory before opening its catalog with the new version.
 2. Keep both executables together. Use the same source, device name, restore folder, Google account and encryption settings. Upgrade paired agents together. First launch indexes snapshot membership, which can take time on a large catalog.
@@ -229,7 +229,7 @@ The separate live test creates a synthetic encrypted file in a disposable Drive 
 
 ## Connect from Baper
 
-Use matching builds with **bridge revision 2**. The older v0.6.0 release lacks this integration. Run `jalantol drive companion` to check the revision, build version and login availability without printing credentials. Baper looks for the CLI beside the Baper executable, in the user’s Cargo bin or .local/bin directory, and in standard platform installation directories. A source install with `cargo install --locked --path .` uses Cargo’s bin directory by default.
+Jalantol 0.7.0 supports **bridge revision 2**. Use [a compatible Baper build](https://github.com/gungunfebrianza/baper/commit/4ec221ccfe0eedd8a4416fcbc24fde0e92161ec5) or newer. Run `jalantol drive companion` to check the revision, build version and login availability without printing credentials. On Windows, place both extracted executables directly in `%LOCALAPPDATA%\Programs\Jalantol` for automatic discovery. Baper also looks for the CLI beside the Baper executable, in the user’s Cargo bin or .local/bin directory, and in standard platform installation directories. A source install with `cargo install --locked --path .` uses Cargo’s bin directory by default.
 
 1. Open **Project → Backup & Sync → Backup & Sync Center → Protection settings**. Generate and save the Baper recovery key outside the project and all backup folders.
 2. Select **Set up Google Drive**. Reuse the saved Google account or choose **Sign in with Google**. If asked, select a Google Desktop OAuth client JSON. Use **Advanced** to supply a different client. Keep the same OAuth project and account for existing backups.
