@@ -704,6 +704,7 @@ impl Hub {
         thread::spawn(move || {
             let mut refresh = 0;
             let mut next_audit = 0;
+            let mut next_receipt = 0;
             loop {
                 let result = (|| -> Result<()> {
                     if refresh < now() {
@@ -711,6 +712,12 @@ impl Hub {
                         if let Err(e) = h.reconcile() {
                             h.set("health", &e.to_string())?;
                             h.changed();
+                        }
+                    }
+                    if now() >= next_receipt {
+                        next_receipt = now() + 60;
+                        if let Err(e) = h.baper_receipts() {
+                            h.log("Baper receipt", &e.to_string());
                         }
                     }
                     let p = h.prefs()?;

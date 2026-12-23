@@ -67,6 +67,14 @@ Start with a small test folder. You need a Google Desktop OAuth client and must 
 
 The dashboard defaults to localhost on port 7440. Run `jalantol drive --help` for the available commands. The existing `serve` and `sync` commands work independently of Google.
 
+## Baper backup health
+
+Choose a dedicated local folder in Baper under **Protection settings → Jalantol source folder**. Run the Drive agent with that same folder as its source. In the dashboard, select the project's `Baper-…` subfolder and choose **Watch for changes**. Keep the agent running under the same OS account as Baper.
+
+Once a minute, the agent publishes a local completion report for the newest watched snapshot under `.jalantol/Drive/<device>/baper` in the user's local data directory. Baper matches the uploaded manifest and every encrypted block against this report. Incomplete or invalidated jobs withhold confirmation. The agent retries exhausted temporary upload errors after an hour and leaves held jobs and integrity failures for review.
+
+The report records upload completion. To test retrieval from Google, restore the whole folder in Jalantol and use **Recover from another copy** in Baper. See the [Baper recovery guide](https://github.com/gungunfebrianza/baper/blob/main/docs/backup-recovery.md).
+
 ## Get Jalantol
 
 Open [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml), select a successful run on `main`, and download the artifact for your machine. Sign in to GitHub if prompted. Extract the archive before running the executable.

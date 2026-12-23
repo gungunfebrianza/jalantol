@@ -1,4 +1,5 @@
 mod auth;
+mod baper;
 mod catalog;
 mod desktop;
 mod google;

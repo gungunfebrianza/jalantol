@@ -300,6 +300,60 @@ fn queue_limits_and_integrity() -> Result<()> {
     Ok(())
 }
 #[test]
+fn baper_watch_only_confirms_a_complete_verified_snapshot() -> Result<()> {
+    let (_dir, h, _) = fixture(true);
+    let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
+    let root = h.root.join(channel);
+    fs::create_dir_all(root.join("objects/ab"))?;
+    fs::write(root.join("point.bapsnap"), b"point")?;
+    fs::write(root.join("objects/ab/block.bin"), b"block")?;
+    let plan = h.scan(channel, "backups", "watch", false, "")?;
+    h.scan(
+        channel,
+        "backups",
+        "watch",
+        true,
+        plan["token"].as_str().unwrap(),
+    )?;
+    let receipt = || -> Result<Value> {
+        h.baper_receipts()?;
+        Ok(serde_json::from_slice(&fs::read(
+            h.dir.join("baper").join(format!("{channel}.json")),
+        )?)?)
+    };
+    assert!(h.work()?);
+    assert_eq!(receipt()?["finished"], 0);
+    assert!(h.work()?);
+    let proof = receipt()?;
+    assert_eq!(
+        proof["files"]["objects/ab/block.bin"],
+        hex::encode(Sha256::digest(b"block"))
+    );
+    assert_eq!(
+        proof["files"]["point.bapsnap"],
+        hex::encode(Sha256::digest(b"point"))
+    );
+    h.db()
+        .execute("INSERT INTO invalid SELECT min(id),'missing' FROM jobs", [])?;
+    assert_eq!(receipt()?["finished"], 0);
+    // Restart only exhausted, old transient errors on an active Baper watch.
+    h.db().execute(
+        "UPDATE jobs SET state='review',error='retry: timeout',next=?,hold=1",
+        [now() - 3700],
+    )?;
+    receipt()?;
+    assert_eq!(job(&h)?.0, "review");
+    h.db()
+        .execute("UPDATE jobs SET hold=0,error='checksum mismatch'", [])?;
+    receipt()?;
+    assert_eq!(job(&h)?.0, "review");
+    h.db()
+        .execute("UPDATE jobs SET error='retry: timeout'", [])?;
+    receipt()?;
+    assert_eq!(job(&h)?.0, "queued");
+    Ok(())
+}
+#[test]
 fn empty_file_and_watch() -> Result<()> {
     let (_dir, h, _data) = fixture(false);
     fs::write(h.root.join("empty"), "")?;
