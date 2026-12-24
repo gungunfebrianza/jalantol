@@ -397,7 +397,7 @@ function workspace(list) {
       const z = d.info || {},
         attr = 'data-index="' + i + '"';
       let controls = button("reconnect", "Reconnect", attr) + button("audit", "Check Drive copies", attr);
-      if (tab === "Recovery") controls += button("scrub","Verify contents",attr)+button("kit","Export recovery kit",attr)+(i===0?button("repair","Repair damaged versions",attr):"");
+      if (tab === "Recovery") controls += button("prove","Test restore",attr)+button("scrub","Verify contents",attr)+button("kit","Export recovery kit",attr)+(i===0?button("repair","Repair damaged versions",attr):"");
       if (tab === "Devices" && i) controls += button("permissions","Permissions",attr)+button("revoke", "Revoke access", attr);
       parts.push(
         entry(
@@ -1055,8 +1055,9 @@ $("main").addEventListener(
       return;
     }
     if(op==="retention"||op==="cleanup")return cleanupDialog(op);
-    if (["audit", "reconnect", "kit", "revoke","scrub","repair"].includes(op)) {
+    if (["audit", "reconnect", "kit", "revoke","scrub","repair","prove"].includes(op)) {
       const hints = {
+        prove:"Restore one small backed-up file end to end: download, decrypt, check its checksum and write it to the restore folder. The result appears under Backup health.",
         scrub:"Download and verify the next "+Math.max(1,prefs().scrub_files)+" objects. This can use significant bandwidth.",
         repair:"Check up to 32 flagged versions. Reuse verified copies or queue replacements from matching local files. Refresh recovery kits after repair.",
         audit:

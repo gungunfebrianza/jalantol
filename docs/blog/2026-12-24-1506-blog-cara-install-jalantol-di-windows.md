@@ -571,6 +571,8 @@ Pepatah para admin sistem: ***backup yang belum pernah di-restore belum terbukti
 2. Buka folder restore di File Explorer dan pastikan filenya bisa dibuka dengan normal.
 3. Coba juga **Recovery → Verify contents**. Fitur ini mengunduh sebagian backup sungguhan dari Drive dan memverifikasinya tanpa menyimpan salinannya.
 
+> 📚 Ingin lebih dalam, termasuk enkripsi, jadwal malam, recovery kit, dan cara memulihkan semuanya di laptop baru? Baca [Backup Google Drive dan restore setelah laptop hilang](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md).
+
 ### 12.7 Tray dan menutup aplikasi
 
 - Menutup jendela desktop **tidak menghentikan backup**. Aplikasi bersembunyi ke **system tray**, di pojok kanan bawah dekat jam. Klik tanda ^ kalau ikonnya tidak terlihat.

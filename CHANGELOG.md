@@ -3,6 +3,16 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## Unreleased
+
+### Test restore from the dashboard
+
+- **Recovery** has a **Test restore** button. It restores one small verified
+  file end to end (download, decrypt, checksum, write to the restore folder)
+  and records the result under **Backup health**, replacing "Never proven".
+  Before, only the optional monthly check could record a proven restore.
+  Paired devices need restore permission to run it.
+
 ## 0.8.1
 
 ### Downloads for every platform

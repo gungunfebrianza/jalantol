@@ -365,6 +365,7 @@ Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian
 
 - [Cara install Jalantol di Windows](docs/blog/2026-12-24-1506-blog-cara-install-jalantol-di-windows.md): download, verify, share a folder, open it on a phone and set up Drive backups.
 - [Sync hasil training dari DGX Spark ke Windows](docs/blog/2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md): install on a Spark, pull checkpoints to a PC, delta updates, hourly sync and sending datasets back.
+- [Backup Google Drive dan restore setelah laptop hilang](docs/blog/2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md): keys, encrypted backups, nightly schedules, test restores, snapshot compare, recovery kits and restoring on a new laptop.
 - [Setup and recovery guide](docs/drive/README.md) for Google Drive (in English).
 
 ## Troubleshooting

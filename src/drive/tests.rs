@@ -1029,6 +1029,31 @@ fn offline_recovery_authenticates_before_publishing() -> Result<()> {
 }
 
 #[test]
+fn test_restore_records_proof_on_demand() -> Result<()> {
+    let (_tmp, h, _data) = fixture(true);
+    assert!(h.extras(&json!({"op":"prove"})).is_err());
+    fs::write(h.root.join("small.txt"), b"proof")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    h.extras(&json!({"op":"prove"}))?;
+    let mut proof = None;
+    for _ in 0..500 {
+        proof = h.config("proven")?;
+        if proof.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let proof: Value = serde_json::from_str(&proof.context("no proof recorded")?)?;
+    assert_eq!(proof["ok"], true, "{proof}");
+    assert_eq!(proof["path"], "small.txt");
+    // A paired device may run it with restore access only.
+    assert!(security::allowed("restore", "prove"));
+    assert!(!security::allowed("browse,upload", "prove"));
+    Ok(())
+}
+
+#[test]
 fn vault_authentication() -> Result<()> {
     let c = auth::seal(&[3; 32], b"test", "a")?;
     assert!(auth::unseal(&[3; 32], &c, "b").is_err());
@@ -1039,7 +1064,13 @@ fn vault_authentication() -> Result<()> {
 #[test]
 #[ignore = "local browser acceptance fixture with an isolated fake Drive"]
 fn dashboard_fixture() {
-    let (_dir, h, _data) = fixture(false);
+    // Documentation captures can ask for an encrypted catalog and more time.
+    let encrypted = std::env::var_os("JALANTOL_FIXTURE_ENCRYPTED").is_some();
+    let seconds = std::env::var("JALANTOL_FIXTURE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(90);
+    let (_dir, h, _data) = fixture(encrypted);
     fs::create_dir(h.root.join("Footage")).unwrap();
     fs::write(
         h.root.join("Footage").join("Sunrise.mov"),
@@ -1048,11 +1079,16 @@ fn dashboard_fixture() {
     .unwrap();
     fs::write(h.root.join("Notes.txt"), b"example").unwrap();
     let (l, url) = listener();
+    println!("Test source {}", h.root.display());
+    println!("Test restore {}", h.restore.display());
     println!("Test dashboard {url}");
     h.start();
     runtime().block_on(async {
-        let _ =
-            tokio::time::timeout(Duration::from_secs(90), web::serve(l, "demo".into(), h)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(seconds),
+            web::serve(l, "demo".into(), h),
+        )
+        .await;
     });
 }
 
