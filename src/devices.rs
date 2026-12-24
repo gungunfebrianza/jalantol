@@ -3,7 +3,6 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, SocketAddrV4},
-    process::Command,
 };
 
 #[derive(Deserialize)]
@@ -41,7 +40,7 @@ impl Device {
 }
 
 fn discover() -> Result<Vec<Device>> {
-    let output = Command::new("tailscale")
+    let output = crate::child::command("tailscale")
         .args(["status", "--json"])
         .output()
         .context("install the tailscale CLI for device names, or use an IPv4 address")?;

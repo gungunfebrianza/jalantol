@@ -1,3 +1,4 @@
+mod child;
 mod client;
 mod devices;
 #[cfg(feature = "drive")]
@@ -9,7 +10,7 @@ mod tray;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use std::{io, net::Ipv4Addr, path::PathBuf, process::Command};
+use std::{io, net::Ipv4Addr, path::PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -99,7 +100,7 @@ fn check_ip(ip: Ipv4Addr) -> Result<()> {
 }
 
 fn tailscale_ip() -> Result<Ipv4Addr> {
-    let out = Command::new("tailscale")
+    let out = child::command("tailscale")
         .args(["ip", "-4"])
         .output()
         .context("install the tailscale CLI or specify --bind YOUR_TAILSCALE_IP")?;

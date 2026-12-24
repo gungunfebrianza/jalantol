@@ -22,7 +22,7 @@ static CAPTURED: std::sync::OnceLock<std::collections::BTreeMap<String, Zeroizin
     std::sync::OnceLock::new();
 
 pub(super) fn secret_name(name: &str) -> bool {
-    name.starts_with("JALANTOL_") && (name.ends_with("_KEY") || name.contains("_KEY_"))
+    crate::child::secret(name)
 }
 
 /// Moves every `JALANTOL_*_KEY*` variable into process memory and removes it from

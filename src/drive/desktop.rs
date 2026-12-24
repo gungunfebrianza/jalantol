@@ -4,17 +4,14 @@ use std::process::Command;
 /// Every helper process starts here: no console window, and no secret from
 /// this process's environment (they are removed at startup; this is the backstop).
 pub(super) fn command(name: &str) -> Command {
-    let mut c = Command::new(name);
-    for (k, _) in std::env::vars_os() {
-        if k.to_str().is_some_and(auth::secret_name) {
-            c.env_remove(k);
-        }
-    }
+    let c = crate::child::command(name);
     #[cfg(windows)]
-    {
+    let c = {
         use std::os::windows::process::CommandExt;
+        let mut c = c;
         c.creation_flags(0x08000000);
-    }
+        c
+    };
     c
 }
 /// Reaps a dialog process in the background so it never lingers as a zombie.

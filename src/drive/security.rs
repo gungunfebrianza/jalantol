@@ -91,7 +91,7 @@ pub(super) fn verify_user() -> Result<()> {
 
 #[cfg(not(test))]
 pub(super) fn verify_user() -> Result<()> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     #[cfg(windows)]
     let mut c = {
         use std::os::windows::process::CommandExt;
@@ -99,7 +99,7 @@ pub(super) fn verify_user() -> Result<()> {
             std::env::var_os("SystemRoot").context("Windows system directory unavailable")?,
         )
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut cmd = Command::new(path);
+        let mut cmd = crate::child::command(path);
         cmd.creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -114,13 +114,13 @@ exit 1"#]);
     };
     #[cfg(target_os = "macos")]
     let mut c = {
-        let mut cmd = Command::new("/usr/bin/osascript");
+        let mut cmd = crate::child::command("/usr/bin/osascript");
         cmd.args(["-e",r#"do shell script "/usr/bin/true" with administrator privileges with prompt "Authorize Jalantol""#]);
         cmd
     };
     #[cfg(not(any(windows, target_os = "macos")))]
     let mut c = {
-        let mut cmd = Command::new("/usr/bin/pkcheck");
+        let mut cmd = crate::child::command("/usr/bin/pkcheck");
         cmd.args([
             "--action-id",
             "org.jalantol.sensitive",

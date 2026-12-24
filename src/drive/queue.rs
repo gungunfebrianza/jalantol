@@ -92,7 +92,7 @@ fn power_hold(p: &Prefs) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
         if p.battery
-            && std::process::Command::new("pmset")
+            && crate::child::command("pmset")
                 .args(["-g", "batt"])
                 .output()
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"))
@@ -100,7 +100,7 @@ fn power_hold(p: &Prefs) -> Option<&'static str> {
             return Some("On battery");
         }
         if p.metered
-            && std::process::Command::new("scutil")
+            && crate::child::command("scutil")
                 .arg("--nwi")
                 .output()
                 .is_ok_and(|o| {
@@ -127,7 +127,7 @@ fn power_hold(p: &Prefs) -> Option<&'static str> {
             return Some("On battery");
         }
         if p.metered
-            && std::process::Command::new("nmcli")
+            && crate::child::command("nmcli")
                 .args(["-g", "GENERAL.METERED", "device", "show"])
                 .env("LC_ALL", "C")
                 .output()

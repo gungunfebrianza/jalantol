@@ -151,17 +151,33 @@ impl Hub {
     }
 
     pub(super) fn publish_bridge(&self, port: u16) -> Result<()> {
-        let secret = hex::encode(auth::random::<32>()?);
+        // Serialized straight from borrowed fields: a `json!` value would keep
+        // its own copy of the secret that is freed without being wiped.
+        #[derive(Serialize)]
+        struct Published<'a> {
+            version: u8,
+            port: u16,
+            root: &'a std::path::Path,
+            secret: &'a str,
+        }
+        let raw = zeroize::Zeroizing::new(auth::random::<32>()?);
+        let secret = zeroize::Zeroizing::new(hex::encode(raw.as_slice()));
+        drop(raw);
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(
             &mut tmp,
-            &json!({"version":1,"port":port,"root":self.root,"secret":secret}),
+            &Published {
+                version: 1,
+                port,
+                root: &self.root,
+                secret: &secret,
+            },
         )?;
         tmp.flush()?;
         self.runtime
             .bridge
             .secret
-            .set(zeroize::Zeroizing::new(secret))
+            .set(secret)
             .map_err(|_| anyhow::anyhow!("Bridge already running"))?;
         catalog::persist_durable(tmp, &self.dir.join("baper-agent.json"))?;
         Ok(())
