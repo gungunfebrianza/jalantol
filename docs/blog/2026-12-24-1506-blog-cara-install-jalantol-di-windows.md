@@ -428,7 +428,7 @@ Kalau di laptop kedua juga terpasang Jalantol, kamu bisa bekerja tanpa browser. 
 .\jalantol.exe sync studio-pc D:\Salinan             # jalankan sinkronisasi
 ```
 
-Terminal akan menanyakan access key. Perhatikan bahwa path di sisi remote memakai **garis miring biasa** (`/`). Secara default `sync` hanya **menambah** file yang belum ada, tidak menimpa, dan **tidak pernah menghapus**. Untuk opsi lain seperti `--replace`, `--push`, `--two-way`, dan `--every`, baca bagian *Folder sync* di README.
+Terminal akan menanyakan access key. Perhatikan bahwa path di sisi remote memakai **garis miring biasa** (`/`). Secara default `sync` hanya **menambah** file yang belum ada, tidak menimpa, dan **tidak pernah menghapus**. Untuk opsi lain seperti `--replace`, `--push`, `--two-way`, dan `--every`, baca bagian *Folder sync* di README. Contoh lengkapnya, dari DGX Spark ke PC Windows, ada di artikel [Memindahkan Hasil Training dari DGX Spark ke PC Windows dengan jalantol sync](2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md).
 
 ### 11.6 Tanpa terminal: share dari aplikasi desktop
 
