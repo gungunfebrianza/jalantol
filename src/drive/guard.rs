@@ -1,7 +1,11 @@
 //! Holds an upload that looks like ransomware at work: most of a folder
-//! changed at once, or files whose contents no longer match their type. The
-//! last good snapshot stays the newest until someone looks and lets it go.
+//! changed at once or within a day, files whose contents no longer match
+//! their type or now look encrypted, or the same ransom note in several
+//! folders. The last good snapshot stays the newest until someone looks and
+//! lets it go.
 use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A folder smaller than this is never held for changing all at once.
 pub const MIN_FILES: u64 = 5;
@@ -9,6 +13,80 @@ pub const MIN_FILES: u64 = 5;
 pub const MISMATCHED: u64 = 3;
 /// How long "Upload anyway" lets a held folder through.
 const ALLOW_SECONDS: i64 = 3600;
+/// Changes are added up over a day, so ransomware that encrypts a little each
+/// night is still seen; files that stopped looking like their type, over a week.
+const DAY: i64 = 86_400;
+const WEEK: i64 = 7 * DAY;
+/// Changed paths remembered per folder; past this the folder is all but
+/// rewritten anyway.
+const REMEMBERED: usize = 20_000;
+/// Bytes read from the start of a changed file of an unknown type, and the
+/// fewest worth judging.
+pub const SAMPLE: usize = 4096;
+pub const SAMPLE_MIN: u64 = 1024;
+
+/// How closely a folder is watched, chosen per upload folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Normal,
+    Strict,
+    Off,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "normal" | "" => Mode::Normal,
+            "strict" => Mode::Strict,
+            "off" => Mode::Off,
+            _ => bail!("the ransomware guard is normal, strict or off"),
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Normal => "normal",
+            Mode::Strict => "strict",
+            Mode::Off => "off",
+        }
+    }
+    /// (smallest folder, share of it as 1/n, files of the wrong type,
+    /// folders with the same note, smallest folder for the day's total)
+    fn limits(self) -> (u64, u64, u64, usize, u64) {
+        match self {
+            Mode::Strict => (3, 4, 1, 1, 5),
+            _ => (MIN_FILES, 2, MISMATCHED, 3, 20),
+        }
+    }
+}
+
+/// "1 file looks", "3 files look".
+fn says(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 file {one}")
+    } else {
+        format!("{n} files {many}")
+    }
+}
+
+fn path_key(path: &str) -> String {
+    hex::encode(&Sha256::digest(path.as_bytes())[..8])
+}
+
+/// Words ransom notes are named with, in English and Indonesian.
+const NOTE_WORDS: &[&str] = &[
+    "decrypt", "encrypt", "ransom", "recover", "restore", "unlock", "readme", "read_me", "read-me",
+    "how_to", "how-to", "howto", "baca-ini", "baca_ini", "pulihkan", "tebusan",
+];
+
+/// Whether a new file is named like a ransom note.
+fn note_like(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    ["txt", "html", "htm", "hta", "rtf", "url"].contains(&ext)
+        && NOTE_WORDS.iter().any(|w| stem.contains(w))
+}
 
 /// What a scan saw, for the guard.
 #[derive(Default, Clone, Debug)]
@@ -23,20 +101,45 @@ pub struct Signals {
     pub reverted: u64,
     /// Changed files whose first bytes no longer match their extension.
     pub mismatched: u64,
+    /// Changed files of other types whose first bytes now look random, as
+    /// encrypted data does.
+    pub scrambled: u64,
     /// Files the scan left out this time (excluded, busy, still being written).
     pub skipped: u64,
     /// Only some paths were scanned (a watch delta): removals are unknown.
     pub partial: bool,
     typed: Vec<String>,
     edited: Vec<String>,
+    /// Keys of every changed path, and of those that look wrong, for the
+    /// day's and the week's totals.
+    changed_keys: Vec<String>,
+    typed_keys: Vec<String>,
+    /// New files named like ransom notes: name -> folders.
+    notes: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Signals {
     /// Counts a file that will be uploaded: `changed` if it has an earlier
-    /// version, `reverted` if its contents match one of its earlier versions.
-    pub fn note(&mut self, path: &str, changed: bool, mismatched: bool, reverted: bool) {
+    /// version, `reverted` if its contents match one of its earlier versions;
+    /// `mismatched` if it no longer looks like its type, `scrambled` if a file
+    /// of another type now looks encrypted.
+    pub fn note(
+        &mut self,
+        path: &str,
+        changed: bool,
+        mismatched: bool,
+        scrambled: bool,
+        reverted: bool,
+    ) {
         if !changed {
             self.added += 1;
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            if note_like(name) && (self.notes.len() < 64 || self.notes.contains_key(name)) {
+                self.notes
+                    .entry(name.to_owned())
+                    .or_default()
+                    .insert(folder.to_owned());
+            }
             return;
         }
         if reverted {
@@ -44,14 +147,29 @@ impl Signals {
             return;
         }
         self.changed += 1;
-        if mismatched {
-            self.mismatched += 1;
+        if self.changed_keys.len() < REMEMBERED {
+            self.changed_keys.push(path_key(path));
+        }
+        if mismatched || scrambled {
+            if mismatched {
+                self.mismatched += 1;
+            } else {
+                self.scrambled += 1;
+            }
+            self.typed_keys.push(path_key(path));
             if self.typed.len() < 5 {
                 self.typed.push(path.to_owned());
             }
         } else if self.edited.len() < 5 {
             self.edited.push(path.to_owned());
         }
+    }
+    /// The note name found in the most folders, and those folders' count.
+    fn spread_note(&self) -> Option<(&str, usize)> {
+        self.notes
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.len()))
+            .max_by_key(|(_, n)| *n)
     }
     /// A few changed files, those that no longer look like their type first.
     pub fn examples(&self) -> Vec<String> {
@@ -104,6 +222,48 @@ pub fn looks_wrong(path: &str, head: &[u8]) -> bool {
 /// Bytes `looks_wrong` reads from the start of a file.
 pub const HEAD: usize = 16;
 
+/// Types whose contents look random when healthy: compressed or already
+/// encrypted. A changed file of one of these is never judged by its bytes.
+const DENSE: &[&str] = &[
+    "zip", "7z", "rar", "gz", "tgz", "xz", "bz2", "zst", "lz4", "br", "cab", "iso", "dmg", "jpg",
+    "jpeg", "png", "gif", "webp", "avif", "heic", "heif", "jxl", "mp3", "m4a", "aac", "ogg",
+    "opus", "flac", "wma", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "3gp", "docx",
+    "xlsx", "pptx", "odt", "ods", "odp", "epub", "jar", "apk", "ipa", "whl", "pdf", "gpg", "pgp",
+    "age", "enc", "kdbx", "jtkit", "aes", "vc", "hc", "tc", "bin", "dat", "pak", "npz", "pt",
+    "pth", "ckpt", "msi", "pack", "idx", "crypt", "p12", "pfx",
+];
+
+/// Whether a changed file of this type is worth judging by `looks_random`.
+pub fn sampled_type(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(stem, e)| {
+            let e = e.to_ascii_lowercase();
+            !stem.is_empty() && magic(&e).is_none() && !DENSE.contains(&e.as_str())
+        })
+}
+
+/// Whether bytes look like random data, as encrypted contents do: every byte
+/// value about equally common (chi-square against uniform). Text, tables and
+/// the headers of structured formats are far from uniform.
+pub fn looks_random(bytes: &[u8]) -> bool {
+    if (bytes.len() as u64) < SAMPLE_MIN {
+        return false;
+    }
+    let mut counts = [0u32; 256];
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let expected = bytes.len() as f64 / 256.0;
+    let chi: f64 = counts
+        .iter()
+        .map(|&c| (c as f64 - expected).powi(2) / expected)
+        .sum();
+    // Uniform data scores about 255, give or take 23.
+    chi < 400.0
+}
+
 /// Whether `looks_wrong` can say anything about this path.
 pub fn checked_type(path: &str) -> bool {
     path.rsplit('/')
@@ -130,8 +290,93 @@ impl Hub {
             .unwrap_or(0))
     }
 
+    /// How closely this folder is watched.
+    pub(super) fn guard_mode(&self, source: &str, dest: &str) -> Result<Mode> {
+        Mode::parse(
+            &self
+                .config(&format!("guard_mode:{}", json!([source, dest])))?
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn set_guard_mode(&self, source: &str, dest: &str, mode: Mode) -> Result<()> {
+        if mode == self.guard_mode(source, dest)? {
+            return Ok(());
+        }
+        let k = format!("guard_mode:{}", json!([source, dest]));
+        if mode == Mode::Normal {
+            self.db().execute("DELETE FROM meta WHERE k=?", [&k])?;
+        } else {
+            self.set(&k, mode.name())?;
+        }
+        if mode == Mode::Off {
+            self.release(source, dest)?;
+        }
+        self.log(
+            "guard",
+            &format!("Ransomware guard {} for {dest} {source}", mode.name()),
+        );
+        Ok(())
+    }
+
+    /// Changed paths of earlier uploads of this folder: (changed within a
+    /// day, wrong type within a week), as path key -> when.
+    fn seen(
+        &self,
+        source: &str,
+        dest: &str,
+    ) -> Result<(BTreeMap<String, i64>, BTreeMap<String, i64>)> {
+        let v: Value = self
+            .config(&format!("guard_seen:{}", json!([source, dest])))?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let read = |field: &str, age: i64| -> BTreeMap<String, i64> {
+            v[field]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, t)| Some((k.clone(), t.as_i64()?)))
+                        .filter(|(_, t)| now() - t < age)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Ok((read("changed", DAY), read("typed", WEEK)))
+    }
+
+    /// Adds an upload that went through to the day's and the week's totals,
+    /// or forgets them after Upload anyway.
+    fn remember(&self, source: &str, dest: &str, s: &Signals, forget: bool) -> Result<()> {
+        let k = format!("guard_seen:{}", json!([source, dest]));
+        if forget {
+            self.db().execute("DELETE FROM meta WHERE k=?", [&k])?;
+            return Ok(());
+        }
+        if s.changed_keys.is_empty() && s.typed_keys.is_empty() {
+            return Ok(());
+        }
+        let (mut changed, mut typed) = self.seen(source, dest)?;
+        let t = now();
+        for key in &s.changed_keys {
+            if changed.len() < REMEMBERED {
+                changed.insert(key.clone(), t);
+            }
+        }
+        for key in &s.typed_keys {
+            if typed.len() < REMEMBERED {
+                typed.insert(key.clone(), t);
+            }
+        }
+        self.set(&k, &json!({"changed": changed, "typed": typed}).to_string())
+    }
+
     /// Why this upload should wait for a person, or None.
     pub(super) fn guard(&self, source: &str, dest: &str, s: &Signals) -> Result<Option<Value>> {
+        let mode = self.guard_mode(source, dest)?;
+        if mode == Mode::Off {
+            return Ok(None);
+        }
+        let (least, share, wrong_files, note_folders, day_least) = mode.limits();
         let previous = self.previous_files(source, dest)?;
         // Files of the last snapshot that are gone: renamed by ransomware to
         // `.locked` and the like, or deleted.
@@ -142,9 +387,21 @@ impl Hub {
         };
         // A rename shows as one file removed and one added.
         let disturbed = s.changed + removed.min(s.added);
-        let mass = previous >= MIN_FILES && disturbed >= MIN_FILES && disturbed * 2 >= previous;
-        let typed = s.mismatched >= MISMATCHED;
-        if !(mass || typed) {
+        let mass = previous >= least && disturbed >= least && disturbed * share >= previous;
+        // The day's and the week's totals, this upload included.
+        let (mut day, mut week) = self.seen(source, dest)?;
+        day.extend(s.changed_keys.iter().map(|k| (k.clone(), 0)));
+        week.extend(s.typed_keys.iter().map(|k| (k.clone(), 0)));
+        let (day, week) = (day.len() as u64, week.len() as u64);
+        let daily = !mass
+            && day > s.changed
+            && previous >= day_least
+            && day >= day_least
+            && day * share >= previous;
+        let wrong_now = s.mismatched + s.scrambled;
+        let typed = wrong_now >= wrong_files || (week > wrong_now && week >= wrong_files);
+        let note = s.spread_note().filter(|(_, n)| *n >= note_folders);
+        if !(mass || daily || typed || note.is_some()) {
             return Ok(None);
         }
         let mut why = vec![];
@@ -153,10 +410,38 @@ impl Hub {
                 "{disturbed} of the {previous} files in the last backup changed or were renamed at once"
             ));
         }
-        if typed {
+        if daily {
             why.push(format!(
-                "{} files no longer look like their type",
-                s.mismatched
+                "{day} of the {previous} files in the last backup changed within a day"
+            ));
+        }
+        if typed {
+            if s.mismatched > 0 {
+                why.push(says(
+                    s.mismatched,
+                    "no longer looks like its type",
+                    "no longer look like their type",
+                ));
+            }
+            if s.scrambled > 0 {
+                why.push(says(
+                    s.scrambled,
+                    "now looks encrypted",
+                    "now look encrypted",
+                ));
+            }
+            if week > wrong_now {
+                why.push(says(
+                    week,
+                    "stopped looking like its type this week",
+                    "stopped looking like their type this week",
+                ));
+            }
+        }
+        if let Some((name, folders)) = note {
+            why.push(format!(
+                "a new file named {name} appeared in {folders} folder{}",
+                if folders == 1 { "" } else { "s" }
             ));
         }
         Ok(Some(json!({
@@ -168,6 +453,7 @@ impl Hub {
             "added": s.added,
             "removed": removed,
             "mismatched": s.mismatched,
+            "scrambled": s.scrambled,
             "examples": s.examples(),
             "reason": why.join("; "),
         })))
@@ -232,16 +518,38 @@ impl Hub {
         Ok(fresh)
     }
 
+    /// Changes the list of held uploads under one lock of the catalog, so two
+    /// folders held or released at the same moment both keep their change.
+    fn update_holds<T>(&self, f: impl FnOnce(&mut Vec<Value>) -> (bool, T)) -> Result<T> {
+        let db = self.db();
+        let mut all = db
+            .query_row("SELECT v FROM meta WHERE k='guard'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|v| serde_json::from_str::<Vec<Value>>(&v).ok())
+            .unwrap_or_default();
+        let (changed, out) = f(&mut all);
+        if changed {
+            db.execute(
+                "INSERT OR REPLACE INTO meta VALUES('guard',?)",
+                [Value::Array(all).to_string()],
+            )?;
+        }
+        Ok(out)
+    }
+
     /// Records a held upload so the dashboard and the alerts show it. A
     /// schedule retries every few minutes: it is logged once, not each time.
     pub(super) fn hold(&self, hold: &Value) -> Result<()> {
-        let mut all = self.holds()?;
-        let again = all
-            .iter()
-            .any(|h| h["source"] == hold["source"] && h["dest"] == hold["dest"]);
-        all.retain(|h| h["source"] != hold["source"] || h["dest"] != hold["dest"]);
-        all.push(hold.clone());
-        self.set("guard", &Value::Array(all).to_string())?;
+        let again = self.update_holds(|all| {
+            let again = all
+                .iter()
+                .any(|h| h["source"] == hold["source"] && h["dest"] == hold["dest"]);
+            all.retain(|h| h["source"] != hold["source"] || h["dest"] != hold["dest"]);
+            all.push(hold.clone());
+            (true, again)
+        })?;
         if !again {
             self.log("guard", &Self::held_text(hold));
         }
@@ -265,11 +573,19 @@ impl Hub {
             return Ok(());
         }
         match self.guard(source, dest, &p.signals)? {
-            Some(hold) if !self.take_allowance(source, dest)? => {
-                self.hold(&hold)?;
-                bail!(Self::held_text(&hold))
+            Some(hold) => {
+                if !self.take_allowance(source, dest)? {
+                    self.hold(&hold)?;
+                    bail!(Self::held_text(&hold))
+                }
+                // Someone looked: today's changes no longer count against it.
+                self.remember(source, dest, &p.signals, true)?;
+                self.release(source, dest)
             }
-            _ => self.release(source, dest),
+            None => {
+                self.remember(source, dest, &p.signals, false)?;
+                self.release(source, dest)
+            }
         }
     }
 
@@ -283,13 +599,11 @@ impl Hub {
 
     /// A folder that uploads normally again is no longer held.
     pub(super) fn release(&self, source: &str, dest: &str) -> Result<()> {
-        let mut all = self.holds()?;
-        let before = all.len();
-        all.retain(|h| h["source"] != source || h["dest"] != dest);
-        if all.len() != before {
-            self.set("guard", &Value::Array(all).to_string())?;
-        }
-        Ok(())
+        self.update_holds(|all| {
+            let before = all.len();
+            all.retain(|h| h["source"] != source || h["dest"] != dest);
+            (all.len() != before, ())
+        })
     }
 }
 

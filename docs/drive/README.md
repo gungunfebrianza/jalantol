@@ -210,7 +210,23 @@ Without a kit, sign in and restore the newest copy of every file a device upload
 ./jalantol drive restore-drive --device studio --before 2026-12-20 --compare ./Documents
 ```
 
-An upload in which half or more of a folder's files changed or were renamed at once, or in which three changed files no longer look like their type, is held as possible ransomware: the last snapshot stays the newest and the dashboard shows why, with examples, until someone chooses **Upload anyway**. Putting files back to an earlier version is never held. Backup copies moved to the Drive Trash or deleted outside Jalantol are logged and counted in Recovery until they are restored from the Trash, which keeps them for 30 days.
+An upload is held as possible ransomware when:
+
+- half or more of a folder's files (at least 5) changed or were renamed at once, or half or more of a folder of at least 20 files changed within a day;
+- three changed files no longer look like their type (a `.docx` that is not a zip, a `.jpg` without its JPEG header), or changed files of other types now look encrypted (the first 4 KiB as uniform as random data), counted at once or over a week;
+- a new file named like a ransom note (`HOW_TO_DECRYPT.txt`, `_readme.txt`, `BACA-INI.txt`) appears in three folders.
+
+The last snapshot stays the newest. The dashboard shows why, with examples, in Overview, Backups, Schedules and Alerts, and a desktop notification pops up, until someone chooses **Upload anyway**, which lets the next upload of that folder through once within an hour. Putting files back to an earlier version is never held. The upload dialog sets each folder's guard: **Normal**, **Strict** (a quarter of the files, one wrong-typed file, one note) or **Off** for folders an app rewrites whole.
+
+On a headless machine:
+
+```
+./jalantol drive status --device studio --check   # exit code 6 when something needs attention
+./jalantol drive holds --device studio            # what is held, and why
+./jalantol drive holds --device studio --allow Archive
+```
+
+Backup copies moved to the Drive Trash or deleted outside Jalantol are logged, counted in Recovery and announced by a notification until they are restored from the Trash, which keeps them for 30 days. `--timeline` also counts files that came back under a longer name (`a.docx.locked`), and `--compare --quick` checks names and sizes without downloading anything.
 
 Every upload records the path it was made for, so an object renamed or moved in the Drive website is listed as failed rather than restored under its new name. A path that reuses another path's object leaves a zero-byte `.jtref` marker in its own folder; keep those markers. Objects uploaded before 0.8.2 carry no path record and are restored by their current name.
 

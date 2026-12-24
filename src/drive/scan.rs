@@ -156,13 +156,22 @@ fn shards(
     Ok(true)
 }
 
-/// When a scan began, in Unix milliseconds, never the same twice in a process.
-fn run_id() -> i64 {
+/// Identifies a scan: its start in Unix milliseconds times 1000, plus a salt
+/// drawn once per program. Never the same twice in a program, and two programs
+/// (the desktop app beside the CLI) differ unless their salts match.
+pub(super) fn run_id() -> i64 {
     static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-    let now = chrono::Utc::now().timestamp_millis();
+    static SALT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let salt = *SALT.get_or_init(|| {
+        auth::random::<2>().map_or(std::process::id() as i64 % 1000, |b| {
+            i64::from(u16::from_le_bytes(b)) % 1000
+        })
+    });
+    let now = chrono::Utc::now().timestamp_millis() * 1000 + salt;
     let mut last = LAST.load(Ordering::Relaxed);
     loop {
-        let next = now.max(last + 1);
+        // Steps of 1000 keep the salt.
+        let next = now.max(last + 1000);
         match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => return next,
             Err(seen) => last = seen,
@@ -489,7 +498,8 @@ impl Hub {
                                 "file exceeds 5 TB: {}",
                                 j.path
                             );
-                            // A changed file that stopped looking like its type:
+                            // A changed file that stopped looking like its type,
+                            // or one of another type that now looks random:
                             // what encrypting it in place leaves.
                             let wrong = had
                                 && guard::checked_type(&j.path)
@@ -500,9 +510,22 @@ impl Hub {
                                     f.read_exact(&mut head)?;
                                     guard::looks_wrong(&j.path, &head)
                                 };
-                            let back = had && !wrong && self.earlier_version(&j.path, dest, &j.hash)?;
+                            let scrambled = had
+                                && !wrong
+                                && guard::sampled_type(&j.path)
+                                && size >= guard::SAMPLE_MIN
+                                && {
+                                    let mut sample = vec![0u8; size.min(guard::SAMPLE as u64) as usize];
+                                    f.seek(SeekFrom::Start(0))?;
+                                    f.read_exact(&mut sample)?;
+                                    guard::looks_random(&sample)
+                                };
+                            let back = had
+                                && !wrong
+                                && !scrambled
+                                && self.earlier_version(&j.path, dest, &j.hash)?;
                             let mut b = batch.lock().unwrap();
-                            b.signals.note(&j.path, had, wrong, back);
+                            b.signals.note(&j.path, had, wrong, scrambled, back);
                             b.put(j, None)
                         })();
                         if let Err(e) = result {

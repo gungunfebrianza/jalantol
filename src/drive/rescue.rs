@@ -383,24 +383,44 @@ pub fn timeline(google: &google::Google, pick: &Pick) -> Result<String> {
         r.2.insert(rel);
     }
     runs.sort_by_key(|r| r.0);
-    let mut out =
-        String::from("Run started        Files    New  Changed  Restore as before this run\n");
+    let mut out = String::from(
+        "Run started        Files    New  Changed  Renamed  Restore as before this run\n",
+    );
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut last_end: Option<DateTime<Utc>> = None;
     for (start, end, paths) in &runs {
         let changed = paths.iter().filter(|p| seen.contains(*p)).count() as u64;
+        // An earlier file back under a longer name, as `a.docx` becomes
+        // `a.docx.locked` when ransomware encrypts it into a new file.
+        let renamed = paths
+            .iter()
+            .filter(|p| !seen.contains(*p))
+            .filter(|p| {
+                p.rsplit_once('.')
+                    .is_some_and(|(stem, _)| seen.contains(stem))
+            })
+            .count() as u64;
         let known = seen.len() as u64;
-        let flag = if changed >= guard::MIN_FILES && changed * 2 >= known {
-            format!("  <- {changed} of {known} earlier files changed at once")
+        let hit = changed + renamed;
+        let flag = if hit >= guard::MIN_FILES && hit * 2 >= known {
+            format!(
+                "  <- {hit} of {known} earlier files {} at once",
+                match (changed, renamed) {
+                    (_, 0) => "changed",
+                    (0, _) => "renamed",
+                    _ => "changed or renamed",
+                }
+            )
         } else {
             String::new()
         };
         out.push_str(&format!(
-            "{}  {:>5}  {:>5}  {:>7}  --before {}{flag}\n",
+            "{}  {:>5}  {:>5}  {:>7}  {:>7}  --before {}{flag}\n",
             date(start),
             paths.len(),
-            paths.len() as u64 - changed,
+            paths.len() as u64 - changed - renamed,
             changed,
+            renamed,
             before_arg(start, last_end.as_ref())
         ));
         seen.extend(paths.iter().cloned());
@@ -482,6 +502,7 @@ pub fn compare(
     pick: &Pick,
     folder: &Path,
     backup: Option<&[u8; 32]>,
+    quick: bool,
 ) -> Result<String> {
     ensure!(folder.is_dir(), "{} is not a folder", folder.display());
     let root = folder.canonicalize()?;
@@ -505,6 +526,10 @@ pub fn compare(
     let todo: Vec<&Found> = inv.newest.values().collect();
     let results = std::sync::Mutex::new(vec![]);
     let next = AtomicUsize::new(0);
+    // A large backup takes a while: show how far it got, on a terminal only.
+    let progress = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let done = AtomicUsize::new(0);
+    let shown = std::sync::Mutex::new(std::time::Instant::now());
     std::thread::scope(|s| {
         for _ in 0..WORKERS.min(todo.len()) {
             s.spawn(|| {
@@ -528,6 +553,9 @@ pub fn compare(
                                 format!("  ({a} here, {b} in the backup)"),
                             ));
                         }
+                        if quick {
+                            return Ok(("SAME", Some(local), String::new()));
+                        }
                         let ours = file_hash(&path)?;
                         let theirs = match (&f.original, f.encrypted) {
                             (Some(h), false) => h.clone(),
@@ -545,6 +573,17 @@ pub fn compare(
                         ))
                     })();
                     results.lock().unwrap().push((f.rel.clone(), verdict));
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if progress {
+                        let mut last = shown.lock().unwrap();
+                        if last.elapsed() >= Duration::from_secs(1) || n == todo.len() {
+                            eprint!("\rChecked {n} of {} files", todo.len());
+                            if n == todo.len() {
+                                eprintln!();
+                            }
+                            *last = std::time::Instant::now();
+                        }
+                    }
                 }
             });
         }
@@ -589,9 +628,10 @@ pub fn compare(
         ));
     }
     out.push_str(&format!(
-        "{} compared with {}: {same} same, {different} different, {missing} missing{}; {} here {} not in the backup",
+        "{} compared with {}{}: {same} same, {different} different, {missing} missing{}; {} here {} not in the backup",
         files_word(results.len()),
         crate::server::shown(&root),
+        if quick { " by name and size" } else { "" },
         if failed > 0 { format!(", {failed} unchecked") } else { String::new() },
         files_word(extra.len()),
         if extra.len() == 1 { "is" } else { "are" }

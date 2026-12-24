@@ -337,6 +337,11 @@ const state = (j) =>
       : j.state === "uploading"
         ? "Uploading"
         : "Waiting";
+// The ransomware guard's hold on this schedule's folder, if any.
+const heldFor = (j) =>
+  devices
+    .find((d) => d.device === j.device)
+    ?.info?.held?.find((h) => h.dest === j.dest && (h.source || "") === (j.source || ""));
 function row(j) {
   const start = '<div data-id="' + j.id + '" data-device="' + esc(j.device) + '" ';
   const sub = "<small>" + esc(j.device) + " · " + esc(j.dest) + "</small>";
@@ -359,6 +364,7 @@ function row(j) {
       "</small>" +
       message +
       '</div><div class="tools">' +
+      (heldFor(j) ? action("allow", "Upload anyway") : "") +
       action("run", "Run now") +
       action("remove", "Remove", "action") +
       "</div></div>"
@@ -498,7 +504,8 @@ function render() {
   $("number").textContent = queue && !projectQueue ? count : list.length;
   // Skip building rows at all when nothing they show has changed.
   const truncated = queue && devices.some((d) => (projectQueue ? d.jobs?.length === 100 : d.count > 100));
-  const signature = JSON.stringify([tab, filter, view, onlyFav, prefs().paused, [...selected], truncated, list]);
+  const held = scheduled ? devices.map((d) => d.info?.held) : null;
+  const signature = JSON.stringify([tab, filter, view, onlyFav, prefs().paused, [...selected], truncated, list, held]);
   if ($("rows")._jtSignature !== signature) {
     const kind = queue ? "j:" : scheduled ? "s:" : "h:";
     const items = list.map((j) => [kind + idFor(j), row(j)]);
@@ -852,6 +859,20 @@ $("new").onclick = () => {
             ? "<small>Exceeds today’s remaining budget. Some uploads may wait.</small>"
             : "");
         $("preview").insertAdjacentHTML("beforeend", planDetails(res));
+        // Kept per folder: Strict for documents that rarely change, Off for
+        // folders an app rewrites whole (renders, builds).
+        $("preview").insertAdjacentHTML(
+          "beforeend",
+          '<label>Ransomware guard<select id="guardmode">' +
+            [
+              ["normal", "Normal: hold when much changes at once"],
+              ["strict", "Strict: hold on smaller changes too"],
+              ["off", "Off: never hold this folder"],
+            ]
+              .map(([v, t]) => '<option value="' + v + '"' + (res.guard_mode === v ? " selected" : "") + ">" + t + "</option>")
+              .join("") +
+            "</select></label>",
+        );
         if (res.guard) {
           $("preview").insertAdjacentHTML("afterbegin", '<small class="warn">' + esc(res.guard) + "</small>");
           plan.allow = true;
@@ -865,6 +886,7 @@ $("new").onclick = () => {
         $("submit").textContent = res.guard ? "Upload anyway" : when === "once" ? "Queue upload" : "Save schedule";
         return true;
       }
+      if ($("guardmode")) plan.guard = $("guardmode").value;
       await api("queue", plan);
       go(plan.rule === "once" ? "Transfers" : "Schedules");
       notify("Saved on " + plan.device);
@@ -961,6 +983,23 @@ $("rows").onclick = async (e) => {
   if (op === "inspect") {
     inspect(device, +id);
     return;
+  }
+  if (op === "allow") {
+    const s = devices.find((d) => d.device === device)?.schedules?.find((s) => s.id === +id),
+      h = s && heldFor({ ...s, device });
+    if (!h) return refreshSoon();
+    return modal(
+      "Upload anyway",
+      "<p>" +
+        esc(device + " · " + h.dest + (h.source ? " / " + h.source : "")) +
+        " · The files as they are now become the newest snapshot. Earlier snapshots stay, so you can still restore from them.</p>",
+      "Upload anyway",
+      async () => {
+        await api("allow", { device, source: h.source, dest: h.dest });
+        notify("Upload allowed once · " + h.dest + " runs again shortly");
+        refreshSoon();
+      },
+    );
   }
   if (op === "details") {
     const j = devices.find((d) => d.device === device)?.jobs?.find((j) => j.id === +id);

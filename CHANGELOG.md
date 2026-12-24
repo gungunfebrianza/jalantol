@@ -70,9 +70,28 @@ failed on Linux. Everything it had is in 0.8.4.
   folder's files changed or were renamed at once, or three changed files no
   longer look like their type (a `.docx` that is not a zip, a `.jpg` without
   its JPEG header), the upload waits and the last snapshot stays the newest.
-  The upload preview, Overview, Backups, Alerts and the activity log say
-  why, with examples; **Upload anyway** lets it through once. Files put
-  back to an earlier version (a restore) are not counted as changes.
+  The upload preview, Overview, Backups, Schedules, Alerts and the activity
+  log say why, with examples; **Upload anyway** lets it through once. Files
+  put back to an earlier version (a restore) are not counted as changes.
+- The guard also adds up a day: half or more of a folder of 20 files or more
+  changed within a day is held, so ransomware that encrypts a little each
+  night is still caught. Files that stop looking like their type are added
+  up over a week.
+- Changed files of types without a known header (`.csv`, `.txt`,
+  `.safetensors` and the like) count when their first 4 KiB look as uniform
+  as random data, as encrypted contents do. Compressed and already encrypted
+  types are left out.
+- The same new file named like a ransom note (`HOW_TO_DECRYPT.txt`,
+  `_readme.txt`, `BACA-INI.txt`) in three folders holds an upload on its own.
+- Each upload folder's guard is **Normal**, **Strict** or **Off**, chosen in
+  the upload dialog.
+- A desktop notification says when an upload is held or backups were trashed
+  outside Jalantol.
+- `drive status --device NAME` shows held uploads, trashed or deleted backups,
+  failed checks and uploads waiting for review, from the catalog, with no
+  agent running; `--check` exits with code 6 when anything needs attention.
+  `drive holds --device NAME` lists held uploads, and `--allow DEST` does what
+  Upload anyway does, for a machine reached over SSH.
 - **Backups trashed outside Jalantol are reported.** A backup copy moved to
   the Drive Trash or deleted by someone else (or by malware using the
   account) is logged once, with examples, and Recovery counts them until
@@ -80,13 +99,15 @@ failed on Linux. Everything it had is in 0.8.4.
 - `drive restore-drive --timeline` lists the backup runs a device made, how
   many files each one changed, and the `--before` value that restores the
   files as they were before it. A run that changed most files at once is
-  marked. Uploads now record their run, so 0.8.4 groups them exactly; older
-  uploads are grouped by time.
+  marked, and files that came back under a longer name (`a.docx.locked`) are
+  counted as renamed. Uploads now record their run, so 0.8.4 groups them
+  exactly; older uploads are grouped by time.
 - `drive restore-drive --compare FOLDER` says which files in a folder differ
   from the backup, or from the backup as it was `--before` a time, writing
   nothing: point it at a damaged folder to see what was hit, or at a restore
   to prove it. Sizes are compared first; other files are hashed or, when
-  encrypted, downloaded into a hash.
+  encrypted, downloaded into a hash. `--quick` compares names and sizes only,
+  and a progress line shows on a terminal.
 - `sync --max-change PERCENT` stops before writing anything when a run with
   `--replace`, `--push` or `--two-way` would overwrite more than that share
   of the files on one side, so a damaged source cannot spread to a healthy
@@ -125,6 +146,10 @@ failed on Linux. Everything it had is in 0.8.4.
   even when a step fails.
 - A test that checks the message for a closed port no longer fails when
   another test takes the freed port first.
+- The trash alert says "1 backup copy was moved", not "1 backup copies were".
+- Run ids carry a number drawn once per program, so two programs starting an
+  upload in the same millisecond still group apart in `--timeline`; two
+  folders held at the same moment both keep their hold.
 - CI runs `scripts/linux-e2e.sh` (Ubuntu x86-64 and ARM64) and
   `scripts/macos-e2e.sh` against the real systemd user manager and launchd:
   service install, restart, `systemctl stop`, `key save` and a scheduled sync.

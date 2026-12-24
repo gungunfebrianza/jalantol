@@ -91,15 +91,17 @@ Skenario terburuknya: **jadwal backup malam berjalan beberapa menit kemudian**. 
 Sebelum meng-upload, Jalantol membandingkan folder dengan backup terakhir. Upload **ditahan** kalau salah satu dari ini terjadi:
 
 - **Separuh atau lebih file** dari backup terakhir (minimal 5 file) berubah, berganti nama, atau hilang **dalam satu kali jalan**. Pekerjaan sehari-hari jarang mengubah separuh isi folder sekaligus; ransomware selalu begitu.
-- **Tiga file atau lebih tidak lagi cocok dengan jenisnya.** PDF yang tidak dimulai dengan `%PDF`, JPG tanpa tanda JPEG, DOCX atau XLSX yang bukan lagi arsip ZIP, dan seterusnya. Jalantol hanya membaca 16 byte pertama dari file yang berubah, jadi pemeriksaan ini tidak memperlambat backup.
+- **Separuh atau lebih file berubah dalam sehari**, di folder berisi minimal 20 file. Ini untuk ransomware yang sabar, yang mengacak sedikit demi sedikit setiap kali backup berjalan supaya tidak terlihat.
+- **Tiga file atau lebih tidak lagi cocok dengan jenisnya.** PDF yang tidak dimulai dengan `%PDF`, JPG tanpa tanda JPEG, DOCX atau XLSX yang bukan lagi arsip ZIP, dan seterusnya. Jalantol hanya membaca 16 byte pertama dari file yang berubah, jadi pemeriksaan ini tidak memperlambat backup. File yang jenisnya tidak punya tanda seperti itu (`.csv`, `.txt`, file model `.safetensors`) diperiksa dari 4 KiB pertamanya: kalau isinya **seacak data terenkripsi**, file itu ikut dihitung. Jenis yang memang selalu terlihat acak (ZIP, video, file yang sudah terenkripsi) tidak diperiksa dengan cara ini. File yang berubah jenis ini dijumlahkan selama seminggu, jadi satu file per malam pun akhirnya ketahuan.
+- **Catatan tebusan yang sama muncul di tiga folder**, misalnya `HOW_TO_DECRYPT.txt` atau `_readme.txt` yang baru ada di banyak folder sekaligus.
 
 Perubahan yang wajar tidak ditahan: mengedit satu-dua dokumen, menambah foto baru, atau menghapus beberapa file lama. File yang kembali ke isi yang pernah di-backup (misalnya kamu membatalkan perubahan) juga tidak dihitung.
 
 Malam itu, jadwal 01:00 berjalan, dan inilah yang terlihat di tab **Schedules**:
 
-![Tab Schedules: jadwal Entire source studio / Archive daily@01:00 dengan pesan Upload of Archive held: 7 of the 7 files in the last backup changed or were renamed at once; 7 files no longer look like their type, as ransomware does, beserta contoh nama file, The last backup is unchanged](images/2026-12-25-selamat-dari-ransomware/02-jadwal-ditahan.png)
+![Tab Schedules: jadwal Entire source studio / Archive daily@01:00 dengan pesan Upload of Archive held: 7 of the 7 files in the last backup changed or were renamed at once; 7 files no longer look like their type, as ransomware does, beserta contoh nama file, The last backup is unchanged; tombol Upload anyway, Run now dan Remove](images/2026-12-25-selamat-dari-ransomware/02-jadwal-ditahan.png)
 
-*"**Upload of Archive held**: 7 of the 7 files in the last backup changed or were renamed at once; 7 files no longer look like their type, as ransomware does." Tidak ada satu byte pun yang di-upload. **The last backup is unchanged**: snapshot bersih kemarin tetap menjadi snapshot terbaru.*
+*"**Upload of Archive held**: 7 of the 7 files in the last backup changed or were renamed at once; 7 files no longer look like their type, as ransomware does." Tidak ada satu byte pun yang di-upload. **The last backup is unchanged**: snapshot bersih kemarin tetap menjadi snapshot terbaru. Selama ditahan, baris jadwal ini punya tombol **Upload anyway** sendiri.*
 
 Peringatan yang sama muncul paling atas di tab **Overview**, dan dihitung di tombol **Alerts** di kanan atas:
 
@@ -107,10 +109,19 @@ Peringatan yang sama muncul paling atas di tab **Overview**, dan dihitung di tom
 
 *Kartu **Upload held** menyebutkan beberapa contoh file. Saran Jalantol: **buka beberapa file itu**. Kalau rusak, biarkan tetap ditahan dan pulihkan snapshot terakhir. Kalau perubahannya memang ulahmu sendiri, pilih **Upload anyway**.*
 
+Kamu tidak perlu sedang membuka dashboard untuk tahu. Saat sebuah upload ditahan, Jalantol memunculkan **notifikasi desktop** (di Windows, balon di pojok kanan bawah). Di komputer tanpa layar, misalnya DGX Spark yang diakses lewat SSH, ada dua perintah:
+
+```bash
+./jalantol drive status --device spark --check   # kode keluar 6 kalau ada yang perlu dilihat
+./jalantol drive holds --device spark            # upload mana yang ditahan, dan kenapa
+```
+
+`drive status --check` cocok dipasang di cron atau sistem monitoring: kode keluar 6 berarti ada upload yang ditahan, backup yang dibuang dari luar Jalantol, atau versi yang gagal diperiksa.
+
 Beberapa hal penting tentang penahanan ini:
 
 - **Penahanan bertahan.** Jadwal berikutnya akan ditahan lagi selama folder masih terlihat seperti tadi. Kalau kamu sedang liburan seminggu, tujuh malam backup tidak akan menumpuk snapshot teracak.
-- **Upload anyway hanya sekali.** Tombol itu meloloskan **satu** upload berikutnya dari folder itu, dalam satu jam. Setelah itu penjaganya aktif lagi.
+- **Upload anyway hanya sekali.** Tombol itu meloloskan **satu** upload berikutnya dari folder itu, dalam satu jam. Setelah itu penjaganya aktif lagi. Dari terminal, `drive holds --device NAMA --allow Archive` melakukan hal yang sama.
 - **Ada kalanya peringatan ini salah.** Misalnya kamu baru mengonversi semua foto ke format lain, atau memakai aplikasi yang menyimpan ulang semua file sekaligus. Buka beberapa file, dan kalau semuanya baik, **Upload anyway** aman.
 
 > 💡 **Kenapa bukan dihentikan selamanya?** Karena keputusan "ini serangan atau bukan" ada di tanganmu. Jalantol tidak bisa membuka foto dan melihat apakah wajah keluargamu masih ada. Yang bisa ia jamin: tidak ada snapshot teracak yang diam-diam menggeser snapshot bersihmu.
@@ -203,9 +214,9 @@ Kerjakan di **komputer yang bersih**: laptop lain, atau komputer yang sama setel
 .\jalantol.exe drive restore-drive --device studio --timeline
 ```
 
-![Output restore-drive --timeline: dua baris run, yang pertama 7 file baru dengan --before 2026-12-25T03:14:27+07:00, yang kedua 1 file baru dan 7 berubah dengan --before 2026-12-25T03:14:49+07:00 dan tanda <- 7 of 7 earlier files changed at once](images/2026-12-25-selamat-dari-ransomware/07-timeline.png)
+![Output restore-drive --timeline: dua baris run, yang pertama 7 file baru dengan --before 2026-12-25T04:07:00+07:00, yang kedua 1 file baru dan 7 berubah dengan --before 2026-12-25T04:07:23+07:00 dan tanda <- 7 of 7 earlier files changed at once](images/2026-12-25-selamat-dari-ransomware/07-timeline.png)
 
-*Setiap baris adalah satu kali backup ("run"): kapan dimulai, berapa file, berapa yang baru, berapa yang **berubah**. Baris yang mengubah banyak file sekaligus diberi tanda **`<- 7 of 7 earlier files changed at once`**. Kolom terakhir sudah berisi nilai `--before` yang siap disalin: "pulihkan seperti sebelum run ini".*
+*Setiap baris adalah satu kali backup ("run"): kapan dimulai, berapa file, berapa yang baru, berapa yang **berubah**, dan berapa yang **berganti nama** (file lama yang muncul lagi dengan nama lebih panjang, seperti `laporan.docx.locked`). Baris yang mengubah banyak file sekaligus diberi tanda **`<- 7 of 7 earlier files changed at once`**. Kolom terakhir sudah berisi nilai `--before` yang siap disalin: "pulihkan seperti sebelum run ini".*
 
 `--timeline` tidak mengunduh isi file, hanya membaca daftar file di Drive. Aman dicoba berkali-kali. Riwayat yang panjang biasanya terlihat seperti deretan baris kecil (beberapa file berubah setiap malam), lalu tiba-tiba satu baris besar. Baris besar itulah serangannya.
 
@@ -214,25 +225,25 @@ Kerjakan di **komputer yang bersih**: laptop lain, atau komputer yang sama setel
 Sebelum memulihkan, pastikan kamu memilih titik yang benar. `--compare` membandingkan isi backup pada titik itu dengan sebuah folder, tanpa menulis apa pun ke folder itu. Di contoh ini, disk komputer yang terinfeksi dicolokkan ke komputer bersih sebagai **disk kedua** (tanpa menjalankan program apa pun dari disk itu), sehingga foldernya terbaca sebagai `D:\Dokumen Penting`:
 
 ```powershell
-.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T03:14:49+07:00 --compare 'D:\Dokumen Penting'
+.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T04:07:23+07:00 --compare 'D:\Dokumen Penting'
 ```
 
 ![Output restore-drive --before --compare D:\Dokumen Penting: tujuh baris DIFFERENT dengan ukuran di folder dan di backup, satu baris NOT IN BACKUP BACA-INI-UNTUK-MEMULIHKAN-FILE.txt, ringkasan 7 files compared: 0 same, 7 different, 0 missing; 1 file here is not in the backup](images/2026-12-25-selamat-dari-ransomware/08-compare-folder-rusak.png)
 
-*Semua tujuh file **DIFFERENT**: isinya di folder tidak sama dengan backup sebelum serangan. Catatan tebusan **NOT IN BACKUP**, karena ia baru muncul setelahnya. Untuk file yang ukurannya sama, Jalantol membandingkan hash isinya; untuk backup terenkripsi, salinannya diunduh dan didekripsi dulu di memori, tanpa ditulis ke disk.*
+*Semua tujuh file **DIFFERENT**: isinya di folder tidak sama dengan backup sebelum serangan. Folder besar dan terenkripsi? Tambahkan `--quick` untuk membandingkan nama dan ukuran saja, tanpa mengunduh apa pun; perubahan yang tidak mengubah ukuran tidak akan terlihat dengan cara ini. Catatan tebusan **NOT IN BACKUP**, karena ia baru muncul setelahnya. Untuk file yang ukurannya sama, Jalantol membandingkan hash isinya; untuk backup terenkripsi, salinannya diunduh dan didekripsi dulu di memori, tanpa ditulis ke disk.*
 
 ### 7.3 Pulihkan, lalu buktikan
 
 Ganti `--compare` dengan folder tujuan yang **baru**:
 
 ```powershell
-.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T03:14:49+07:00 D:\Pulihan
-.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T03:14:49+07:00 --compare D:\Pulihan
+.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T04:07:23+07:00 D:\Pulihan
+.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T04:07:23+07:00 --compare D:\Pulihan
 ```
 
 ![Output restore-drive --before D:\Pulihan: Restored and verified 7 of 7 files into D:\Pulihan; lalu --compare D:\Pulihan: 7 files compared: 7 same, 0 different, 0 missing; 0 files here are not in the backup](images/2026-12-25-selamat-dari-ransomware/09-restore-sebelum.png)
 
-*`Restored and verified 7 of 7 files`: setiap file diunduh, didekripsi, dan dicocokkan dengan checksum yang dicatat saat upload. Lalu `--compare` yang sama menyatakan **7 same**: folder pulihan identik dengan backup sebelum serangan. Baris `8 versions uploaded from 2026-12-25 03:14 on left out` menjelaskan bahwa versi yang di-upload sejak serangan (tujuh file teracak dan satu catatan) sengaja ditinggalkan.*
+*`Restored and verified 7 of 7 files`: setiap file diunduh, didekripsi, dan dicocokkan dengan checksum yang dicatat saat upload. Lalu `--compare` yang sama menyatakan **7 same**: folder pulihan identik dengan backup sebelum serangan. Baris `8 versions uploaded from 2026-12-25 04:07 on left out` menjelaskan bahwa versi yang di-upload sejak serangan (tujuh file teracak dan satu catatan) sengaja ditinggalkan.*
 
 Folder `D:\Pulihan` harus belum ada; Jalantol tidak pernah menimpa folder yang sudah ada. Koneksi putus di tengah jalan? Jalankan perintah restore yang sama dengan `--resume`. File yang sudah terverifikasi dilewati.
 
@@ -262,7 +273,7 @@ Kalau kamu mengikuti [artikel backup](2026-12-24-2047-blog-backup-google-drive-d
 
 "Restored and verified" berarti file cocok dengan yang dulu di-upload, dan `--compare` di [bagian 7.3](#73-pulihkan-lalu-buktikan) membuktikan folder pulihan sama persis dengan backup. Tapi apakah yang di-upload waktu itu benar-benar file yang sehat?
 
-- **Punya salinan lain dari sebelum serangan**, misalnya di hard disk eksternal? Bandingkan backup dengan salinan itu: `.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T03:14:49+07:00 --compare E:\Arsip-Sebelum`. Semua `same` berarti backup-mu identik dengan salinan yang kamu tahu sehat.
+- **Punya salinan lain dari sebelum serangan**, misalnya di hard disk eksternal? Bandingkan backup dengan salinan itu: `.\jalantol.exe drive restore-drive --device studio --before 2026-12-25T04:07:23+07:00 --compare E:\Arsip-Sebelum`. Semua `same` berarti backup-mu identik dengan salinan yang kamu tahu sehat.
 - **Tidak punya salinan lain?** Cara paling sederhana: **buka beberapa file penting**. Foto tampil, PDF terbaca, dokumen Word terbuka tanpa error. Kalau satu file saja masih rusak, kemungkinan besar titiknya terlalu baru. Lihat `--timeline` lagi, lalu ulangi dengan `--before` yang lebih awal ke folder baru.
 
 ---
@@ -292,9 +303,17 @@ Yang hilang dalam serangan adalah pekerjaan **sejak snapshot bersih terakhir**. 
 
 Ransomware tidak selalu langsung ketahuan. Ada yang mengacak pelan-pelan selama berminggu-minggu. Riwayat yang panjang memberimu titik bersih yang cukup jauh ke belakang. Saat merapikan lewat **Review history**, Jalantol memakai aturan bawaan **30 snapshot harian, 12 mingguan, 12 bulanan**, plus 3 versi terakhir per file. Kalau ragu, jangan merapikan sama sekali: Drive biasanya cukup lega.
 
-### 10.3 Anggap serius kartu Upload held
+### 10.3 Anggap serius kartu Upload held, dan atur penjaganya per folder
 
-Kartu **Upload held** dan angka di **Alerts** adalah tanda paling awal yang akan kamu dapat. Jangan biasakan menekan **Upload anyway** tanpa membuka beberapa file yang disebutkan. Kalau peringatannya sering muncul untuk folder tertentu karena memang begitu cara kerjamu (misalnya folder hasil render yang selalu ditulis ulang semuanya), pertimbangkan memisahkan folder itu dari dokumen penting.
+Kartu **Upload held**, angka di **Alerts**, dan notifikasinya adalah tanda paling awal yang akan kamu dapat. Jangan biasakan menekan **Upload anyway** tanpa membuka beberapa file yang disebutkan.
+
+Setiap folder upload punya pengaturan penjaga sendiri, di bagian bawah pratinjau **New upload**:
+
+![Bagian bawah dialog New upload: daftar file yang akan di-upload dan pilihan Ransomware guard: Normal: hold when much changes at once](images/2026-12-25-selamat-dari-ransomware/04b-pengaturan-penjaga.png)
+
+- **Normal**: aturan di [bagian 3](#3-jalantol-menahan-backup-malam-itu). Cocok untuk kebanyakan folder.
+- **Strict**: menahan perubahan yang lebih kecil: seperempat folder, satu file yang berubah jenis, satu catatan tebusan. Cocok untuk arsip yang hampir tidak pernah berubah, seperti scan dokumen atau foto lama.
+- **Off**: tidak pernah menahan. Hanya untuk folder yang memang selalu ditulis ulang seluruhnya oleh aplikasi, seperti folder hasil render atau build. Lebih baik lagi, pisahkan folder seperti itu dari dokumen penting.
 
 ### 10.4 Buktikan secara rutin bahwa restore berjalan
 
@@ -342,7 +361,7 @@ Backup berversi adalah pertahanan yang kuat, dan penjaga ransomware menambah sat
   - **Trash Google Drive menyimpan file selama 30 hari.** Pulihkan dari Trash sebelum batas itu.
   - **Salinan offline** ([bagian 10.5](#105-simpan-satu-salinan-offline-aturan-3-2-1)) tidak bisa disentuh sama sekali.
   - Setelah serangan, **cabut akses** Jalantol ke Google ([bagian 9](#9-setelah-pulih-bersihkan-dulu-baru-kembalikan)).
-- **Penjaga bisa dilewati.** Ia menahan upload saat separuh folder berubah sekaligus atau saat tiga file atau lebih tidak lagi cocok dengan jenisnya. Ransomware yang sangat sabar, yang mengacak beberapa file setiap malam, bisa lolos dari aturan pertama; file yang jenisnya tidak dikenali Jalantol (misalnya `.txt` atau format aplikasi tertentu) tidak diperiksa aturan kedua. Folder dengan kurang dari 5 file juga tidak diperiksa aturan pertama. Itu sebabnya riwayat panjang ([bagian 10.2](#102-biarkan-riwayat-panjang)) dan `--timeline` tetap penting.
+- **Penjaga bisa dilewati.** Ransomware yang mengacak kurang dari separuh folder per hari, dan hanya file yang jenisnya selalu terlihat acak (ZIP, video, file yang sudah terenkripsi), bisa lolos dari semua aturan. Folder dengan kurang dari 5 file tidak diperiksa aturan "separuh folder". Pemeriksaan "terlihat terenkripsi" hanya membaca 4 KiB pertama, jadi ransomware yang hanya mengacak bagian tengah file tidak terlihat olehnya. Itu sebabnya riwayat panjang ([bagian 10.2](#102-biarkan-riwayat-panjang)) dan `--timeline` tetap penting.
 - **Penjaga tidak menghentikan ransomware.** Ia hanya mencegah file teracak masuk ke backup. File di laptopmu tetap teracak; yang menyelamatkannya adalah snapshot lama.
 - **Pekerjaan sejak backup bersih terakhir hilang.** Jadwal yang lebih sering memperkecil jendela ini, tetapi tidak menghilangkannya.
 - **Enkripsi Jalantol melindungi kerahasiaan, bukan keberadaan.** Backup terenkripsi tidak bisa dibaca Google atau siapa pun tanpa kuncimu. Itu melindungimu dari ransomware yang **mengancam menyebarkan data**, selama kuncinya tidak ikut dicuri dari komputer. Enkripsi tidak mencegah file dihapus.
@@ -353,6 +372,12 @@ Backup berversi adalah pertahanan yang kuat, dan penjaga ransomware menambah sat
 
 **Upload saya ditahan, padahal saya yang mengubah semua file.**
 Itu wajar setelah, misalnya, mengonversi semua foto atau mengganti nama banyak file sekaligus. Buka beberapa file yang disebutkan; kalau semuanya baik, klik **Upload anyway** di kartu **Upload held** (atau di pratinjau **New upload**). Satu upload berikutnya lolos, lalu penjaganya aktif lagi.
+
+**Folder hasil render atau build selalu ditahan.**
+Itu wajar: aplikasinya menulis ulang semua file setiap kali. Atur **Ransomware guard** folder itu ke **Off** di dialog **New upload** ([bagian 10.3](#103-anggap-serius-kartu-upload-held-dan-atur-penjaganya-per-folder)), atau pisahkan folder itu dari dokumen penting.
+
+**`drive status --check` keluar dengan kode 6.**
+Ada yang perlu dilihat; baris `To do:` di outputnya menyebutkan apa. Kode 6 bukan error: perintahnya berhasil membaca katalog dan menemukan sesuatu, misalnya upload yang ditahan.
 
 **Kartu Upload held tidak mau hilang.**
 Kartu itu hilang setelah folder tersebut berhasil ter-backup tanpa peringatan, atau setelah **Upload anyway**. Selama isi foldernya masih teracak, setiap jadwal akan ditahan lagi, dan itu memang yang kita mau.
@@ -409,7 +434,12 @@ Kalau backup-mu sehat, tidak perlu. Membayar tidak menjamin kunci dikirim, dan p
 .\jalantol.exe drive unpack .\jalantol-studio.jtkit --summary
 .\jalantol.exe drive restore-kit .\jalantol-studio.jtkit D:\Pulihan --snapshot 1
 
-# 4. Pencegahan: Recovery -> Test restore, Turn on monthly test restore, Keep a recovery kit on Drive
+# 4. Komputer tanpa layar (SSH): cek, dan loloskan upload kalau perubahannya milikmu
+.\jalantol.exe drive status --device studio --check
+.\jalantol.exe drive holds --device studio
+.\jalantol.exe drive holds --device studio --allow Archive
+
+# 5. Pencegahan: Recovery -> Test restore, Turn on monthly test restore, Keep a recovery kit on Drive
 #    + hard disk eksternal yang dicabut + kunci di password manager
 #    + rem di sinkronisasi:
 .\jalantol.exe sync <alamat> "<folder>" --replace --max-change 30 --schedule 24h
@@ -421,4 +451,4 @@ Ransomware menakutkan karena membuat kita merasa tidak punya pilihan. Backup ber
 
 ---
 
-*Ditulis untuk Jalantol 0.8.4. "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) dijalankan terhadap server Drive simulasi yang sama. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Skrip pembuat screenshot ada di `scripts/docs/`.*
+*Ditulis untuk Jalantol 0.8.4. "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) dijalankan terhadap server Drive simulasi yang sama. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Jam di screenshot adalah saat simulasi dijalankan, sedikit setelah artikel ini mulai ditulis. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat screenshot ada di `scripts/docs/`.*

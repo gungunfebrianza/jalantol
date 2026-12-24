@@ -195,6 +195,10 @@ function wib(date) {
     const label = await preview();
     if (label.trim() !== "Upload anyway") throw Error("no guard warning in the preview: " + label);
     await page.screenshot({ path: shot("04-pratinjau-peringatan.png") });
+    // The folder's guard setting, further down the same dialog.
+    await page.locator("#guardmode").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: shot("04b-pengaturan-penjaga.png") });
     await page.locator("#submit").first().click();
     await done();
 

@@ -243,6 +243,16 @@ impl Hub {
                 if op == "queue" && v["allow"] == true {
                     self.allow_changes(field(v, "source")?, field(v, "dest")?)?;
                 }
+                // The guard setting chosen in the upload dialog, kept per folder.
+                if op == "queue"
+                    && let Some(mode) = v["guard"].as_str()
+                {
+                    self.set_guard_mode(
+                        field(v, "source")?,
+                        field(v, "dest")?,
+                        guard::Mode::parse(mode)?,
+                    )?;
+                }
                 return self.scan(
                     field(v, "source")?,
                     field(v, "dest")?,

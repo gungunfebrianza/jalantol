@@ -2587,7 +2587,7 @@ fn the_timeline_finds_the_run_that_changed_everything_and_compare_proves_it() ->
         };
         // The damaged folder, against the backup before the attack.
         let key = h.backup.as_deref();
-        let report = rescue::compare(&h.google, &clean, &h.root, key)?;
+        let report = rescue::compare(&h.google, &clean, &h.root, key, false)?;
         assert!(
             report.contains("6 files compared")
                 && report.contains("0 same, 6 different, 0 missing"),
@@ -2604,7 +2604,7 @@ fn the_timeline_finds_the_run_that_changed_everything_and_compare_proves_it() ->
         for (rel, bytes) in &files {
             assert_eq!(&fs::read(out.join("archive").join(rel))?, bytes);
         }
-        let report = rescue::compare(&h.google, &clean, &out, key)?;
+        let report = rescue::compare(&h.google, &clean, &out, key, false)?;
         assert!(
             report.contains("6 same, 0 different, 0 missing"),
             "{report}"
@@ -2614,10 +2614,16 @@ fn the_timeline_finds_the_run_that_changed_everything_and_compare_proves_it() ->
             out.join("archive/catatan.txt"),
             b"belanja: beras, telur, MINYAK",
         )?;
-        let report = rescue::compare(&h.google, &clean, &out, key)?;
+        let report = rescue::compare(&h.google, &clean, &out, key, false)?;
         assert!(
             report.contains("DIFFERENT  archive/catatan.txt\n")
                 && report.contains("5 same, 1 different"),
+            "{report}"
+        );
+        // --quick looks at names and sizes only, and says so.
+        let report = rescue::compare(&h.google, &clean, &out, None, true)?;
+        assert!(
+            report.contains("by name and size: 6 same, 0 different"),
             "{report}"
         );
     }
@@ -2653,7 +2659,7 @@ fn backups_trashed_outside_jalantol_are_reported_until_restored() -> Result<()> 
     assert_eq!(alerts.len(), 1, "reported once: {alerts:?}");
     assert!(
         alerts[0].contains(
-            "1 backup copies were moved to the Drive Trash outside Jalantol (e.g. a.txt)"
+            "1 backup copy was moved to the Drive Trash outside Jalantol (e.g. a.txt). Restore it from"
         ),
         "{alerts:?}"
     );
@@ -2667,6 +2673,285 @@ fn backups_trashed_outside_jalantol_are_reported_until_restored() -> Result<()> 
     assert_eq!(
         (info["trashed"].as_u64(), info["invalid"].as_u64()),
         (Some(0), Some(0))
+    );
+    Ok(())
+}
+
+/// Text files of a type the guard cannot check by its header.
+fn tables(root: &std::path::Path, n: usize) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = vec![];
+    for i in 0..n {
+        let rel = format!("Data/tabel-{i:02}.csv");
+        let bytes: Vec<u8> = (0..80)
+            .flat_map(|r| format!("{i},{r},barang-{r},{}\n", r * 7 % 13).into_bytes())
+            .collect();
+        fs::create_dir_all(root.join("Data"))?;
+        fs::write(root.join(&rel), &bytes)?;
+        files.push((rel, bytes));
+    }
+    Ok(files)
+}
+
+/// Bytes that look like encrypted data.
+fn noise(len: usize, seed: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut block = Sha256::digest([seed]);
+    while out.len() < len {
+        out.extend_from_slice(&block);
+        block = Sha256::digest(block);
+    }
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn ransomware_that_encrypts_a_little_each_night_is_held() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = tables(&h.root, 40)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // A fifth of the files each night: never half at once.
+    let edit = |range: std::ops::Range<usize>| -> Result<()> {
+        for (rel, bytes) in &files[range] {
+            fs::write(
+                h.root.join(rel),
+                [bytes.as_slice(), b"9,9,ubah,9\n"].concat(),
+            )?;
+        }
+        Ok(())
+    };
+    edit(0..8)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    edit(8..16)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    edit(16..24)?;
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        held.contains("24 of the 40 files in the last backup changed within a day"),
+        "{held}"
+    );
+    // Upload anyway: what was looked at no longer counts.
+    h.allow_changes("", "archive")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    edit(24..32)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    Ok(())
+}
+
+#[test]
+fn files_of_any_type_that_now_look_encrypted_are_held() -> Result<()> {
+    assert!(guard::looks_random(&noise(4096, 1)));
+    assert!(!guard::looks_random(&tables_bytes()));
+    assert!(!guard::looks_random(&noise(500, 1)), "too short to judge");
+    assert!(guard::sampled_type("Data/a.csv") && guard::sampled_type("x/model.safetensors"));
+    assert!(
+        !guard::sampled_type("a.zip")
+            && !guard::sampled_type("a.pdf")
+            && !guard::sampled_type("Makefile")
+    );
+
+    let (_tmp, h, _data) = fixture(false);
+    let files = tables(&h.root, 10)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Three at once.
+    for (i, (rel, bytes)) in files[..3].iter().enumerate() {
+        fs::write(h.root.join(rel), noise(bytes.len(), i as u8))?;
+    }
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(held.contains("3 files now look encrypted"), "{held}");
+    h.allow_changes("", "archive")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // One a night: held on the third within a week.
+    for (n, (rel, bytes)) in files[3..6].iter().enumerate() {
+        fs::write(h.root.join(rel), noise(bytes.len(), 10 + n as u8))?;
+        let result = h.scan("", "archive", "once", true, "");
+        if n < 2 {
+            result?;
+            while h.work()? {}
+        } else {
+            let held = result.unwrap_err().to_string();
+            assert!(
+                held.contains("1 file now looks encrypted")
+                    && held.contains("3 files stopped looking like their type this week"),
+                "{held}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn tables_bytes() -> Vec<u8> {
+    (0..200)
+        .flat_map(|r| format!("{r},barang-{r},{}\n", r * 7 % 13).into_bytes())
+        .collect()
+}
+
+#[test]
+fn the_same_ransom_note_in_several_folders_holds_an_upload() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // A readme in one folder, and Markdown readmes anywhere, are ordinary.
+    fs::write(h.root.join("Kerja/README.txt"), b"catatan proyek")?;
+    for d in ["Pajak", "Kerja", "Foto"] {
+        fs::write(h.root.join(d).join("README.md"), b"# folder")?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    for d in ["Pajak", "Kerja", "Foto"] {
+        fs::write(h.root.join(d).join("HOW_TO_DECRYPT.txt"), b"pay")?;
+    }
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        held.contains("a new file named HOW_TO_DECRYPT.txt appeared in 3 folders"),
+        "{held}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_guard_can_be_strict_or_off_per_folder() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let touch = |range: std::ops::Range<usize>, n: u8| -> Result<()> {
+        for (rel, bytes) in &files[range] {
+            fs::write(h.root.join(rel), [bytes.as_slice(), &[n; 8]].concat())?;
+        }
+        Ok(())
+    };
+    // Normal: three of six edited documents are ordinary work.
+    assert_eq!(h.guard_mode("", "archive")?, guard::Mode::Normal);
+    touch(0..3, 1)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Strict: the same is held.
+    h.set_guard_mode("", "archive", guard::Mode::Strict)?;
+    touch(3..6, 2)?;
+    let preview = h.scan("", "archive", "once", false, "")?;
+    assert_eq!(preview["guard_mode"], "strict");
+    assert!(preview["guard"].is_string(), "{preview}");
+    assert!(h.scan("", "archive", "once", true, "").is_err());
+    assert_eq!(h.insights()?["held"].as_array().unwrap().len(), 1);
+    // Off: nothing is held, and turning it off clears the hold.
+    h.set_guard_mode("", "archive", guard::Mode::Off)?;
+    assert!(h.insights()?["held"].as_array().unwrap().is_empty());
+    scramble(&h.root, &files)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert!(guard::Mode::parse("loose").is_err());
+    Ok(())
+}
+
+#[test]
+fn folders_held_at_the_same_moment_all_stay_held() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    std::thread::scope(|s| {
+        for n in 0..16 {
+            let h = &h;
+            s.spawn(move || {
+                h.hold(&json!({"source": "", "dest": format!("folder-{n}"), "reason": "test"}))
+                    .unwrap()
+            });
+        }
+    });
+    assert_eq!(h.holds()?.len(), 16);
+    std::thread::scope(|s| {
+        for n in (0..16).step_by(2) {
+            let h = &h;
+            s.spawn(move || h.release("", &format!("folder-{n}")).unwrap());
+        }
+    });
+    assert_eq!(h.holds()?.len(), 8);
+    Ok(())
+}
+
+#[test]
+fn run_ids_never_repeat_and_keep_their_program_salt() {
+    let ids: Vec<i64> = (0..2000).map(|_| scan::run_id()).collect();
+    assert!(ids.windows(2).all(|w| w[1] > w[0]));
+    assert!(ids.iter().all(|i| i % 1000 == ids[0] % 1000));
+    let ms = ids[0] / 1000;
+    assert!((ms - chrono::Utc::now().timestamp_millis()).abs() < 60_000);
+}
+
+#[test]
+fn status_and_holds_work_from_the_command_line() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let vault = [8u8; 32];
+    let (text, todo) = status::status(&h.dir, &vault, "studio")?;
+    assert_eq!(todo, 0, "{text}");
+    assert!(text.contains("Nothing needs attention."), "{text}");
+    scramble(&h.root, &files)?;
+    assert!(h.scan("", "archive", "once", true, "").is_err());
+    let (text, todo) = status::status(&h.dir, &vault, "studio")?;
+    assert_eq!(todo, 1, "{text}");
+    assert!(
+        text.contains("Held uploads: 1") && text.contains("archive: 6 of the 6 files"),
+        "{text}"
+    );
+    let list = status::holds_command(&h.dir, &vault, "studio", None, "")?;
+    assert!(list.starts_with("archive: 6 of the 6 files"), "{list}");
+    assert!(status::holds_command(&h.dir, &vault, "studio", Some("other"), "").is_err());
+    let allowed = status::holds_command(&h.dir, &vault, "studio", Some("archive"), "")?;
+    assert!(allowed.contains("allowed once"), "{allowed}");
+    // The agent takes the allowance like the dashboard's Upload anyway.
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let (text, todo) = status::status(&h.dir, &vault, "studio")?;
+    assert_eq!(todo, 0, "{text}");
+    Ok(())
+}
+
+#[test]
+fn the_timeline_shows_files_renamed_by_ransomware() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Each file encrypted into a new name, the original deleted.
+    for (i, (rel, bytes)) in files.iter().enumerate() {
+        fs::write(
+            h.root.join(format!("{rel}.locked")),
+            noise(bytes.len(), i as u8),
+        )?;
+        fs::remove_file(h.root.join(rel))?;
+    }
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(held.contains("6 of the 6 files"), "{held}");
+    h.allow_changes("", "archive")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let timeline = rescue::timeline(&h.google, &pick("studio", None))?;
+    let row = timeline.lines().nth(2).unwrap();
+    assert!(
+        timeline.starts_with("Run started        Files    New  Changed  Renamed")
+            && row.contains("      6      0        0        6  --before")
+            && row.contains("<- 6 of 6 earlier files renamed at once"),
+        "{timeline}"
     );
     Ok(())
 }

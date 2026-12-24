@@ -193,6 +193,15 @@ pub fn space(dir: &Path, n: u64) -> Result<()> {
     Ok(())
 }
 
+/// "1 backup copy was", "3 backup copies were".
+pub fn copies(n: u64) -> String {
+    if n == 1 {
+        "1 backup copy was".into()
+    } else {
+        format!("{n} backup copies were")
+    }
+}
+
 /// Why a backup copy needs review: in the Drive Trash.
 pub const TRASHED: &str = "Moved to the Drive Trash outside Jalantol";
 /// Why a backup copy needs review: deleted, or no longer visible.
@@ -303,13 +312,17 @@ impl Hub {
         let (trashed, deleted, examples) = lost;
         if trashed > 0 {
             self.log("trash", &format!(
-                "{trashed} backup copies were moved to the Drive Trash outside Jalantol (e.g. {}). Restore them from the Trash in Google Drive within 30 days; until then Recovery lists them as needing review",
-                examples.join(", ")
+                "{} moved to the Drive Trash outside Jalantol (e.g. {}). Restore {} from the Trash in Google Drive within 30 days; until then Recovery lists {} as needing review",
+                copies(trashed),
+                examples.join(", "),
+                if trashed == 1 { "it" } else { "them" },
+                if trashed == 1 { "it" } else { "them" },
             ));
         }
         if deleted > 0 {
             self.log("trash", &format!(
-                "{deleted} backup copies were deleted from Drive or are no longer visible to Jalantol (e.g. {}). Check Drive and the account's connected apps",
+                "{} deleted from Drive or no longer visible to Jalantol (e.g. {}). Check Drive and the account's connected apps",
+                copies(deleted),
                 examples.join(", ")
             ));
         }

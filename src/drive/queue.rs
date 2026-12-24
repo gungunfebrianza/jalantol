@@ -315,6 +315,7 @@ impl Hub {
             return Ok(val);
         }
         summary["next"] = json!(next);
+        summary["guard_mode"] = json!(self.guard_mode(source, dest)?.name());
         if rule == "once" || rule == "watch" {
             summary["guard"] = json!(
                 self.guard(source, dest, &preview.signals)?

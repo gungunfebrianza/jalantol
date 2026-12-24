@@ -317,6 +317,8 @@ fn main() -> ExitCode {
         runlog::exit::TIMED_OUT
     } else if e.is::<client::TooManyChanges>() {
         runlog::exit::TOO_MANY_CHANGES
+    } else if e.is::<runlog::NeedsAttention>() {
+        runlog::exit::NEEDS_ATTENTION
     } else if client::unauthorized(&e) {
         runlog::exit::UNAUTHORIZED
     } else if client::unreachable_error(&e) {

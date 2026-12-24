@@ -95,8 +95,9 @@ pub struct Job {
     /// How often a corrupt or mismatched Drive copy was discarded and re-planned.
     #[serde(default)]
     pub quarantined: u32,
-    /// When the scan that planned this upload began, in Unix milliseconds; 0 for
-    /// jobs from before 0.8.4. Recorded on Drive, so `drive restore-drive
+    /// The scan that planned this upload: its start in Unix milliseconds times
+    /// 1000, plus a number fixed for each program, so two programs starting a
+    /// scan in the same millisecond still differ; 0 for jobs from before 0.8.4. Recorded on Drive, so `drive restore-drive
     /// --timeline` groups uploads by backup run without the catalog.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub run: i64,

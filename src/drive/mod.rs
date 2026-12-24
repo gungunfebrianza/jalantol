@@ -14,6 +14,7 @@ mod rescue;
 mod scan;
 mod schema;
 mod security;
+mod status;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -167,6 +168,11 @@ pub enum Action {
         /// from the backup as it was then), writing nothing.
         #[arg(long, value_name = "FOLDER", conflicts_with_all = ["list", "resume"])]
         compare: Option<PathBuf>,
+        /// With --compare: names and sizes only, reading and downloading no
+        /// contents. Fast on a large encrypted backup, but blind to a change
+        /// that keeps the size.
+        #[arg(long, requires = "compare")]
+        quick: bool,
         /// A new folder to restore into.
         #[arg(required_unless_present_any = ["list", "timeline", "compare"])]
         output: Option<PathBuf>,
@@ -189,6 +195,27 @@ pub enum Action {
         output: PathBuf,
         #[arg(long, default_value_t = 1024)]
         max_kib: u64,
+    },
+    /// Show what needs attention on a device: held uploads, backups trashed or
+    /// deleted outside Jalantol, failed checks. Reads the catalog; no agent needed.
+    Status {
+        #[arg(long)]
+        device: String,
+        /// Exit with code 6 when something needs attention, for monitors and cron.
+        #[arg(long)]
+        check: bool,
+    },
+    /// List uploads the ransomware guard is holding, or let one through once.
+    Holds {
+        #[arg(long)]
+        device: String,
+        /// The held upload's destination folder (as listed) to upload anyway,
+        /// once, within the next hour.
+        #[arg(long, value_name = "DEST")]
+        allow: Option<String>,
+        /// The held upload's source folder, when it is not the entire source.
+        #[arg(long, value_name = "FOLDER", default_value = "", requires = "allow")]
+        source: String,
     },
     /// Signal a running local agent to run an existing schedule after training.
     Trigger {
@@ -917,6 +944,7 @@ pub fn run(action: Action) -> Result<()> {
             list,
             timeline,
             compare,
+            quick,
             output,
         } => {
             validate_device(&device)?;
@@ -935,11 +963,15 @@ pub fn run(action: Action) -> Result<()> {
                     output.is_none(),
                     "give --compare FOLDER or an output folder, not both"
                 );
-                let backup =
-                    auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?;
+                // Names and sizes need no key.
+                let backup = if quick {
+                    None
+                } else {
+                    auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?
+                };
                 println!(
                     "{}",
-                    rescue::compare(&google, &pick, &folder, backup.as_deref())?
+                    rescue::compare(&google, &pick, &folder, backup.as_deref(), quick)?
                 );
                 return Ok(());
             }
@@ -981,6 +1013,43 @@ pub fn run(action: Action) -> Result<()> {
                 }
                 (Some(_), None) => bail!("give a file name for the kit"),
             }
+            return Ok(());
+        }
+        Action::Status { device, check } => {
+            validate_device(&device)?;
+            let vault = auth::vault(false)?;
+            let (text, todo) = status::status(&base.join(&device), &vault, &device)?;
+            println!("{text}");
+            if check && todo > 0 {
+                return Err(crate::runlog::NeedsAttention(format!(
+                    "{todo} {} on {device}",
+                    if todo == 1 {
+                        "thing needs attention"
+                    } else {
+                        "things need attention"
+                    }
+                ))
+                .into());
+            }
+            return Ok(());
+        }
+        Action::Holds {
+            device,
+            allow,
+            source,
+        } => {
+            validate_device(&device)?;
+            let vault = auth::vault(false)?;
+            println!(
+                "{}",
+                status::holds_command(
+                    &base.join(&device),
+                    &vault,
+                    &device,
+                    allow.as_deref(),
+                    &source
+                )?
+            );
             return Ok(());
         }
         Action::Trigger { device, schedule } => {

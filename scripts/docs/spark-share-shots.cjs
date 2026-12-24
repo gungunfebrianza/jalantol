@@ -28,7 +28,8 @@ function prepare() {
   fs.mkdirSync(path.join(share, "checkpoints"), { recursive: true });
   fs.mkdirSync(path.join(share, "logs"), { recursive: true });
   fs.writeFileSync(path.join(share, "config.yaml"), "model: demo-7b\nbatch_size: 32\nlearning_rate: 0.0003\nsteps: 20000\n");
-  for (const [name, mib] of [["model-step-8000.safetensors", 120], ["model-step-12000.safetensors", 400]]) {
+  // Small enough to write quickly; big enough that the delta sync shows.
+  for (const [name, mib] of [["model-step-8000.safetensors", 12], ["model-step-12000.safetensors", 40]]) {
     const fd = fs.openSync(path.join(share, "checkpoints", name), "w");
     for (let i = 0; i < mib; i++) fs.writeSync(fd, require("node:crypto").randomBytes(1 << 20));
     fs.closeSync(fd);
@@ -172,7 +173,7 @@ async function terminal(browser, name, blocks, width = 1100) {
     fs.rmSync(path.join(work, "pc", "sync-spark.log"), { force: true });
     const ckpt = path.join(share, "checkpoints", "model-step-12000.safetensors");
     const fd = fs.openSync(ckpt, "r+");
-    fs.writeSync(fd, require("node:crypto").randomBytes(1 << 20), 0, 1 << 20, 200 << 20);
+    fs.writeSync(fd, require("node:crypto").randomBytes(1 << 20), 0, 1 << 20, 20 << 20);
     fs.closeSync(fd);
     fs.writeFileSync(path.join(share, "logs", "step-02003.json"), '{"step":12024,"loss":0.4391,"lr":0.0003}\n');
     const run = show(ps(RUN));

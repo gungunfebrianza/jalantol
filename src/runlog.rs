@@ -34,6 +34,7 @@ pub fn outcome(code: u8) -> String {
         exit::UNAUTHORIZED => format!("exit code {code} (access key refused)"),
         exit::TIMED_OUT => format!("exit code {code} (stopped by --max-time)"),
         exit::TOO_MANY_CHANGES => format!("exit code {code} (stopped by --max-change)"),
+        exit::NEEDS_ATTENTION => format!("exit code {code} (needs attention)"),
         _ => format!("exit code {code} (failed)"),
     }
 }
@@ -188,7 +189,20 @@ pub mod exit {
     pub const TIMED_OUT: u8 = 4;
     /// `--max-change`: the run would have overwritten too many files.
     pub const TOO_MANY_CHANGES: u8 = 5;
+    /// `drive status --check`: an upload is held, backups went missing, or
+    /// versions failed a check.
+    pub const NEEDS_ATTENTION: u8 = 6;
 }
+
+/// `drive status --check` found something a person has to look at.
+#[derive(Debug)]
+pub struct NeedsAttention(pub String);
+impl std::fmt::Display for NeedsAttention {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NeedsAttention {}
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

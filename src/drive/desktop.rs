@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use std::process::Command;
 
 /// Every helper process starts here: no console window, and no secret from
@@ -38,24 +39,62 @@ pub fn gpu_busy(limit: u8) -> bool {
                     .any(|n| n >= limit)
             })
 }
-fn notify() {
+/// A desktop notification. The text travels in an environment variable, so
+/// folder names never become part of a script. `warn` shows a warning icon.
+fn notify(text: &str, warn: bool) {
     #[cfg(target_os = "macos")]
     let _ = command("osascript")
+        .env("JT_NOTE", text)
         .args([
             "-e",
-            r#"display notification "Upload queue cleared. Check History." with title "Jalantol""#,
+            r#"display notification (system attribute "JT_NOTE") with title "Jalantol""#,
         ])
         .status();
     #[cfg(target_os = "linux")]
     let _ = command("notify-send")
-        .args(["Jalantol", "Upload queue cleared. Check History."])
+        .args(if warn {
+            ["-u", "critical"]
+        } else {
+            ["-u", "normal"]
+        })
+        .args(["Jalantol", text])
         .status();
     #[cfg(windows)]
-    let _=command("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",r#"Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(3000,'Jalantol','Upload queue cleared. Check History.',1); Start-Sleep 4; $n.Dispose()"#]).status();
+    let _=command("powershell.exe").env("JT_NOTE", text).env("JT_ICON", if warn {"Warning"} else {"Information"}).args(["-NoProfile","-NonInteractive","-Command",r#"Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::($env:JT_ICON); $n.Visible=$true; $n.ShowBalloonTip(8000,'Jalantol',$env:JT_NOTE,$(if($env:JT_ICON -eq 'Warning'){2}else{1})); Start-Sleep 9; $n.Dispose()"#]).status();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = (text, warn);
+}
+
+/// Held uploads and backups trashed outside Jalantol, to notify about new ones.
+fn alarms(h: &Hub) -> (BTreeSet<String>, u64) {
+    let held = h
+        .holds()
+        .unwrap_or_default()
+        .iter()
+        .map(|x| {
+            format!(
+                "{}\0{}",
+                x["dest"].as_str().unwrap_or(""),
+                x["source"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let gone = h
+        .db()
+        .query_row(
+            "SELECT count(*) FROM invalid WHERE reason IN (?,?)",
+            [catalog::TRASHED, catalog::DELETED],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    (held, gone)
 }
 pub fn monitor(h: Arc<Hub>) {
     std::thread::spawn(move || {
         let mut busy = false;
+        // What was already known when the agent started is shown by the
+        // dashboard; only what happens from now on pops up.
+        let (mut held, mut gone) = alarms(&h);
         #[cfg(not(windows))]
         let mut inhibitor: Option<std::process::Child> = None;
         loop {
@@ -72,9 +111,36 @@ pub fn monitor(h: Arc<Hub>) {
             let pending=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE state IN ('uploading','queued','review'))",[],|r|r.get::<_,bool>(0)).unwrap_or(true);
             drop(db);
             if busy && !pending && p.notify {
-                notify();
+                notify("Upload queue cleared. Check History.", false);
             }
             busy = pending;
+            let (now_held, now_gone) = alarms(&h);
+            if p.notify {
+                for key in now_held.difference(&held) {
+                    let (dest, source) = key.split_once('\0').unwrap_or((key, ""));
+                    let place = if source.is_empty() {
+                        dest.to_owned()
+                    } else {
+                        format!("{dest} / {source}")
+                    };
+                    notify(
+                        &format!(
+                            "Upload of {place} held: its files changed the way ransomware changes them. Open the dashboard before choosing Upload anyway."
+                        ),
+                        true,
+                    );
+                }
+                if now_gone > gone {
+                    notify(
+                        &format!(
+                            "{} moved to the Drive Trash or deleted outside Jalantol. Check the Trash in Google Drive: it keeps files for 30 days.",
+                            catalog::copies(now_gone - gone)
+                        ),
+                        true,
+                    );
+                }
+            }
+            (held, gone) = (now_held, now_gone);
             let awake = p.awake && active;
             #[cfg(windows)]
             {
