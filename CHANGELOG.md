@@ -5,8 +5,49 @@ Release notes for each tagged version. Older releases are described on the
 
 ## 0.8.3
 
+### Shares that run unattended
+
+- `jalantol service install FOLDER` runs a share as a systemd user service
+  on Linux with a fixed key in `~/.config/jalantol/NAME.env` (mode 600): it
+  starts at boot, survives logout (linger), and restarts after errors.
+  `service status [--show-key]` and `service uninstall` go with it;
+  `--new-key` replaces the key, `--name` allows several shares.
+- A share started with `JALANTOL_TOKEN` prints the key's fingerprint, not the
+  key, so service logs (the systemd journal) no longer hold it.
+- `serve` stops cleanly on SIGTERM (`systemctl stop`, shutdown) as on Ctrl+C,
+  letting open transfers finish.
+- `serve --tailscale` without a terminal waits up to two minutes for
+  Tailscale to connect instead of failing at boot.
+- The desktop app can keep a folder's key across restarts (**Keep the same
+  access key next time**), in the OS credential store.
+
+### Syncs that run unattended
+
+- `jalantol key save HOST` checks a share's key and stores it in Windows
+  Credential Manager, the macOS Keychain or the Secret Service; `ls`, `get`,
+  `send` and `sync` use it when `JALANTOL_TOKEN` is not set. `key status` and
+  `key forget` go with it.
+- `sync --schedule 1h` registers a hidden Windows Task Scheduler task (runs
+  missed while asleep start on wake, no overlapping runs, a log under
+  `%LOCALAPPDATA%\.jalantol\logs`); `--schedule-status` shows the next run and
+  the last result, `--unschedule` removes it.
+- `sync --quiet` prints one summary per run; `--log FILE` appends output with
+  timestamps and a `Finished:` line, trimmed past 1 MiB; `--max-time` stops a
+  run that hangs.
+- Exit codes: 2 when the host is unreachable, 3 when the key is refused, 4
+  after `--max-time`, so a scheduler can tell waiting from fixing.
+- After a failed run, `--every` tries again after 30 s and backs off from
+  there, so an hourly sync catches a rebooted host within minutes instead of
+  an hour later.
+- A refused key says how to fix it for good: a fixed key on the host and
+  `jalantol key save` on the client.
+
+### Other
+
 - The Linux ARM64 (DGX Spark) download now includes the desktop app. Its
   `jalantol` stays headless, so it still runs on a server without GTK.
+- A check on every push, docs included, refuses real-looking access keys;
+  `git config core.hooksPath .githooks` runs it before each commit.
 
 ## 0.8.2
 

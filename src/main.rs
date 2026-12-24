@@ -4,20 +4,29 @@ mod devices;
 #[cfg(feature = "drive")]
 mod drive;
 mod files;
+mod keystore;
 mod prompt;
+mod runlog;
+mod schedule;
 mod server;
+mod service;
 #[cfg(feature = "tray")]
 mod tray;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use std::{io, net::Ipv4Addr, path::PathBuf};
+use std::{
+    io::{self, IsTerminal},
+    net::Ipv4Addr,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 #[derive(Parser)]
 #[command(
     version,
     about,
-    after_help = "HOST is a Tailscale device name, Tailscale IPv4 or 127.0.0.1, optionally followed by :PORT (default 7433). Clients read JALANTOL_TOKEN or prompt for the access key."
+    after_help = "HOST is a Tailscale device name, Tailscale IPv4 or 127.0.0.1, optionally followed by :PORT (default 7433). Clients read JALANTOL_TOKEN, then a key stored with `jalantol key save HOST`, or prompt for the access key."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -32,6 +41,12 @@ enum Action {
     Drive(drive::Action),
     /// Discover peers by name using the Tailscale CLI.
     Devices,
+    /// Store, check or forget the access key for a share on this computer.
+    #[command(subcommand)]
+    Key(KeyAction),
+    /// Run a share as a systemd user service on Linux, with a fixed key.
+    #[command(subcommand)]
+    Service(ServiceAction),
     /// Share one folder until Ctrl+C. Local preview by default.
     Serve {
         folder: PathBuf,
@@ -92,6 +107,74 @@ enum Action {
         /// Repeat after this many seconds, until Ctrl+C.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with="dry_run")]
         every: Option<u64>,
+        /// One line per run instead of one per file; skips, conflicts and errors still show.
+        #[arg(long)]
+        quiet: bool,
+        /// Append the output to this file (kept under 1 MiB), with timestamps.
+        #[arg(long, value_name = "FILE")]
+        log: Option<PathBuf>,
+        /// Stop a run that takes longer, e.g. 12h; the next run continues it.
+        #[arg(long, value_name = "TIME", value_parser = runlog::duration, conflicts_with = "every")]
+        max_time: Option<std::time::Duration>,
+        /// Windows: run this sync from Task Scheduler every TIME (e.g. 1h, 30m), hidden and logged.
+        #[arg(long, value_name = "TIME", value_parser = runlog::duration,
+              conflicts_with_all = ["every", "dry_run", "log", "max_time", "unschedule"])]
+        schedule: Option<std::time::Duration>,
+        /// Windows: remove the scheduled task for this HOST and FOLDER.
+        #[arg(long, conflicts_with_all = ["every", "dry_run", "schedule_status"])]
+        unschedule: bool,
+        /// Windows: show the scheduled task's next run and last result.
+        #[arg(long, conflicts_with_all = ["every", "dry_run", "schedule"])]
+        schedule_status: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Store a share's access key (typed hidden, or piped) after checking it.
+    Save {
+        host: String,
+        /// Store it even if the share cannot be reached to check it now.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Say whether a key is stored for a share, with its fingerprint.
+    Status { host: String },
+    /// Remove the stored key for a share.
+    Forget { host: String },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    /// Share FOLDER from boot on this machine's Tailscale address.
+    Install {
+        folder: PathBuf,
+        /// Several shares need different names, e.g. datasets.
+        #[arg(long, default_value = "share")]
+        name: String,
+        #[arg(long, default_value_t = 7433)]
+        port: u16,
+        /// Allow authenticated uploads and explicit replacements.
+        #[arg(long)]
+        write: bool,
+        /// Replace the access key; clients need the new one.
+        #[arg(long)]
+        new_key: bool,
+    },
+    /// Show whether the service runs, what it shares and its key fingerprint.
+    Status {
+        #[arg(long, default_value = "share")]
+        name: String,
+        /// Print the access key itself.
+        #[arg(long)]
+        show_key: bool,
+    },
+    /// Stop the service and remove it (and its key unless --keep-key).
+    Uninstall {
+        #[arg(long, default_value = "share")]
+        name: String,
+        #[arg(long)]
+        keep_key: bool,
     },
 }
 
@@ -104,48 +187,139 @@ fn check_ip(ip: Ipv4Addr) -> Result<()> {
     Ok(())
 }
 
+/// How long a share started without a terminal (a service at boot) waits
+/// for Tailscale to connect before giving up.
+const TAILSCALE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 fn tailscale_ip() -> Result<Ipv4Addr> {
-    let out = child::command("tailscale")
-        .args(["ip", "-4"])
-        .output()
-        .context("install the tailscale CLI or specify --bind YOUR_TAILSCALE_IP")?;
-    ensure!(
-        out.status.success(),
-        "tailscale ip -4 failed. Check that Tailscale is connected or use --bind"
+    let ask = || -> Result<Option<Ipv4Addr>> {
+        let out = child::command("tailscale")
+            .args(["ip", "-4"])
+            .output()
+            .context("install the tailscale CLI or specify --bind YOUR_TAILSCALE_IP")?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8(out.stdout)?.trim().parse()?))
+    };
+    let failed = || {
+        anyhow::anyhow!("tailscale ip -4 failed. Check that Tailscale is connected or use --bind")
+    };
+    if let Some(ip) = ask()? {
+        return Ok(ip);
+    }
+    // In a terminal, say so at once; a service waits for Tailscale instead.
+    if io::stderr().is_terminal() {
+        return Err(failed());
+    }
+    eprintln!(
+        "Waiting up to {} s for Tailscale to connect…",
+        TAILSCALE_WAIT.as_secs()
     );
-    Ok(String::from_utf8(out.stdout)?.trim().parse()?)
+    let deadline = std::time::Instant::now() + TAILSCALE_WAIT;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if let Some(ip) = ask()? {
+            return Ok(ip);
+        }
+    }
+    Err(failed())
 }
 
-fn key(server: bool) -> Result<String> {
-    let key = match std::env::var("JALANTOL_TOKEN") {
-        Ok(key) => key,
-        Err(std::env::VarError::NotPresent) if server => {
-            let mut bytes = [0; 24];
-            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-            hex::encode(bytes)
-        }
-        Err(std::env::VarError::NotPresent) => {
-            eprint!("Access key (input hidden): ");
-            prompt::hidden()?.trim().to_owned()
-        }
-        Err(e) => return Err(e.into()),
-    };
+fn valid_key(key: &str) -> Result<()> {
     ensure!(
         (32..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric()),
         "use an access key of 32–128 ASCII letters and digits"
     );
+    Ok(())
+}
+
+/// The key a share was started with, and whether it came from JALANTOL_TOKEN.
+fn server_key() -> Result<(String, bool)> {
+    let (key, fixed) = match std::env::var("JALANTOL_TOKEN") {
+        Ok(key) => (key, true),
+        Err(std::env::VarError::NotPresent) => {
+            let mut bytes = [0; 24];
+            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+            (hex::encode(bytes), false)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    valid_key(&key)?;
+    Ok((key, fixed))
+}
+
+fn prompt_key() -> Result<String> {
+    eprint!("Access key (input hidden): ");
+    Ok(prompt::hidden()?.trim().to_owned())
+}
+
+/// A client's key for `host`: JALANTOL_TOKEN, then the stored key, then a prompt.
+fn key(host: &std::net::SocketAddrV4) -> Result<String> {
+    let key = match std::env::var("JALANTOL_TOKEN") {
+        Ok(key) => key,
+        Err(std::env::VarError::NotPresent) => match keystore::lookup(host) {
+            Some(key) => key,
+            None => prompt_key()?,
+        },
+        Err(e) => return Err(e.into()),
+    };
+    valid_key(&key)?;
     Ok(key)
 }
 
-fn main() -> Result<()> {
-    let result = run(Cli::parse().action);
-    match result {
-        // A restarted share has a new key; say so instead of a bare 401.
-        Err(e) if client::unauthorized(&e) => Err(anyhow::anyhow!(
-            "{e:#}. A share makes a new key each time it starts: copy the current key from the host and try again"
-        )),
-        result => result,
+/// Waits for Ctrl+C, or on Unix for SIGTERM (`systemctl stop`, shutdown).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
     }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+fn main() -> ExitCode {
+    let Err(e) = run(Cli::parse().action) else {
+        if runlog::logging() {
+            eprintln!(
+                "[{}{}{}",
+                runlog::now(),
+                runlog::FINISHED,
+                runlog::outcome(0)
+            );
+        }
+        return ExitCode::SUCCESS;
+    };
+    let code = if client::unauthorized(&e) {
+        runlog::exit::UNAUTHORIZED
+    } else if client::unreachable_error(&e) {
+        runlog::exit::UNREACHABLE
+    } else {
+        1
+    };
+    if code == runlog::exit::UNAUTHORIZED {
+        // A restarted share has a new key; say what fixes it for good.
+        eprintln!(
+            "Error: {e:#}. A share makes a new key each time it starts, unless the host gives it a fixed one (`jalantol service install`, or JALANTOL_TOKEN): copy the current key from the host, and store it with `jalantol key save HOST`"
+        );
+    } else {
+        eprintln!("Error: {e:?}");
+    }
+    if runlog::logging() {
+        eprintln!(
+            "[{}{}{}",
+            runlog::now(),
+            runlog::FINISHED,
+            runlog::outcome(code)
+        );
+    }
+    ExitCode::from(code)
 }
 
 fn run(action: Action) -> Result<()> {
@@ -154,6 +328,18 @@ fn run(action: Action) -> Result<()> {
         #[cfg(feature = "drive")]
         Action::Drive(action) => drive::run(action),
         Action::Devices => devices::show(),
+        Action::Key(action) => key_command(action),
+        Action::Service(action) => match action {
+            ServiceAction::Install {
+                folder,
+                name,
+                port,
+                write,
+                new_key,
+            } => service::install(&folder, &name, write, port, new_key),
+            ServiceAction::Status { name, show_key } => service::status(&name, show_key),
+            ServiceAction::Uninstall { name, keep_key } => service::uninstall(&name, keep_key),
+        },
         Action::Serve {
             folder,
             tailscale,
@@ -175,7 +361,7 @@ fn run(action: Action) -> Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let listener = runtime.block_on(tokio::net::TcpListener::bind((ip, port)))?;
             let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let token = key(true)?;
+            let (token, fixed) = server_key()?;
             #[cfg(feature = "tray")]
             if tray {
                 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
@@ -185,16 +371,16 @@ fn run(action: Action) -> Result<()> {
                 runtime.spawn({
                     let stop = stop.clone();
                     async move {
-                        if tokio::signal::ctrl_c().await.is_ok() {
-                            stop.notify_one();
-                        }
+                        stop_signal().await;
+                        stop.notify_one();
                     }
                 });
                 let signal = {
                     let stop = stop.clone();
                     async move { stop.notified().await }
                 };
-                let server = server::serve(root, listener, token, write, paused.clone(), signal);
+                let server =
+                    server::serve(root, listener, token, fixed, write, paused.clone(), signal);
                 let task = runtime.spawn({
                     let quitting = quitting.clone();
                     async move {
@@ -228,15 +414,16 @@ fn run(action: Action) -> Result<()> {
                         let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
                     });
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => {}
+                        _ = stop_signal() => {}
                         _ = eof => {}
                     }
                 } else {
-                    let _ = tokio::signal::ctrl_c().await;
+                    stop_signal().await;
                 }
             };
-            let result =
-                runtime.block_on(server::serve(root, listener, token, write, paused, stop));
+            let result = runtime.block_on(server::serve(
+                root, listener, token, fixed, write, paused, stop,
+            ));
             runtime.shutdown_timeout(std::time::Duration::from_secs(5));
             result
         }
@@ -251,7 +438,44 @@ fn run(action: Action) -> Result<()> {
             replace,
             dry_run,
             every,
+            quiet,
+            log,
+            max_time,
+            schedule,
+            unschedule,
+            schedule_status,
         } => {
+            if schedule_status {
+                let folder = PathBuf::from(server::shown(&std::path::absolute(&folder)?));
+                let name = schedule::name(&host, &folder);
+                println!("{name}\n{}", schedule::describe(&name)?);
+                let log = schedule::log_path(&name)?;
+                match runlog::last_outcome(&log) {
+                    Some(last) => println!("Last sync: {last}"),
+                    None => println!("Last sync: none yet"),
+                }
+                println!("Log: {}", log.display());
+                return Ok(());
+            }
+            if schedule.is_some() || unschedule {
+                let flags: Vec<&str> = [
+                    ("--push", push),
+                    ("--two-way", two_way),
+                    ("--replace", replace),
+                ]
+                .into_iter()
+                .filter_map(|(f, on)| on.then_some(f))
+                .collect();
+                return schedule_sync(&host, &folder, &flags, schedule);
+            }
+            if let Some(log) = &log {
+                runlog::redirect(log)?;
+            }
+            runlog::set_quiet(quiet);
+            runlog::set_stamped(every.is_some() || log.is_some());
+            if let Some(limit) = max_time {
+                runlog::limit(limit);
+            }
             // One sync at a time per folder, for as long as this process runs.
             let _lock = if dry_run {
                 None
@@ -260,10 +484,9 @@ fn run(action: Action) -> Result<()> {
             };
             let peer = Peer::new(host)?;
             let mut failures = 0u32;
-            let now = || chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
             loop {
-                if every.is_some() {
-                    eprintln!("[{}] Sync started", now());
+                if runlog::stamped() {
+                    eprintln!("[{}] Sync started", runlog::now());
                 }
                 match peer.sync(&folder, push, replace, dry_run, two_way) {
                     Ok(()) => failures = 0,
@@ -272,7 +495,7 @@ fn run(action: Action) -> Result<()> {
                     Err(e) if client::unauthorized(&e) => return Err(e),
                     Err(e) => {
                         failures = failures.saturating_add(1);
-                        eprintln!("[{}] Sync failed: {e:#}", now());
+                        eprintln!("[{}] Sync failed: {e:#}", runlog::now());
                     }
                 }
                 let Some(seconds) = every else { return Ok(()) };
@@ -289,14 +512,119 @@ fn run(action: Action) -> Result<()> {
     }
 }
 
-/// The normal interval after success; doubling after each consecutive failure,
-/// capped at 15 minutes (or the interval itself, if that is longer).
+fn key_command(action: KeyAction) -> Result<()> {
+    let (host, addr) = match &action {
+        KeyAction::Save { host, .. } | KeyAction::Status { host } | KeyAction::Forget { host } => {
+            (host.clone(), devices::resolve(host)?)
+        }
+    };
+    match action {
+        KeyAction::Save { offline, .. } => {
+            let key = prompt_key()?;
+            valid_key(&key)?;
+            if !offline {
+                match client::Peer::with_key(&host, key.clone())?.check() {
+                    Ok(()) => {}
+                    Err(e) if client::unauthorized(&e) => {
+                        anyhow::bail!("{addr} refused this key; copy the current one from the host")
+                    }
+                    Err(e) => anyhow::bail!(
+                        "could not check the key ({e:#}). Add --offline to store it without checking"
+                    ),
+                }
+            }
+            keystore::save(&addr, &key)?;
+            println!(
+                "Stored the key for {addr} in {} (fingerprint {}).",
+                keystore::place(),
+                keystore::fingerprint(&key)
+            );
+            println!("ls, get, send and sync use it when JALANTOL_TOKEN is not set.");
+        }
+        KeyAction::Status { .. } => match keystore::lookup(&addr) {
+            Some(key) => println!(
+                "A key for {addr} is stored in {} (fingerprint {}).",
+                keystore::place(),
+                keystore::fingerprint(&key)
+            ),
+            None => println!("No key is stored for {addr}."),
+        },
+        KeyAction::Forget { .. } => {
+            if keystore::forget(&addr)? {
+                println!("Removed the stored key for {addr}.");
+            } else {
+                println!("No key was stored for {addr}.");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Registers or removes a Task Scheduler task that runs this sync.
+fn schedule_sync(
+    host: &str,
+    folder: &std::path::Path,
+    flags: &[&str],
+    every: Option<std::time::Duration>,
+) -> Result<()> {
+    let folder = std::path::absolute(folder)?;
+    let shown = PathBuf::from(server::shown(&folder));
+    let name = schedule::name(host, &shown);
+    let Some(every) = every else {
+        schedule::unregister(&name)?;
+        println!("Removed the scheduled task {name}. Synced files were not touched.");
+        return Ok(());
+    };
+    ensure!(
+        every.as_secs() >= 60,
+        "schedule a sync at most once a minute, e.g. --schedule 30m"
+    );
+    let addr = devices::resolve(host)?;
+    ensure!(
+        keystore::lookup(&addr).is_some(),
+        "store the key for {addr} first, so the task can use it: jalantol key save {host}"
+    );
+    let exe = PathBuf::from(server::shown(&std::env::current_exe()?.canonicalize()?));
+    let log = schedule::log_path(&name)?;
+    let start = (chrono::Local::now() + chrono::Duration::minutes(1))
+        .format("%Y-%m-%dT%H:%M:00")
+        .to_string();
+    let task = schedule::Task {
+        exe: &exe,
+        host,
+        folder: &shown,
+        flags,
+        every,
+        log: &log,
+        start: &start,
+    };
+    schedule::register(&name, &task)?;
+    println!(
+        "Scheduled {name}: every {} min, first run at {}.",
+        every.as_secs() / 60,
+        &start[11..16]
+    );
+    println!(
+        "It runs while you are signed in, hidden; runs missed while the PC slept start when it wakes."
+    );
+    println!("Log: {}", log.display());
+    println!(
+        "Check it: jalantol sync {host} {} --schedule-status",
+        schedule::quote(&shown.to_string_lossy())
+    );
+    Ok(())
+}
+
+/// The normal interval after success. After a failure, try again after 30 s,
+/// doubling with each consecutive failure up to 15 minutes, or up to the
+/// interval itself if that is longer: an hourly sync notices a host that
+/// rebooted within minutes, not an hour later.
 fn backoff(every: u64, failures: u32) -> u64 {
     if failures == 0 {
         return every;
     }
-    every
-        .saturating_mul(1 << failures.min(10))
+    30u64
+        .saturating_mul(1 << (failures - 1).min(20))
         .min(every.max(900))
 }
 
@@ -305,9 +633,13 @@ mod tests {
     #[test]
     fn backoff_is_capped() {
         assert_eq!(super::backoff(30, 0), 30);
-        assert_eq!(super::backoff(30, 1), 60);
-        assert_eq!(super::backoff(30, 3), 240);
+        assert_eq!(super::backoff(30, 1), 30);
+        assert_eq!(super::backoff(30, 3), 120);
         assert_eq!(super::backoff(30, 40), 900);
-        assert_eq!(super::backoff(3600, 2), 3600);
+        assert_eq!(super::backoff(3600, 0), 3600);
+        // An hourly sync retries a rebooting host within minutes.
+        assert_eq!(super::backoff(3600, 1), 30);
+        assert_eq!(super::backoff(3600, 4), 240);
+        assert_eq!(super::backoff(3600, 40), 3600);
     }
 }

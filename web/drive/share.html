@@ -20,6 +20,8 @@
 <small id="firewall" hidden>Windows may ask whether Jalantol can use the network. Choose <strong>Allow</strong> for private networks, or your other devices cannot connect.</small>
 <label class="check"><input type="checkbox" id="write">Allow uploads and replacements</label>
 <small id="writeHint">Anyone with the key can add files, and replace files through sync, anywhere in this folder. To only receive files, share a dedicated inbox.</small>
+<label class="check"><input type="checkbox" id="keep">Keep the same access key next time</label>
+<small>For devices that sync on a schedule: they keep working after this share restarts. The key is kept in this computer's credential store. Turn it off to retire the key; the next one is new.</small>
 <button class="primary" id="start" disabled>Start sharing →</button>
 <small id="missing" aria-live="polite"></small>
 </div>
@@ -28,7 +30,7 @@
 <p id="mode"></p>
 <label for="url">Address</label><div class="path"><input id="url" readonly><button id="copyUrl">Copy</button><button id="open">Open</button></div>
 <label for="key">Access key</label><div class="path"><input id="key" type="password" readonly autocomplete="off"><button id="reveal" aria-pressed="false">Show</button><button id="copyKey">Copy</button></div>
-<small>Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.</small>
+<small id="keyHint">Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.</small>
 <small id="firewallRunning" hidden>Another device cannot connect? Check that Windows Firewall allows <code>jalantol.exe</code> on private networks.</small>
 <small>This computer stays awake while the folder is shared, also on battery. Closing a laptop's lid can still put it to sleep, so keep it open and plugged in for long transfers. The tray menu shows the share and can stop it when this window is closed.</small>
 <button class="primary danger" id="stop">Stop sharing</button>

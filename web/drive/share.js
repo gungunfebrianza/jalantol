@@ -52,6 +52,9 @@ function show(state) {
   el("mode").textContent = (share.write ? "Read and write" : "Read only") + " · " + share.folder;
   el("url").value = share.url;
   el("key").value = share.key;
+  el("keyHint").textContent = share.keep
+    ? "Send the address and key separately. This share keeps its key when it restarts; on another computer, jalantol key save stores it for scheduled syncs."
+    : "Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.";
   el("firewallRunning").hidden = !(windows && share.tailscale);
 }
 async function refresh() {
@@ -64,6 +67,7 @@ async function refresh() {
     el("folder").value = state.saved.folder;
     el("write").checked = !!state.saved.write;
     el("tailscale").checked = !!state.saved.tailscale;
+    el("keep").checked = !!state.saved.keep;
   }
   show(state);
 }
@@ -84,7 +88,7 @@ el("choose").onclick = () => task("", async () => {
   if (path) el("folder").value = path;
 });
 el("start").onclick = () => task("Starting the share…", async () => {
-  const options = { folder: el("folder").value, write: el("write").checked, tailscale: el("tailscale").checked };
+  const options = { folder: el("folder").value, write: el("write").checked, tailscale: el("tailscale").checked, keep: el("keep").checked };
   await invoke("start_share", { options });
   await refresh();
 });

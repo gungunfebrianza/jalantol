@@ -1,6 +1,6 @@
 use crate::{
     files::{self, Chunks, CommitError, DeltaOp, HashCache, Listing, Stamp},
-    key,
+    runlog::item,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::{
@@ -73,6 +73,21 @@ pub fn unauthorized(e: &anyhow::Error) -> bool {
     status(e) == Some(StatusCode::UNAUTHORIZED)
 }
 
+/// The host could not be reached at all (as opposed to refusing a request).
+#[derive(Debug)]
+struct Unreachable(String);
+impl fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unreachable {}
+
+/// True when the host was asleep, restarting or offline: worth trying later.
+pub fn unreachable_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unreachable>())
+}
+
 /// A request that never got an answer, said plainly: either nothing listens
 /// at that address and port, or the host cannot be reached at all.
 fn unreachable(e: reqwest::Error) -> anyhow::Error {
@@ -89,13 +104,13 @@ fn unreachable(e: reqwest::Error) -> anyhow::Error {
         source = err.source();
     }
     if refused {
-        anyhow!(
+        anyhow::Error::new(Unreachable(format!(
             "nothing is listening at {at}. Check that `jalantol serve` is running there and that the port is right"
-        )
+        )))
     } else if e.is_timeout() || e.is_connect() {
-        anyhow!(
+        anyhow::Error::new(Unreachable(format!(
             "could not reach {at}. Check that the host is awake and Tailscale is connected on both machines (try `tailscale ping`)"
-        )
+        )))
     } else {
         anyhow!("could not reach Jalantol at {at}: {e}")
     }
@@ -361,6 +376,21 @@ fn collides(path: &str, colliding: &HashSet<String>) -> bool {
 impl Peer {
     pub fn new(host: String) -> Result<Self> {
         let addr = crate::devices::resolve(&host)?;
+        let key = crate::key(&addr)?;
+        Self::at(addr, key)
+    }
+
+    /// A peer that uses `key`, whatever JALANTOL_TOKEN or the key store say.
+    pub fn with_key(host: &str, key: String) -> Result<Self> {
+        Self::at(crate::devices::resolve(host)?, key)
+    }
+
+    /// Lists the share's top folder: proves the host answers and takes the key.
+    pub fn check(&self) -> Result<()> {
+        self.list("", false).map(drop)
+    }
+
+    fn at(addr: std::net::SocketAddrV4, key: String) -> Result<Self> {
         let build = |idle: Option<Duration>| {
             // The blocking client applies its timeout to waiting for the
             // response head and then to each body read separately, which makes
@@ -380,7 +410,7 @@ impl Peer {
             client: build(Some(IDLE))?,
             uploader: build(None)?,
             url: format!("http://{addr}"),
-            token: key(false)?,
+            token: key,
             features: Mutex::new(None),
         })
     }
@@ -716,7 +746,7 @@ impl Peer {
                     "invalid range response"
                 );
                 let total = total.parse()?;
-                println!("RESUME  {path}  ({have} of {total} bytes kept)");
+                item!("RESUME  {path}  ({have} of {total} bytes kept)");
                 total
             }
             StatusCode::OK => {
@@ -824,7 +854,7 @@ impl Peer {
         );
         ensure!(Stamp::of_path(dest)? == stamp, CommitError::Changed);
         files::commit_over(tmp, dest, &stamp)?;
-        println!("DELTA  {path}  ({reused} of {} bytes reused)", remote.size);
+        item!("DELTA  {path}  ({reused} of {} bytes reused)", remote.size);
         Ok(())
     }
 
@@ -903,7 +933,7 @@ impl Peer {
             .offset;
             let offset = if offset > size { 0 } else { offset };
             if offset > 0 && attempt == 0 {
-                println!("RESUME  {path}  ({offset} of {size} bytes kept)");
+                item!("RESUME  {path}  ({offset} of {size} bytes kept)");
             }
             let mut input = File::open(file)?;
             input.seek(SeekFrom::Start(offset))?;
@@ -988,7 +1018,7 @@ impl Peer {
                 .header("content-length", length)
                 .body(Body::sized(Counted(body), length)),
         )?;
-        println!("DELTA  {path}  ({reused} of {} bytes reused)", local.size);
+        item!("DELTA  {path}  ({reused} of {} bytes reused)", local.size);
         Ok(())
     }
 
@@ -1040,7 +1070,7 @@ impl Peer {
             let _over = Over(&over);
             // A large sync says how it is going, so a long transfer does not
             // look like a hang.
-            if total >= PROGRESS_MIN {
+            if total >= PROGRESS_MIN && !crate::runlog::quiet() {
                 outer.spawn(|| {
                     let mut last = Instant::now();
                     while !over.load(Ordering::Acquire) {
@@ -1181,7 +1211,7 @@ impl Peer {
                 received += 1;
                 "GET"
             };
-            println!("{direction}  {path}");
+            item!("{direction}  {path}");
             // Until the transfer succeeds, the old agreement still holds.
             if let Some(b) = baseline {
                 next.insert(path.clone(), b.clone());
@@ -1353,7 +1383,7 @@ impl Peer {
                 continue;
             }
             let action = if old.is_some() { "UPDATE" } else { "ADD" };
-            println!("{action}  {path}  ({} bytes)", entry.size);
+            item!("{action}  {path}  ({} bytes)", entry.size);
             jobs.push(Job {
                 old: old.cloned(),
                 path,

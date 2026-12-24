@@ -450,6 +450,33 @@ struct ShareOptions {
     write: bool,
     #[serde(default)]
     tailscale: bool,
+    /// Keep the same access key across restarts, for scheduled syncs.
+    #[serde(default)]
+    keep: bool,
+}
+/// The credential-store entry for a folder's kept share key.
+fn kept_entry(folder: &Path) -> Result<keyring::Entry> {
+    keyring::Entry::new("jalantol-desktop-share", &folder.display().to_string()).map_err(error)
+}
+/// The folder's kept key, made and stored the first time.
+fn kept_key(folder: &Path) -> Result<String> {
+    let entry = kept_entry(folder)?;
+    if let Ok(key) = entry.get_password() {
+        return Ok(key);
+    }
+    let mut bytes = [0; 24];
+    getrandom::fill(&mut bytes).map_err(error)?;
+    let key = hex::encode(bytes);
+    entry
+        .set_password(&key)
+        .map_err(|e| format!("Could not store the key in this computer's credential store: {e}"))?;
+    Ok(key)
+}
+/// Turning "keep" off retires the old key: the next kept key is a new one.
+fn forget_kept_key(folder: &Path) {
+    if let Ok(entry) = kept_entry(folder) {
+        let _ = entry.delete_credential();
+    }
 }
 impl ShareOptions {
     fn check(&self) -> Result<PathBuf> {
@@ -506,7 +533,7 @@ impl Sharing {
     /// What the share page shows. A locked desktop hides the address and key.
     fn info(&self, locked: bool) -> Value {
         let mut info = json!({"folder":self.options.folder,"write":self.options.write,
-            "tailscale":self.options.tailscale});
+            "tailscale":self.options.tailscale,"keep":self.options.keep});
         if !locked {
             info["url"] = json!(self.url);
             info["key"] = json!(self.key);
@@ -554,7 +581,9 @@ impl Banner {
         {
             self.url = url.trim().into();
         }
-        if let Some(key) = line.strip_prefix("Access key: ") {
+        if let Some(key) = line.strip_prefix("Access key: ")
+            && !key.trim().contains(' ')
+        {
             self.key = key.trim().into();
         }
         line.starts_with("Press Ctrl") && !self.url.is_empty() && !self.key.is_empty()
@@ -602,13 +631,23 @@ fn serve(
     log: &Log,
 ) -> Result<Sharing> {
     let options = options.clone();
+    // A fresh random key for every share unless the folder keeps its key;
+    // never one inherited from the environment.
+    let kept = if options.keep {
+        Some(kept_key(folder)?)
+    } else {
+        forget_kept_key(folder);
+        None
+    };
+    match &kept {
+        Some(key) => cmd.env("JALANTOL_TOKEN", key),
+        None => cmd.env_remove("JALANTOL_TOKEN"),
+    };
     cmd.arg("serve")
         .arg(folder)
         .arg("--port")
         .arg(port.to_string())
         .arg("--desktop-child")
-        // A fresh random key for every share, never one from the environment.
-        .env_remove("JALANTOL_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -651,7 +690,11 @@ fn serve(
             let _ = tx.send(line);
         })
     });
-    let mut banner = Banner::default();
+    // A kept key is not printed by the share: the app already knows it.
+    let mut banner = Banner {
+        key: kept.unwrap_or_default(),
+        ..Banner::default()
+    };
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -2018,6 +2061,15 @@ mod tests {
         assert!(banner.read("Press Ctrl+C to stop."));
         assert_eq!(banner.url, "http://100.64.0.10:7433/");
         assert_eq!(banner.key.len(), 48);
+        // A kept key is filled in by the app; the share prints only a fingerprint.
+        let mut kept = Banner {
+            key: "kept".into(),
+            ..Banner::default()
+        };
+        kept.read("Open: http://100.64.0.10:7433/");
+        kept.read("Access key: set by JALANTOL_TOKEN (fingerprint 0a1b2c3d4e5f)");
+        assert!(kept.read("Press Ctrl+C to stop."));
+        assert_eq!(kept.key, "kept");
     }
     #[test]
     fn shares_only_ordinary_folders() {
@@ -2026,6 +2078,7 @@ mod tests {
             folder,
             write: false,
             tailscale: false,
+            keep: false,
         };
         assert!(share(base.join("src")).check().is_ok());
         assert!(share(PathBuf::from("src")).check().is_err(), "relative");
@@ -2086,6 +2139,7 @@ mod tests {
             folder: folder.clone(),
             write: false,
             tailscale: false,
+            keep: false,
         };
         let sharing = start_sharing_with(|| Ok(Command::new(&agent)), options, &log)
             .unwrap_or_else(|e| panic!("{e}: {:?}", log.lock().unwrap()));

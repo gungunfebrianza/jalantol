@@ -1,0 +1,346 @@
+//! `jalantol service`: a share that runs as a systemd user service on Linux,
+//! with a fixed access key, so it survives reboots and logouts and clients
+//! keep working after a restart.
+
+use crate::keystore::fingerprint;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// What `service install` writes into the unit.
+pub struct Unit<'a> {
+    pub exe: &'a Path,
+    pub folder: &'a Path,
+    pub env: &'a Path,
+    pub write: bool,
+    pub port: u16,
+}
+
+/// A name for the service: `jalantol-NAME.service`.
+pub fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-'),
+        "use a service name of 1–32 lowercase letters, digits and hyphens, such as share or datasets"
+    );
+    Ok(())
+}
+
+/// One word of an `ExecStart=` line: quoted when needed, with `%`, `$`, `\`
+/// and `"` escaped as systemd expects.
+fn word(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$");
+    if escaped.is_empty() || escaped.contains([' ', '\t', '\'', '"', ';']) {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
+
+impl Unit<'_> {
+    pub fn render(&self) -> String {
+        let mut exec = vec![
+            word(&self.exe.to_string_lossy()),
+            "serve".into(),
+            word(&self.folder.to_string_lossy()),
+            "--tailscale".into(),
+        ];
+        if self.port != 7433 {
+            exec.extend(["--port".into(), self.port.to_string()]);
+        }
+        if self.write {
+            exec.push("--write".into());
+        }
+        format!(
+            "# Written by `jalantol service install`. Change it with that command.\n\
+             [Unit]\n\
+             Description=Jalantol share of {folder}\n\
+             After=network-online.target\n\
+             \n\
+             [Service]\n\
+             EnvironmentFile={env}\n\
+             ExecStart={exec}\n\
+             # Tailscale may still be connecting at boot: try again until it is.\n\
+             Restart=on-failure\n\
+             RestartSec=10\n\
+             \n\
+             [Install]\n\
+             WantedBy=default.target\n",
+            folder = self.folder.display().to_string().replace('%', "%%"),
+            env = self.env.display().to_string().replace('%', "%%"),
+            exec = exec.join(" "),
+        )
+    }
+}
+
+/// The folder shared by an installed unit, read back from its `ExecStart=`.
+fn shared_folder(unit: &str) -> Option<String> {
+    let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+    let rest = line.split_once(" serve ")?.1;
+    let folder = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once("\" ")?.0.to_owned(),
+        None => rest.split(' ').next()?.to_owned(),
+    };
+    Some(
+        folder
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+            .replace("%%", "%")
+            .replace("$$", "$"),
+    )
+}
+
+fn new_key() -> Result<String> {
+    let mut bytes = [0; 24];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(hex::encode(bytes))
+}
+
+fn read_key(env: &Path) -> Option<String> {
+    let text = fs::read_to_string(env).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("JALANTOL_TOKEN="))
+        .map(|k| k.trim().to_owned())
+}
+
+struct Paths {
+    unit: PathBuf,
+    env: PathBuf,
+}
+fn paths(name: &str) -> Result<Paths> {
+    let config = dirs::config_dir().context("no home folder to keep the service in")?;
+    Ok(Paths {
+        unit: config
+            .join("systemd/user")
+            .join(format!("jalantol-{name}.service")),
+        env: config.join("jalantol").join(format!("{name}.env")),
+    })
+}
+
+fn linux_only() -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        bail!(
+            "`jalantol service` sets up a systemd service on Linux. On Windows and macOS, run `jalantol serve` from the desktop app or a terminal"
+        );
+    }
+    Ok(())
+}
+
+/// Runs `systemctl --user ARGS` (or another tool) and says what failed.
+fn run(program: &str, args: &[&str]) -> Result<()> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("run {program}"))?;
+    if !out.status.success() {
+        bail!(
+            "`{program} {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+fn query(program: &str, args: &[&str]) -> String {
+    Command::new(program)
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Writes `text` readable by this account only.
+#[cfg(unix)]
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+#[cfg(not(unix))]
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    Ok(fs::write(path, text)?)
+}
+
+pub fn install(folder: &Path, name: &str, write: bool, port: u16, rotate: bool) -> Result<()> {
+    linux_only()?;
+    check_name(name)?;
+    let folder = folder.canonicalize().context("select an existing folder")?;
+    ensure!(folder.is_dir(), "select a folder");
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let p = paths(name)?;
+    fs::create_dir_all(p.env.parent().unwrap())?;
+    fs::create_dir_all(p.unit.parent().unwrap())?;
+    let (key, fresh) = match read_key(&p.env) {
+        Some(key) if !rotate => (key, false),
+        _ => (new_key()?, true),
+    };
+    write_private(&p.env, &format!("JALANTOL_TOKEN={key}\n"))?;
+    let unit = Unit {
+        exe: &exe,
+        folder: &folder,
+        env: &p.env,
+        write,
+        port,
+    };
+    fs::write(&p.unit, unit.render())?;
+    let service = format!("jalantol-{name}");
+    run("systemctl", &["--user", "daemon-reload"])?;
+    run("systemctl", &["--user", "enable", &service])?;
+    run("systemctl", &["--user", "restart", &service])?;
+    let user = std::env::var("USER").unwrap_or_default();
+    let linger = run("loginctl", &["enable-linger", &user]);
+    println!("Sharing {} as {service}.service", folder.display());
+    println!("It starts at boot and restarts after errors. Logs: journalctl --user -u {service}");
+    if let Err(e) = linger {
+        eprintln!(
+            "Could not keep it running after you log out ({e:#}). Run: sudo loginctl enable-linger {user}"
+        );
+    }
+    if fresh {
+        println!("Access key: {key}");
+        println!(
+            "Give it to the computers that sync from here once; on each, `jalantol key save HOST` stores it."
+        );
+    } else {
+        println!(
+            "Access key unchanged (fingerprint {}). Show it with `jalantol service status --name {name} --show-key`; add --new-key to replace it.",
+            fingerprint(&key)
+        );
+    }
+    Ok(())
+}
+
+pub fn status(name: &str, show_key: bool) -> Result<()> {
+    linux_only()?;
+    check_name(name)?;
+    let p = paths(name)?;
+    let service = format!("jalantol-{name}");
+    let Ok(unit) = fs::read_to_string(&p.unit) else {
+        bail!(
+            "no service named {name}. Set one up with `jalantol service install FOLDER --name {name}`"
+        );
+    };
+    let user = std::env::var("USER").unwrap_or_default();
+    println!("Service: {service}.service");
+    if let Some(folder) = shared_folder(&unit) {
+        println!("Folder: {folder}");
+    }
+    println!(
+        "State: {} ({})",
+        query("systemctl", &["--user", "is-active", &service]),
+        query("systemctl", &["--user", "is-enabled", &service])
+    );
+    let linger = query("loginctl", &["show-user", &user, "-p", "Linger", "--value"]);
+    println!(
+        "Runs while logged out: {}",
+        if linger == "yes" {
+            "yes"
+        } else {
+            "no (run: loginctl enable-linger)"
+        }
+    );
+    match read_key(&p.env) {
+        Some(key) if show_key => println!("Access key: {key}"),
+        Some(key) => println!("Access key fingerprint: {}", fingerprint(&key)),
+        None => println!("Access key: missing from {}", p.env.display()),
+    }
+    Ok(())
+}
+
+pub fn uninstall(name: &str, keep_key: bool) -> Result<()> {
+    linux_only()?;
+    check_name(name)?;
+    let p = paths(name)?;
+    let service = format!("jalantol-{name}");
+    ensure!(p.unit.exists(), "no service named {name}");
+    let _ = run("systemctl", &["--user", "disable", "--now", &service]);
+    fs::remove_file(&p.unit)?;
+    run("systemctl", &["--user", "daemon-reload"])?;
+    if !keep_key {
+        let _ = fs::remove_file(&p.env);
+    }
+    println!("Removed {service}.service. The shared folder was not touched.");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_quote_and_escape_what_systemd_would_expand() {
+        let unit = Unit {
+            exe: Path::new("/usr/local/bin/jalantol"),
+            folder: Path::new("/home/nama/hasil training/100%"),
+            env: Path::new("/home/nama/.config/jalantol/share.env"),
+            write: true,
+            port: 7434,
+        }
+        .render();
+        assert!(unit.contains(
+            "ExecStart=/usr/local/bin/jalantol serve \"/home/nama/hasil training/100%%\" --tailscale --port 7434 --write\n"
+        ), "{unit}");
+        assert!(unit.contains("EnvironmentFile=/home/nama/.config/jalantol/share.env\n"));
+        assert!(unit.contains("Restart=on-failure\n"));
+        assert_eq!(
+            shared_folder(&unit).as_deref(),
+            Some("/home/nama/hasil training/100%")
+        );
+        let plain = Unit {
+            exe: Path::new("/opt/jt/jalantol"),
+            folder: Path::new("/srv/data$1"),
+            env: Path::new("/e"),
+            write: false,
+            port: 7433,
+        }
+        .render();
+        assert!(
+            plain.contains("ExecStart=/opt/jt/jalantol serve /srv/data$$1 --tailscale\n"),
+            "{plain}"
+        );
+        assert_eq!(shared_folder(&plain).as_deref(), Some("/srv/data$1"));
+    }
+
+    #[test]
+    fn service_names_are_plain() {
+        for ok in ["share", "datasets", "spark-2"] {
+            assert!(check_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "Share", "a b", "../x", "-x", &"x".repeat(33)] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn keys_are_read_back_from_the_environment_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join("share.env");
+        write_private(&env, "JALANTOL_TOKEN=abc123\n").unwrap();
+        assert_eq!(read_key(&env).as_deref(), Some("abc123"));
+        assert_eq!(new_key().unwrap().len(), 48);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&env).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+}

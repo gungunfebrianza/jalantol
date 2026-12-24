@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuses a commit that adds a real-looking access key.
+# Enable once per clone: git config core.hooksPath .githooks
+if command -v python3 >/dev/null 2>&1; then
+    exec python3 scripts/check-secrets.py --staged
+fi
+exec python scripts/check-secrets.py --staged

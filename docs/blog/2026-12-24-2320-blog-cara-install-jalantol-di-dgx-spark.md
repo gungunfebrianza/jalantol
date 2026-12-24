@@ -201,7 +201,15 @@ Ikon tray butuh dukungan AppIndicator di GNOME. Ubuntu desktop sudah menyertakan
 
 ## 6. Share tetap hidup setelah reboot
 
-Untuk Spark yang jarang disentuh, jalankan share sebagai *systemd user service* dengan key tetap:
+Untuk Spark yang jarang disentuh, jalankan share sebagai *systemd user service* dengan key tetap.
+
+🆕 Mulai Jalantol 0.8.3, cukup satu perintah. Key dicetak sekali, dan `jalantol service status` menunjukkan keadaannya:
+
+```bash
+jalantol service install ~/hasil-training
+```
+
+Dengan 0.8.1 atau 0.8.2, buat sendiri:
 
 ```bash
 mkdir -p ~/.config/jalantol ~/.config/systemd/user

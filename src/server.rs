@@ -113,6 +113,8 @@ pub async fn serve(
     root: PathBuf,
     listener: tokio::net::TcpListener,
     token: String,
+    // A key from JALANTOL_TOKEN is not printed: service logs keep the banner.
+    fixed: bool,
     write: bool,
     paused: Arc<AtomicBool>,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -145,11 +147,18 @@ pub async fn serve(
         chunks: Default::default(),
         idle: Duration::from_secs(idle),
     });
+    let key = if fixed {
+        format!(
+            "set by JALANTOL_TOKEN (fingerprint {})",
+            crate::keystore::fingerprint(&state.token)
+        )
+    } else {
+        state.token.clone()
+    };
     println!(
-        "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {}\nPress Ctrl+C to stop.",
+        "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {key}\nPress Ctrl+C to stop.",
         shown(&state.root),
         state.host,
-        state.token
     );
     // Remove staging files abandoned by a crash or a killed process, and
     // resumable uploads nobody came back for, at start and then hourly.
@@ -1229,6 +1238,7 @@ mod tests {
             root.clone(),
             listener,
             "k".into(),
+            false,
             true,
             Arc::new(AtomicBool::new(false)),
             async {
