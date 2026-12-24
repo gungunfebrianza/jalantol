@@ -2,13 +2,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     io::{BufRead, BufReader, Read},
     net::TcpListener,
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex, OnceLock,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     Manager,
@@ -20,8 +24,58 @@ use tauri_plugin_dialog::DialogExt;
 
 type Result<T> = std::result::Result<T, String>;
 type Shared = Arc<Mutex<Supervisor>>;
+type Log = Arc<Mutex<VecDeque<String>>>;
 fn error(e: impl ToString) -> String {
     e.to_string()
+}
+
+/// How long the agent may take to print its dashboard port and owner key.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a clean shutdown waits after closing the agent's stdin.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+/// Running this long without a crash earns back the automatic restarts.
+const HEALTHY_RESET: Duration = Duration::from_secs(600);
+const MAX_RESTARTS: u8 = 3;
+/// Bounded diagnostics: the last lines the agent wrote to stderr.
+const LOG_LINES: usize = 200;
+const MAX_LINE: usize = 4096;
+const POLL: Duration = Duration::from_secs(4);
+const HIDDEN_POLL: Duration = Duration::from_secs(30);
+const SHORT_TIMEOUT: Duration = Duration::from_secs(15);
+const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+/// Operations that download or scan whole objects, or wait for local
+/// authentication (Windows Hello, macOS or polkit). Everything else must
+/// answer quickly so a hung agent surfaces as an error instead of a frozen UI.
+const LONG_OPS: &[&str] = &[
+    "restore",
+    "verify",
+    "restore_group",
+    "new_version",
+    "preview",
+    "queue",
+    "browse",
+    "kit",
+    "scrub",
+    "audit",
+    "repair",
+    "reconnect",
+    "review_archive",
+    "archive_local",
+    "review_cleanup",
+    "apply_cleanup",
+    "review_retention",
+    "apply_retention",
+    "permissions",
+    "revoke",
+    "settings",
+    "diff",
+];
+fn timeout_for(op: &str) -> Duration {
+    if LONG_OPS.contains(&op) {
+        LONG_TIMEOUT
+    } else {
+        SHORT_TIMEOUT
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -104,15 +158,147 @@ fn agent() -> Result<Command> {
     Ok(command)
 }
 
+/// Children of the desktop app live in a Windows Job Object that kills them
+/// when the last handle closes, so a crashed desktop never orphans the agent.
+#[cfg(windows)]
+mod job {
+    use std::{os::windows::io::AsRawHandle, process::Child, sync::OnceLock};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        },
+    };
+    // The handle is stored as an address so the static is Send and Sync. It is
+    // deliberately never closed: process exit closes it and kills the job.
+    static JOB: OnceLock<Option<usize>> = OnceLock::new();
+    fn handle() -> Option<HANDLE> {
+        let job = JOB.get_or_init(|| {
+            // SAFETY: plain Win32 calls with valid arguments; failures are checked.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                // Silent breakaway keeps processes the agent launches on the
+                // user's behalf, such as the browser for Google sign-in, alive.
+                info.BasicLimitInformation.LimitFlags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+                let ok = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(job as usize)
+            }
+        });
+        job.map(|h| h as HANDLE)
+    }
+    pub fn assign(child: &Child) {
+        if let Some(job) = handle() {
+            // SAFETY: both handles are valid for the duration of the call.
+            unsafe {
+                AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
+            }
+        }
+    }
+}
+#[cfg(not(windows))]
+mod job {
+    pub fn assign(_: &std::process::Child) {}
+}
+
+/// Calls `f` for every line, lossily decoded and capped in length, until EOF.
+/// Reading continues for the child's lifetime so its pipe never fills or breaks.
+fn each_line(source: impl Read, mut f: impl FnMut(String)) {
+    let mut reader = BufReader::new(source);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader
+            .by_ref()
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut buf)
+        {
+            Ok(0) => return,
+            Ok(_) => f(String::from_utf8_lossy(&buf)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+/// Hides long hexadecimal runs, such as keys or tokens, from diagnostics.
+fn redact(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= 32 {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in line.chars() {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+fn record(log: &Log, line: &str) {
+    let line: String = redact(line).chars().take(500).collect();
+    let mut log = log.lock().unwrap();
+    while log.len() >= LOG_LINES {
+        log.pop_front();
+    }
+    log.push_back(line);
+}
+
 struct Running {
     child: Child,
+    stdin: Option<ChildStdin>,
     port: u16,
     owner: String,
+    stopped: bool,
+}
+impl Running {
+    /// Closes stdin (the agent exits on EOF), waits up to `grace`, then kills.
+    fn stop(&mut self, grace: Duration) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        drop(self.stdin.take());
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop(STOP_GRACE);
     }
 }
 
@@ -123,11 +309,68 @@ struct Supervisor {
     restarts: u8,
     notice: String,
     locked: bool,
-    last_input: Option<std::time::Instant>,
+    last_input: Option<Instant>,
     idle_seconds: u64,
     config: Option<Config>,
+    healthy_since: Option<Instant>,
+    /// A sign-in or unlock helper in progress; it blocks other helpers and starts.
+    busy: Option<&'static str>,
+    helper: Option<Child>,
+    quitting: bool,
+    log: Log,
 }
-fn start(config: &Config) -> Result<Running> {
+
+/// Clears the busy flag when the guarded operation ends, however it ends.
+struct Busy(Shared);
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().busy = None;
+    }
+}
+fn claim(state: &Shared, kind: &'static str, stopped: bool) -> Result<Busy> {
+    let mut s = state.lock().unwrap();
+    if s.quitting {
+        return Err("Jalantol is closing.".into());
+    }
+    if let Some(other) = s.busy {
+        return Err(format!("Wait for the current {other} to finish."));
+    }
+    if stopped && (s.running.is_some() || s.starting) {
+        return Err("Stop the current agent first.".into());
+    }
+    s.busy = Some(kind);
+    drop(s);
+    Ok(Busy(state.clone()))
+}
+/// Runs a short-lived agent command, tracked so quitting kills it.
+fn run_helper(state: &Shared, mut cmd: Command, limit: Duration) -> Result<ExitStatus> {
+    let child = cmd.spawn().map_err(error)?;
+    job::assign(&child);
+    state.lock().unwrap().helper = Some(child);
+    let deadline = Instant::now() + limit;
+    loop {
+        {
+            let mut s = state.lock().unwrap();
+            let Some(child) = s.helper.as_mut() else {
+                return Err("Cancelled because Jalantol is closing.".into());
+            };
+            if let Some(status) = child.try_wait().map_err(error)? {
+                s.helper = None;
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                if let Some(mut child) = s.helper.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                return Err("The operation timed out.".into());
+            }
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn start(config: &Config, log: &Log) -> Result<Running> {
     config.check()?;
     let port = if TcpListener::bind(("127.0.0.1", 7440)).is_ok() {
         "7440"
@@ -154,44 +397,74 @@ fn start(config: &Config) -> Result<Running> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(error)?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let err = Arc::new(Mutex::new(String::new()));
-    let detail = err.clone();
-    let reader = thread::spawn(move || {
-        for line in BufReader::new(stderr)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if line.starts_with("Error:") {
-                *detail.lock().unwrap() = line.chars().take(230).collect();
-            }
-        }
-    });
+    job::assign(&child);
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or("Agent output unavailable")?;
+    let stderr = child.stderr.take().ok_or("Agent output unavailable")?;
     let mut running = Running {
         child,
+        stdin,
         port: 0,
         owner: String::new(),
+        stopped: false,
     };
-    for line in BufReader::new(stdout)
-        .lines()
-        .map_while(std::result::Result::ok)
+    let detail = Arc::new(Mutex::new(String::new()));
+    let (done, finished) = mpsc::channel::<()>();
     {
-        if let Some(s) = line.strip_prefix("Dashboard: http://127.0.0.1:") {
-            running.port = s.trim_end_matches('/').parse().map_err(error)?;
-        }
-        if let Some(k) = line.strip_prefix("Owner key: ")
-            && running.port != 0
-            && k.len() == 64
-            && k.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            running.owner = k.into();
-            return Ok(running);
+        let (detail, log) = (detail.clone(), log.clone());
+        thread::spawn(move || {
+            each_line(stderr, |line| {
+                if line.starts_with("Error:") {
+                    *detail.lock().unwrap() = line.chars().take(230).collect();
+                }
+                record(&log, &line);
+            });
+            let _ = done.send(());
+        });
+    }
+    let (tx, lines) = mpsc::channel::<String>();
+    // Keeps draining stdout after startup; sends simply fail once nobody listens.
+    thread::spawn(move || {
+        each_line(stdout, |line| {
+            let _ = tx.send(line);
+        })
+    });
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if let Some(s) = line.strip_prefix("Dashboard: http://127.0.0.1:") {
+                    match s.trim_end_matches('/').parse() {
+                        Ok(port) => running.port = port,
+                        Err(e) => {
+                            running.stop(Duration::ZERO);
+                            return Err(error(e));
+                        }
+                    }
+                }
+                if let Some(k) = line.strip_prefix("Owner key: ")
+                    && running.port != 0
+                    && k.len() == 64
+                    && k.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    running.owner = k.into();
+                    return Ok(running);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                running.stop(Duration::ZERO);
+                return Err(format!(
+                    "The agent did not become ready within {} seconds and was stopped. See diagnostics.",
+                    READY_TIMEOUT.as_secs()
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    drop(running);
-    let _ = reader.join();
-    let detail = err.lock().unwrap().clone();
+    running.stop(Duration::from_secs(2));
+    // Grandchildren may hold the pipe open, so never wait unboundedly.
+    let _ = finished.recv_timeout(Duration::from_secs(2));
+    let detail = detail.lock().unwrap().clone();
     Err(if detail.is_empty() {
         "Could not start the agent. Check Google sign-in and connectivity.".into()
     } else {
@@ -199,27 +472,40 @@ fn start(config: &Config) -> Result<Running> {
     })
 }
 fn launch(state: &Shared, config: Config, manual: bool) -> Result<()> {
-    {
+    let log = {
         let mut s = state.lock().unwrap();
+        if s.quitting {
+            return Err("Jalantol is closing.".into());
+        }
         if s.running.is_some() || s.starting {
             return Err("The device is already running or connecting.".into());
+        }
+        if let Some(other) = s.busy {
+            return Err(format!("Wait for the current {other} to finish."));
         }
         s.starting = true;
         if manual {
             s.restarts = 0;
         }
         s.notice.clear();
-    }
-    let result = start(&config);
+        s.log.clone()
+    };
+    let result = start(&config, &log);
     let mut s = state.lock().unwrap();
     s.starting = false;
     match result {
         Ok(r) => {
+            if s.quitting {
+                drop(s);
+                drop(r);
+                return Err("Jalantol is closing.".into());
+            }
             s.running = Some(r);
+            s.healthy_since = Some(Instant::now());
             s.config = Some(config.clone());
             if manual {
                 s.locked = false;
-                s.last_input = Some(std::time::Instant::now());
+                s.last_input = Some(Instant::now());
                 s.idle_seconds = 900;
             }
             if manual
@@ -235,22 +521,48 @@ fn launch(state: &Shared, config: Config, manual: bool) -> Result<()> {
         }
     }
 }
-fn request(port: u16, key: &str, body: &Value, timeout: u64) -> Result<Value> {
-    let response = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout))
-        .build()
-        .map_err(error)?
+
+/// One pooled client for every call to the loopback agent; timeouts are set
+/// per request.
+static CLIENT: OnceLock<std::result::Result<reqwest::blocking::Client, String>> = OnceLock::new();
+fn client() -> Result<&'static reqwest::blocking::Client> {
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(None::<Duration>)
+                .pool_max_idle_per_host(4)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .map_err(error)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+fn request(port: u16, key: &str, body: &Value, timeout: Duration) -> Result<Value> {
+    let describe = |e: reqwest::Error| {
+        if e.is_timeout() {
+            format!(
+                "The agent did not answer within {} seconds. Check the agent and try again.",
+                timeout.as_secs()
+            )
+        } else {
+            error(e)
+        }
+    };
+    let response = client()?
         .post(format!("http://127.0.0.1:{port}/api"))
         .bearer_auth(key)
+        .timeout(timeout)
         .json(body)
         .send()
-        .map_err(error)?;
+        .map_err(describe)?;
     if !response.status().is_success() {
         return Err(format!("Agent returned {}", response.status()));
     }
-    response.json().map_err(error)
+    response.json().map_err(describe)
 }
 #[tauri::command]
 fn diagnostics(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<Value> {
@@ -266,10 +578,12 @@ fn diagnostics(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<Val
     } else {
         "linux"
     };
+    let log: Vec<String> = s.log.lock().unwrap().iter().cloned().collect();
     Ok(
         json!({"config":config,"device":fallback,"signedIn":base()?.join("oauth.bin").is_file(),
         "available":agent().is_ok(),"starting":s.starting,"notice":s.notice,"restarts":s.restarts,
-        "port":s.running.as_ref().map(|r|r.port),"locked":s.locked,"startup":app.autolaunch().is_enabled().unwrap_or(false)}),
+        "busy":s.busy,"port":s.running.as_ref().map(|r|r.port),"locked":s.locked,
+        "startup":app.autolaunch().is_enabled().unwrap_or(false),"log":log}),
     )
 }
 #[tauri::command]
@@ -295,12 +609,8 @@ async fn pick(app: tauri::AppHandle, client: bool) -> Option<PathBuf> {
 }
 #[tauri::command]
 async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Result<()> {
-    {
-        let s = state.lock().unwrap();
-        if s.running.is_some() || s.starting {
-            return Err("Stop the current agent first.".into());
-        }
-    }
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "Google sign-in", true)?;
     if !path.is_absolute()
         || !path.is_file()
         || path
@@ -318,13 +628,17 @@ async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Resul
     {
         return Err("Google Cloud must issue this client for a Desktop app.".into());
     }
-    let ok = agent()?
-        .arg("login")
+    let mut cmd = agent()?;
+    cmd.arg("login")
         .arg(path)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(error)?;
+        .stderr(Stdio::null());
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_helper(&shared, cmd, Duration::from_secs(600))
+    })
+    .await
+    .map_err(error)??;
     if !ok.success() {
         return Err("Google sign-in failed or timed out. Check the Drive API, test user and operating system keyring.".into());
     }
@@ -332,11 +646,14 @@ async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Resul
 }
 #[tauri::command]
 async fn start_drive(state: tauri::State<'_, Shared>, config: Config) -> Result<()> {
-    launch(&state, config, true)
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || launch(&shared, config, true))
+        .await
+        .map_err(error)?
 }
 #[tauri::command]
 async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<Value> {
-    let op = body["op"].as_str().ok_or("Invalid request")?;
+    let op = body["op"].as_str().ok_or("Invalid request")?.to_owned();
     let (port, owner) = {
         let mut s = state.lock().unwrap();
         if s.last_input
@@ -352,7 +669,7 @@ async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<V
             return Err("Desktop locked".into());
         }
         if op == "activity" {
-            s.last_input = Some(std::time::Instant::now());
+            s.last_input = Some(Instant::now());
             return Ok(json!({}));
         }
         let r = s
@@ -370,31 +687,41 @@ async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<V
     if op == "events" {
         return Err("Use desktop refresh".into());
     }
-    let overview = op == "overview";
-    let result = tauri::async_runtime::spawn_blocking(move || request(port, &owner, &body, 604800))
-        .await
-        .map_err(error)??;
-    if overview && let Some(minutes) = result["prefs"]["idle_minutes"].as_u64() {
+    let timeout = timeout_for(&op);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || request(port, &owner, &body, timeout))
+            .await
+            .map_err(error)??;
+    if op == "overview"
+        && let Some(minutes) = result["prefs"]["idle_minutes"].as_u64()
+    {
         state.lock().unwrap().idle_seconds = minutes.clamp(1, 1440) * 60;
     }
     Ok(result)
 }
 #[tauri::command]
 async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
-    let result = agent()?
-        .arg("unlock")
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "unlock", false)?;
+    let mut cmd = agent()?;
+    cmd.arg("unlock")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(error)?;
+        .stderr(Stdio::null());
+    let task = shared.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_helper(&task, cmd, Duration::from_secs(300))
+    })
+    .await
+    .map_err(error)??;
     if !result.success() {
         return Err(
             "Authenticate locally with Windows Hello, macOS or polkit, and unlock the OS keyring."
                 .into(),
         );
     }
-    let mut s = state.lock().unwrap();
-    s.last_input = Some(std::time::Instant::now());
+    let mut s = shared.lock().unwrap();
+    s.last_input = Some(Instant::now());
     s.locked = false;
     Ok(())
 }
@@ -406,33 +733,57 @@ fn show(handle: &tauri::AppHandle) {
         let _ = win.set_focus();
     }
 }
+fn hidden(handle: &tauri::AppHandle) -> bool {
+    handle
+        .get_webview_window("main")
+        .is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
+}
 
-fn monitor(state: Shared, label: MenuItem<tauri::Wry>) {
+fn monitor(app: tauri::AppHandle, state: Shared, label: MenuItem<tauri::Wry>) {
+    let mut probed: Option<Instant> = None;
     loop {
-        thread::sleep(Duration::from_secs(4));
+        thread::sleep(POLL);
         let (restart, probe) = {
             let mut s = state.lock().unwrap();
+            if s.quitting {
+                return;
+            }
             if s.running
                 .as_mut()
                 .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
             {
                 s.running.take();
+                s.healthy_since = None;
                 s.notice = "Agent stopped. Retrying connection.".into();
             }
-            let restart =
-                if s.running.is_none() && !s.starting && s.config.is_some() && s.restarts < 3 {
-                    s.restarts += 1;
-                    s.config.clone()
-                } else {
-                    None
-                };
-            let probe = s.running.as_ref().map(|r| {
-                (
-                    r.port,
-                    r.owner.clone(),
-                    s.config.as_ref().unwrap().device.clone(),
-                )
-            });
+            if s.restarts > 0
+                && s.running.is_some()
+                && s.healthy_since
+                    .is_some_and(|t| t.elapsed() >= HEALTHY_RESET)
+            {
+                s.restarts = 0;
+            }
+            let idle = s.running.is_none() && !s.starting && s.busy.is_none();
+            let restart = if idle && s.config.is_some() && s.restarts < MAX_RESTARTS {
+                s.restarts += 1;
+                s.config.clone()
+            } else {
+                if idle && s.config.is_some() && !s.notice.starts_with("Agent stopped repeatedly") {
+                    // Keep the last start error: it usually explains the crashes.
+                    s.notice = format!(
+                        "Agent stopped repeatedly. Open setup to start it again. {}",
+                        s.notice
+                    )
+                    .trim_end()
+                    .into();
+                }
+                None
+            };
+            let probe = s
+                .running
+                .as_ref()
+                .zip(s.config.as_ref())
+                .map(|(r, c)| (r.port, r.owner.clone(), c.device.clone()));
             (restart, probe)
         };
         if let Some(cfg) = restart {
@@ -441,7 +792,13 @@ fn monitor(state: Shared, label: MenuItem<tauri::Wry>) {
             continue;
         }
         if let Some((port, key, device)) = probe {
-            let msg = match request(port, &key, &json!({"op":"status","device":device}), 5) {
+            // The tray label is the only reader while the window is hidden.
+            if hidden(&app) && probed.is_some_and(|t| t.elapsed() < HIDDEN_POLL) {
+                continue;
+            }
+            probed = Some(Instant::now());
+            let body = json!({"op":"status","device":device});
+            let msg = match request(port, &key, &body, Duration::from_secs(5)) {
                 Ok(v) => format!(
                     "{} pending · {:.1} MB left · port {port}",
                     v["count"].as_u64().unwrap_or(0),
@@ -456,7 +813,23 @@ fn monitor(state: Shared, label: MenuItem<tauri::Wry>) {
     }
 }
 
+/// Stops helpers immediately and gives the agent a clean shutdown.
+fn shutdown(state: &Shared) {
+    let (running, helper) = {
+        let mut s = state.lock().unwrap();
+        s.quitting = true;
+        (s.running.take(), s.helper.take())
+    };
+    if let Some(mut child) = helper {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    drop(running);
+}
+
 fn main() {
+    // Build the shared client before the async runtime exists.
+    let _ = client();
     let state = Shared::default();
     let shared = state.clone();
     let app = tauri::Builder::default()
@@ -506,14 +879,15 @@ fn main() {
                     }
                 });
             }
-            thread::spawn(move || monitor(shared, progress));
+            let handle = app.handle().clone();
+            thread::spawn(move || monitor(handle, shared, progress));
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("Jalantol could not open");
     app.run(|app, event| {
         if let tauri::RunEvent::Exit = event {
-            app.state::<Shared>().lock().unwrap().running.take();
+            shutdown(app.state::<Shared>().inner());
         }
     });
 }
@@ -535,5 +909,62 @@ mod tests {
         assert!(cfg.check().is_ok());
         cfg.device = "../other".into();
         assert!(cfg.check().is_err());
+    }
+    #[test]
+    fn reads_quickly_and_waits_only_for_long_operations() {
+        for op in [
+            "status",
+            "overview",
+            "inventory",
+            "pause",
+            "thumb",
+            "anything",
+        ] {
+            assert_eq!(timeout_for(op), SHORT_TIMEOUT, "{op}");
+        }
+        for op in [
+            "restore", "verify", "kit", "preview", "queue", "settings", "scrub",
+        ] {
+            assert_eq!(timeout_for(op), LONG_TIMEOUT, "{op}");
+        }
+    }
+    #[test]
+    fn diagnostics_log_is_bounded_and_redacted() {
+        let log = Log::default();
+        for i in 0..LOG_LINES + 50 {
+            record(&log, &format!("line {i}"));
+        }
+        record(&log, &format!("key {} end", "a1".repeat(32)));
+        record(&log, &"x".repeat(10_000));
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), LOG_LINES);
+        assert_eq!(log[log.len() - 2], "key [redacted] end");
+        assert_eq!(log.back().unwrap().len(), 500);
+        assert_eq!(log.front().unwrap(), "line 52");
+        assert_eq!(redact("id 42 · beef"), "id 42 · beef");
+    }
+    #[test]
+    fn splits_long_and_invalid_lines_without_stopping() {
+        let mut input = b"first\r\n\xff\xfebad\n".to_vec();
+        input.extend(std::iter::repeat_n(b'y', MAX_LINE + 10));
+        input.extend(b"\nlast");
+        let mut lines = vec![];
+        each_line(&input[..], |l| lines.push(l));
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "first");
+        assert!(lines[1].ends_with("bad"));
+        assert_eq!(lines[2].len(), MAX_LINE);
+        assert_eq!(lines[3], "y".repeat(10));
+        assert_eq!(lines[4], "last");
+    }
+    #[test]
+    fn claims_reject_concurrent_helpers() {
+        let state = Shared::default();
+        let first = claim(&state, "Google sign-in", true).unwrap();
+        assert!(claim(&state, "unlock", false).is_err());
+        drop(first);
+        assert!(claim(&state, "unlock", false).is_ok());
+        state.lock().unwrap().starting = true;
+        assert!(claim(&state, "Google sign-in", true).is_err());
     }
 }

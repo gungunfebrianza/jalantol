@@ -79,43 +79,73 @@ $("collapse").onclick = () => {
 $("options").onclick = settings;
 $("quick").onclick = palette;
 $("bell").onclick = () => {
-  logFilter = "";
+  logFilter = $("logSearch").value = "";
   go("Activity log");
 };
+// Waits for ms, but never refreshes a hidden page: polling stops while the
+// window is hidden and resumes immediately when it becomes visible again.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const visible = () =>
+  document.visibilityState !== "hidden"
+    ? Promise.resolve()
+    : new Promise((resolve) => {
+        const check = () => {
+          if (document.visibilityState === "hidden") return;
+          document.removeEventListener("visibilitychange", check);
+          resolve();
+        };
+        document.addEventListener("visibilitychange", check);
+      });
+let stream = null;
+addEventListener("pagehide", () => stream?.abort());
 async function events() {
   if (nativeDrive) {
     while (owner) {
-      await new Promise(resolve => setTimeout(resolve, 4000));
-      try { await refresh(); }
-      catch (err) { report(err); }
+      await sleep(4000);
+      await visible();
+      await refreshSoon();
     }
     return;
   }
   let backoff = 1000;
   while (owner) {
+    const controller = new AbortController();
+    stream = controller;
+    let reader;
     try {
       const r = await fetch("/api", {
         method: "POST",
         headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
         body: '{"op":"events"}',
+        signal: controller.signal,
       });
       if (r.status === 401) return location.reload();
       if (!r.ok) throw Error("Connection lost");
-      const reader = r.body.getReader();
+      reader = r.body.getReader();
       backoff = 1000;
+      // One decoder in streaming mode, plus the tail of the previous chunk,
+      // so an event marker split across chunks is still seen.
+      const decoder = new TextDecoder();
+      let carry = "";
       for (;;) {
         const { value, done } = await reader.read();
         if (done) throw Error("Agent disconnected");
-        if (new TextDecoder().decode(value).includes("data:")) await refresh();
+        const text = carry + decoder.decode(value, { stream: true });
+        if (text.includes("data:")) refreshSoon();
+        carry = text.slice(-4);
       }
     } catch (e) {
+      if (controller.signal.aborted && !owner) return;
       report(Error("Dashboard disconnected · Reconnecting…"));
       $("road").classList.add("offline");
-      await new Promise((r) => setTimeout(r, backoff));
+      await sleep(backoff);
       backoff = Math.min(backoff * 2, 30000);
-      try {
-        await refresh();
-      } catch {}
+      await visible();
+      await refreshSoon();
+    } finally {
+      reader?.cancel().catch(() => {});
+      controller.abort();
+      if (stream === controller) stream = null;
     }
   }
 }
@@ -283,13 +313,13 @@ function workspace(list) {
     toolbar = $("toolbar");
   $("road").hidden = !["Transfers", "Overview", "Storage", "Schedules"].includes(tab);
   rows.classList.toggle("tiles", history && view === "grid");
-  toolbar.innerHTML = "";
+  $("logbar").hidden = tab !== "Activity log";
   if (queue && projectQueue) {
     $("pause").hidden = true;
     $("road").hidden = true;
     $("subtitle").textContent = projectQueue;
     $("section").textContent = "Baper project queue";
-    toolbar.innerHTML = '<button id="allProjects">All uploads</button><button id="watchProject">Watch folder</button>';
+    patch(toolbar, '<button id="allProjects">All uploads</button><button id="watchProject">Watch folder</button>');
     $("allProjects").onclick = () => {
       projectQueue = null;
       refresh().catch(report);
@@ -301,7 +331,7 @@ function workspace(list) {
     return;
   }
   if (history || queue) {
-    toolbar.innerHTML =
+    let tools =
       button("bulk", "Selected (" + selected.size + ")", 'id="bulk"') +
       button("select", "Select page") +
       (queue
@@ -310,34 +340,29 @@ function workspace(list) {
           button("fav", onlyFav ? "All files" : "Favorites") +
           button("csv", "Export CSV"));
     if (history) {
-      if (tab === "Files") toolbar.insertAdjacentHTML("afterbegin", button("source", "Browse source"));
+      if (tab === "Files") tools = button("source", "Browse source") + tools;
       $("searchbar").hidden = false;
       $("subtitle").textContent = "Search previous versions, inspect checksums and restore a copy.";
-      if (onlyFav)
-        rows.innerHTML =
-          list
-            .filter((j) => remembered("Fav").includes(idFor(j)))
-            .map(row)
-            .join("") || '<p class="empty">No favorites on this page.</p>';
       if (view === "grid") thumbnails();
     } else {
       const n = onlineDevices().reduce((n, d) => n + d.info.remaining, 0),
         rate = (series.slice(-8).reduce((a, b) => a + b, 0) * 1e6) / Math.max(1, series.slice(-8).length);
       if (n)
-        toolbar.insertAdjacentHTML(
-          "afterbegin",
+        tools =
           "<small>" +
             bytes(n) +
             " remaining" +
             (rate && !prefs().paused
               ? " · About " + duration(n / rate) + " · Finish near " + date(Date.now() / 1000 + n / rate)
               : "") +
-            "</small>",
-        );
+          "</small>" +
+          tools;
     }
+    patch(toolbar, tools);
     return;
   }
-  if (tab === "Schedules") return;
+  if (tab === "Schedules") return patch(toolbar, "");
+  let tools = "";
   $("subtitle").textContent = {
     Overview: "Backup health across your devices.",
     Devices: "Approved sources and restore destinations.",
@@ -357,7 +382,7 @@ function workspace(list) {
       const r=d.info.scrub, limits=d.info.limits;
       return '<div><strong>'+esc(d.device)+'</strong><small>'+esc(r ?
         date(r.at)+" / "+r.checked+" checked / "+r.bad+" failed / "+bytes(r.bytes)+" verified" :
-        "No full scrub recorded")+'</small><small>'+esc(limits?limits[0]+" workers / up to "+(limits[1]*8)+" MiB buffers / "+limits[2]+" MB/s":"")+'</small></div>';
+        "No full scrub recorded")+'</small>'+proven(d)+'<small>'+esc(limits?limits[0]+" workers / up to "+(limits[1]*8)+" MiB buffers / "+limits[2]+" MB/s":"")+'</small></div>';
     }).join("");
     parts.push('<section class="entry st health"><div class="st-row"><h3>Backup health</h3><strong>'+
       online.reduce((n,d)=>n+(d.info.verified||0),0)+' verified / '+issues+' flagged versions</strong></div><div class="st-stats">'+health+'</div><small>'+
@@ -415,8 +440,7 @@ function workspace(list) {
         ),
       );
     if (tab === "Devices")
-      toolbar.innerHTML =
-        button("speedTest", "Dashboard speed test") + button("diagnostics", "Redacted diagnostics");
+      tools = button("speedTest", "Dashboard speed test") + button("diagnostics", "Redacted diagnostics");
   }
   if (tab === "Storage" || tab === "Analytics") {
     if (tab === "Storage") {
@@ -517,17 +541,28 @@ function workspace(list) {
     });
   }
   if (tab === "Activity log") {
-    toolbar.innerHTML =
-      '<input type="search" id="logSearch" placeholder="Find time, operation or error" value="' +
-      esc(logFilter) +
-      '">' +
-      button("clear", "Clear view") +
-      button("logs", "Export CSV");
-    parts = logs().map((e) => entry(e.op || "Notification", date(e.at) + " · " + e.detail));
+    tools = button("clear", "Clear view") + button("logs", "Export CSV");
+    parts = logEntries(logs());
   }
+  patch(toolbar, tools);
   $("number").textContent = parts.length;
-  rows.innerHTML = parts.join("") || '<p class="empty">Nothing here yet.</p>';
+  patch(rows, parts.join("") || '<p class="empty">Nothing here yet.</p>');
 }
+// Last time a full restore of a real backup was proven to work, per device.
+function proven(d) {
+  const p = d.proven ?? d.info?.proven;
+  if (!p) return "";
+  const text = !p.at
+    ? "Never proven · run a test restore"
+    : p.ok
+      ? "Last proven restore: " + ago(p.at) + (p.path ? " · " + p.path : "")
+      : "Proven restore failed " + ago(p.at) + (p.detail ? " · " + p.detail : "");
+  return '<small class="' + (p.at && p.ok ? "" : "warn") + '" title="' + esc(p.at ? date(p.at) : "") + '">' + esc(text) + "</small>";
+}
+const logEntries = (items) =>
+  items.map((e) =>
+    keyed(e.at + "|" + (e.op || "") + "|" + e.detail, entry(e.op || "Notification", date(e.at) + " · " + e.detail)),
+  );
 function logs() {
   const items = [
     ...notices,
@@ -556,33 +591,108 @@ function logs() {
     )
     .sort((a, b) => b.at - a.at);
 }
-document.addEventListener("input", (e) => {
-  if (e.target.id === "logSearch") {
-    logFilter = e.target.value;
-    const items = logs();
-    $("number").textContent = items.length;
-    $("rows").innerHTML = items
-      .map((e) => entry(e.op || "Notification", date(e.at) + " · " + e.detail))
-      .join("");
-  }
+$("logSearch").addEventListener("input", (e) => {
+  logFilter = e.target.value;
+  const items = logs();
+  $("number").textContent = items.length;
+  patch($("rows"), logEntries(items).join("") || '<p class="empty">Nothing here yet.</p>');
 });
 
-async function thumbnails() {
-  for (const el of document.querySelectorAll(".tiles [data-id]")) {
-    if (!el.isConnected) return;
-    const j = allJobs("history").find((j) => idFor(j) === el.dataset.device + ":" + el.dataset.id);
-    if (!j || j.size > 524288 || !/\.(jpg|jpeg|webp|png)$/i.test(j.path)) continue;
-    try {
-      if (!cache.has(j.remote)) {
-        if (cache.size >= 20) cache.delete(cache.keys().next().value);
-        cache.set(j.remote, (await api("thumb", j)).src);
+// Thumbnails: an LRU of data URLs larger than a page, loaded only for tiles
+// that scroll into view, three at a time. Tiles that leave the DOM cancel
+// their fetch and are unobserved so nothing keeps them alive.
+const thumbLimit = 120;
+function thumbGet(key) {
+  if (!cache.has(key)) return undefined;
+  const src = cache.get(key);
+  cache.delete(key);
+  cache.set(key, src);
+  return src;
+}
+function thumbPut(key, src) {
+  cache.delete(key);
+  cache.set(key, src);
+  while (cache.size > thumbLimit) cache.delete(cache.keys().next().value);
+}
+const thumbWanted = [],
+  thumbLoading = new Map(),
+  thumbObserved = new Set(),
+  thumbFailed = new Set();
+const thumbFail = (key) => {
+  if (thumbFailed.size > 2000) thumbFailed.clear();
+  thumbFailed.add(key);
+};
+const thumbObserver =
+  window.IntersectionObserver &&
+  new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        thumbObserver.unobserve(target);
+        thumbObserved.delete(target);
+        thumbWanted.push(target);
       }
-      const img = new Image();
-      img.alt = "";
-      img.src = cache.get(j.remote);
-      el.querySelector(".badge").replaceWith(img);
-    } catch {}
+      thumbPump();
+    },
+    { rootMargin: "300px" },
+  );
+const thumbJob = (el) =>
+  allJobs("history").find((j) => idFor(j) === el.dataset.device + ":" + el.dataset.id);
+function thumbShow(el, src) {
+  const badge = el.querySelector(".badge");
+  if (!badge || !el.isConnected) return;
+  const img = new Image();
+  img.alt = "";
+  img.decoding = "async";
+  img.src = src;
+  img.dataset.preserve = "1";
+  badge.replaceWith(img);
+}
+function thumbPump() {
+  while (thumbLoading.size < 3 && thumbWanted.length) {
+    const el = thumbWanted.shift();
+    const j = el.isConnected && thumbJob(el);
+    if (!j || thumbLoading.has(el)) continue;
+    const cached = thumbGet(j.remote);
+    if (cached) {
+      thumbShow(el, cached);
+      continue;
+    }
+    const controller = new AbortController();
+    thumbLoading.set(el, controller);
+    api("thumb", { device: j.device, id: j.id }, { signal: controller.signal })
+      .then(({ src }) => {
+        thumbPut(j.remote, src);
+        thumbShow(el, src);
+      })
+      .catch(() => controller.signal.aborted || thumbFail(j.remote))
+      .finally(() => {
+        thumbLoading.delete(el);
+        thumbPump();
+      });
   }
+}
+function thumbnails() {
+  // Forget tiles removed by the last render.
+  for (const [el, controller] of thumbLoading) if (!el.isConnected) controller.abort();
+  for (const el of thumbObserved)
+    if (!el.isConnected) {
+      thumbObserver?.unobserve(el);
+      thumbObserved.delete(el);
+    }
+  for (let i = thumbWanted.length - 1; i >= 0; i--) if (!thumbWanted[i].isConnected) thumbWanted.splice(i, 1);
+  for (const el of document.querySelectorAll(".tiles [data-id]")) {
+    if (!el.querySelector(".badge") || thumbObserved.has(el) || thumbLoading.has(el)) continue;
+    const j = thumbJob(el);
+    if (!j || j.size > 524288 || !/\.(jpg|jpeg|webp|png)$/i.test(j.path) || thumbFailed.has(j.remote)) continue;
+    const cached = thumbGet(j.remote);
+    if (cached) thumbShow(el, cached);
+    else if (thumbObserver) {
+      thumbObserved.add(el);
+      thumbObserver.observe(el);
+    } else if (!thumbWanted.includes(el)) thumbWanted.push(el);
+  }
+  thumbPump();
 }
 function download(name, data) {
   const a = document.createElement("a");
@@ -690,7 +800,7 @@ function inspect(device, id) {
         },
       );
     if (op === "open") {
-      await api("open", { device, id });
+      await guard(e.target, () => api("open", { device, id }));
       $("problem").textContent = "Opened on " + device;
       return;
     }
@@ -776,13 +886,33 @@ function bulk() {
       "</select></label>",
     "Apply",
     async () => {
-      for (const { device, id } of items) await api($("bulkOp").value, { device, id });
-      selected.clear();
+      const op = $("bulkOp").value;
+      // Retrying the dialog repeats only the items that failed.
+      if (op !== lastOp) pendingItems = items;
+      lastOp = op;
+      const results = await pool(pendingItems, 3, ({ device, id }) => api(op, { device, id }));
+      const failed = [];
+      results.forEach((r, i) => {
+        const item = pendingItems[i];
+        if (r.status === "fulfilled") selected.delete(idFor(item));
+        else failed.push(item.path.split("/").pop() + ": " + r.reason.message);
+      });
+      const done = pendingItems.length - failed.length;
+      pendingItems = pendingItems.filter((_, i) => results[i].status !== "fulfilled");
+      const summary = done + " " + (verbs[op] || "updated") + (failed.length ? ", " + failed.length + " failed: " + failed.slice(0, 5).join(" · ") + (failed.length > 5 ? " …" : "") : "");
+      if (failed.length) {
+        refreshSoon();
+        throw Error(summary + ". Apply again to retry the failed files.");
+      }
+      notify(summary);
     },
   );
+  const verbs = { pause: "paused", resume: "resumed", priority: "moved to front", verify: "verified", restore: "restored" };
+  let pendingItems = items,
+    lastOp = null;
 }
-async function policy(patch) {
-  await api("settings", { prefs: { ...prefs(), ...patch } });
+async function policy(changes) {
+  await saveSettings(changes);
   await refresh();
 }
 $("main").addEventListener(
@@ -798,6 +928,9 @@ $("main").addEventListener(
     if (op === "layout") {
       view = view === "list" ? "grid" : "list";
       localStorage.jtView = view;
+      // Tiles and list rows differ (thumbnails), so rebuild instead of morphing.
+      $("rows").replaceChildren();
+      $("rows")._jtHtml = $("rows")._jtSignature = undefined;
       render();
     }
     if (op === "fav") {
@@ -846,11 +979,12 @@ $("main").addEventListener(
           2,
         ),
       );
-    if (op === "speedTest") {
-      const start = performance.now();
-      await api("speed_test");
-      notify((1048.576 / (performance.now() - start)).toFixed(1) + " MB/s · dashboard link only");
-    }
+    if (op === "speedTest")
+      await guard(el, async () => {
+        const start = performance.now();
+        await api("speed_test");
+        notify((1048.576 / (performance.now() - start)).toFixed(1) + " MB/s · dashboard link only");
+      });
     if (op === "timer")
       modal(
         "Pause options",
@@ -867,13 +1001,21 @@ $("main").addEventListener(
           });
         },
       );
+    let retryTargets = null;
     if (op === "retryAll")
       modal(
         "Retry failed jobs",
         "<p>Retry all jobs marked for review on online devices.</p>",
         "Retry",
         async () => {
-          for (const d of onlineDevices()) await api("retry_all", { device: d.device });
+          const targets = (retryTargets ??= onlineDevices().map((d) => d.device));
+          const results = await pool(targets, 3, (device) => api("retry_all", { device }));
+          const failed = targets.filter((_, i) => results[i].status === "rejected");
+          const reasons = results.filter((r) => r.status === "rejected").map((r, i) => failed[i] + ": " + r.reason.message);
+          retryTargets = failed;
+          const summary = (targets.length - failed.length) + " devices retried" + (failed.length ? ", " + failed.length + " failed: " + reasons.join(" · ") : "");
+          if (failed.length) throw Error(summary + ". Retry again for the failed devices.");
+          notify(summary);
         },
       );
     if (op === "snapshot") restoreDialog(device, id, true);

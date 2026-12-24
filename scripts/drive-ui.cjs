@@ -107,7 +107,7 @@ const { createInterface } = require("node:readline");
             ["spark","Training/epoch-30.safetensors",36,2],["studio","Photos/RAW.zip",28,3],
             ["mac","Audio/Studio.wav",18,4],["studio","Audio/Studio.wav",18,4],
             ["spark","Data/samples.parquet",14,5],["studio","Render/Forest.blend",10,6],
-          ].map(([device,path,size,id],index)=>({device,path,id,index,modified:1767186000,
+          ].map(([device,path,size,id],index)=>({device,path,id,index,key:device+":"+id+":"+index,modified:1767186000,
             dest:"Archive",size:size*1e9,hash:"hash"+id,remote:"remote"+id,alias:index===5}));
           document.getElementById("notice").hidden=true;
           render();

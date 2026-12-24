@@ -401,3 +401,12 @@ kbd {
 .health .st-stats {grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
 .health .st-stats small {margin-top:6px}
 .review-list {max-height:32vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:var(--paper);border-radius:12px}
+/* Long lists: let the browser skip layout and paint for off-screen rows. */
+#rows > :is(.job, .line, .entry:not(.st)),
+.st-files > .st-file {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+#rows.tiles > .line {
+  contain-intrinsic-size: auto 220px;
+}

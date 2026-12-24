@@ -26,6 +26,129 @@ const esc = (value) =>
     /[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
+// --- Keyed DOM reconciliation -------------------------------------------
+// patch() morphs a container towards new HTML instead of replacing it, so
+// focus, selection, clicks in progress and CSS transitions survive polling.
+// Children with data-key are matched by key (and moved); others by position.
+// Elements marked data-preserve (loaded thumbnails) or data-busy (an action
+// in flight) are left untouched.
+const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute("data-key") : null);
+function morphAttrs(from, to) {
+  for (const { name } of [...from.attributes]) if (!to.hasAttribute(name)) from.removeAttribute(name);
+  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  if (from.nodeName === "INPUT") {
+    if (/^(checkbox|radio)$/.test(from.type)) from.checked = to.hasAttribute("checked");
+    else if (from !== document.activeElement && to.hasAttribute("value") && from.value !== to.getAttribute("value"))
+      from.value = to.getAttribute("value");
+  }
+  if (from.nodeName === "OPTION") from.selected = to.hasAttribute("selected");
+}
+function morphNode(from, to) {
+  if (from.nodeType !== 1) {
+    if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
+    return;
+  }
+  if (from.hasAttribute("data-preserve") || from.hasAttribute("data-busy") || from.isEqualNode(to)) return;
+  morphAttrs(from, to);
+  morphChildren(from, to);
+}
+function morphChildren(from, to) {
+  const wanted = new Set();
+  for (const n of to.childNodes) if (keyOf(n) != null) wanted.add(keyOf(n));
+  const keyed = new Map();
+  for (const n of [...from.childNodes]) {
+    const k = keyOf(n);
+    if (k == null) continue;
+    // Drop stale rows first so kept rows (and focus inside them) need not move.
+    if (!wanted.has(k) || keyed.has(k)) n.remove();
+    else keyed.set(k, n);
+  }
+  let cur = from.firstChild;
+  for (const want of [...to.childNodes]) {
+    const k = keyOf(want);
+    let match = null;
+    if (k != null) {
+      match = keyed.get(k) || null;
+      if (match && match.nodeName !== want.nodeName) match = null;
+      keyed.delete(k);
+    } else if (
+      cur &&
+      keyOf(cur) == null &&
+      cur.nodeType === want.nodeType &&
+      (cur.nodeName === want.nodeName || (cur.nodeType === 1 && cur.hasAttribute("data-preserve")))
+    )
+      match = cur;
+    if (!match) {
+      from.insertBefore(want, cur);
+      continue;
+    }
+    if (match === cur) cur = cur.nextSibling;
+    else from.insertBefore(match, cur);
+    morphNode(match, want);
+  }
+  while (cur) {
+    const next = cur.nextSibling;
+    cur.remove();
+    cur = next;
+  }
+}
+const template = document.createElement("template");
+function patch(container, html) {
+  if (container._jtHtml === html) return false;
+  container._jtHtml = html;
+  container._jtSignature = undefined;
+  template.innerHTML = html;
+  morphChildren(container, template.content);
+  template.innerHTML = "";
+  return true;
+}
+// Adds a reconciliation key to the first element of a rendered fragment.
+const keyed = (key, html) =>
+  html.replace(/^\s*<([a-z][\w-]*)/i, (m) => m + ' data-key="' + esc(key) + '"');
+function patchList(container, items, keyFn, renderFn, empty = "") {
+  return patch(container, items.length ? items.map((x, i) => keyed(keyFn(x, i), renderFn(x, i))).join("") : empty);
+}
+// Disables a control until the async call settles, even across re-renders.
+async function guard(el, fn) {
+  if (el?.hasAttribute("data-busy")) return;
+  el?.setAttribute("data-busy", "1");
+  if (el) el.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    if (el) {
+      el.removeAttribute("data-busy");
+      el.disabled = false;
+      // Renders during the call skipped this control; let the next one update it.
+      for (let n = el.parentNode; n; n = n.parentNode) n._jtHtml = n._jtSignature = undefined;
+      if (el.isConnected && overview) render();
+    }
+  }
+}
+// Runs fn over items with bounded concurrency; never stops at a failure.
+async function pool(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      [results[i]] = await Promise.allSettled([Promise.resolve().then(() => fn(items[i], i))]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+const ago = (t) => {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 90
+    ? "just now"
+    : s < 5400
+      ? Math.round(s / 60) + " minutes ago"
+      : s < 129600
+        ? Math.round(s / 3600) + " hours ago"
+        : Math.round(s / 86400) + " days ago";
+};
+// -------------------------------------------------------------------------
 function bytes(n) {
   let unit = 0;
   n = Number(n);
@@ -50,17 +173,48 @@ let series = [],
   wasBusy = false;
 const prefs = () => overview.prefs;
 const nativeDrive = window.__TAURI__?.core?.invoke;
-async function api(op, params = {}) {
+// Operations that change nothing. Every other request carries an idempotency
+// key so a retried or duplicated request is applied at most once.
+const readOnly = new Set([
+  "status", "overview", "inventory", "matches", "browse", "preview", "events", "activity", "history",
+  "logs", "space", "receive", "thumbnail", "thumb", "login", "lock", "diff", "speed_test",
+  "review_archive", "review_cleanup", "review_retention",
+]);
+// Keys for the open dialog: retrying the same request after a transport
+// failure reuses its key; a new dialog or a server rejection starts fresh.
+let dialogIdem = new Map();
+const newIdem = () =>
+  crypto.randomUUID?.() ||
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+async function api(op, params = {}, { signal, timeout } = {}) {
+  const body = { ...params, op };
+  let retryKey;
+  if (!readOnly.has(op) && !body.idem) {
+    retryKey = $("dialog")?.open ? JSON.stringify(body) : null;
+    body.idem = (retryKey && dialogIdem.get(retryKey)) || newIdem();
+    if (retryKey) dialogIdem.set(retryKey, body.idem);
+  }
+  // A definite answer from the agent ends this logical action.
+  const settled = () => retryKey && dialogIdem.delete(retryKey);
   if (nativeDrive) {
-    const result = await nativeDrive("drive_request", { body: { ...params, op } }).catch(e => { if(String(e).includes("Desktop locked")) location.replace("setup.html?locked"); throw Error(String(e)); });
+    const result = await nativeDrive("drive_request", { body }).catch((e) => {
+      if (String(e).includes("Desktop locked")) location.replace("setup.html?locked");
+      throw Error(String(e));
+    });
+    if (signal?.aborted) throw Error("Cancelled");
+    settled();
     if (result.error) throw Error(result.error);
     return result;
   }
+  const signals = [signal, timeout && AbortSignal.timeout?.(timeout)].filter(Boolean);
   const res = await fetch("/api", {
     method: "POST",
     headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
     redirect: "error",
-    body: JSON.stringify({ ...params, op }),
+    body: JSON.stringify(body),
+    signal: signals.length > 1 && AbortSignal.any ? AbortSignal.any(signals) : signals[0],
+  }).catch((e) => {
+    throw e.name === "TimeoutError" ? Error("The agent did not answer in time. Retrying soon.") : e;
   });
   if (res.status === 401) {
     if (overview) location.reload();
@@ -69,8 +223,31 @@ async function api(op, params = {}) {
   if (res.status === 429) throw Error("Too many login attempts. Wait a minute.");
   if (!res.ok) throw Error("Request failed. Check the agent.");
   const data = await res.json();
+  settled();
   if (data.error) throw Error(data.error);
   return data;
+}
+// Writes only the changed settings, guarded by the revision they were based on.
+async function saveSettings(next, base = prefs()) {
+  const changes = Object.fromEntries(
+    Object.entries(next).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(base[k])),
+  );
+  if (!Object.keys(changes).length) return false;
+  try {
+    await api(
+      "settings",
+      overview.prefs_rev == null ? { prefs: { ...prefs(), ...changes } } : { changes, rev: overview.prefs_rev },
+    );
+  } catch (e) {
+    if (!String(e.message).includes("Settings changed elsewhere")) throw e;
+    await refresh().catch(report);
+    notify("Settings changed on another screen. Review the current values and try again.");
+    throw Object.assign(
+      Error("Settings changed on another screen. The current values are shown; apply your change again."),
+      { conflict: true },
+    );
+  }
+  return true;
 }
 function notify(text) {
   notices.unshift({ at: Date.now() / 1000, detail: text });
@@ -104,7 +281,7 @@ function drawStats() {
       ? bytes(remain) + " left in your Jalantol budget."
       : "Daily limit reached. Waiting for midnight.";
   $("online").textContent = devices.filter((d) => !d.offline).length + " online";
-  $("machines").innerHTML = devices
+  patch($("machines"), devices
     .map(
       (d) =>
         '<div class="device">' +
@@ -117,7 +294,7 @@ function drawStats() {
         (d.offline ? "" : '<span class="dot"></span>') +
         "</div>",
     )
-    .join("");
+    .join(""));
   let stats = "";
   if (limit && overview.growth > 0)
     stats +=
@@ -134,7 +311,7 @@ function drawStats() {
         bytes(d.older) +
         " in versions older than the latest three per file. Preview only. Nothing is deleted.</p>";
   }
-  $("stats").innerHTML = stats;
+  patch($("stats"), stats);
   const speed = series.at(-1) || 0;
   $("speed").textContent = speed.toFixed(1);
   const max = Math.max(1, ...series);
@@ -285,53 +462,105 @@ function render() {
       ? "Schedules use the source device’s local time."
       : "Browse versions and restore to a separate folder on the source device.";
   $("section").textContent = queue ? "Upload queue" : scheduled ? "Scheduled folders" : "File versions";
-  $("new").innerHTML = icon("plus") + (scheduled ? "New schedule" : "New upload");
+  patch($("new"), icon("plus") + (scheduled ? "New schedule" : "New upload"));
   $("pause").hidden = !queue;
-  $("pause").innerHTML =
+  patch(
+    $("pause"),
     icon(prefs().paused || prefs().drain ? "play" : "pause") +
-    (prefs().paused || prefs().drain ? "Resume all" : "Pause all");
+      (prefs().paused || prefs().drain ? "Resume all" : "Pause all"),
+  );
   $("filters").hidden = !queue;
   $("searchbar").hidden = tab !== "History";
-  $("filters").innerHTML = ["All", "Uploading", "Waiting", "Review"]
-    .map(
-      (f) =>
-        '<button class="' + (filter === f ? "active" : "") + '" data-filter="' + f + '">' + f + "</button>",
-    )
-    .join("");
+  patch(
+    $("filters"),
+    ["All", "Uploading", "Waiting", "Review"]
+      .map(
+        (f) =>
+          '<button class="' + (filter === f ? "active" : "") + '" data-filter="' + f + '">' + f + "</button>",
+      )
+      .join(""),
+  );
   if (!queue && !scheduled && !["Files", "History"].includes(tab)) {
     drawStats();
     workspace([]);
     return;
   }
   const key = queue ? "jobs" : scheduled ? "schedules" : "history";
+  const favorites = !queue && !scheduled && onlyFav ? new Set(remembered("Fav")) : null;
   const list = devices
     .flatMap((d) => (d[key] || []).map((j) => ({ ...j, device: d.device, power: d.power })))
     .filter((j) => !queue || !projectQueue || j.path.startsWith(projectQueue + "/"))
-    .filter((j) => !queue || filter === "All" || filter === state(j));
+    .filter((j) => !queue || filter === "All" || filter === state(j))
+    .filter((j) => !favorites || favorites.has(idFor(j)));
   $("prev").disabled = offset === 0;
   $("next").disabled = !devices.some((d) => d.history?.length === 50);
   const count = devices.reduce((sum, d) => sum + (d.count || 0), 0);
   $("number").textContent = queue && !projectQueue ? count : list.length;
-  $("rows").innerHTML =
-    list.map(row).join("") ||
-    (queue
-      ? '<div class="empty"><h3>Nothing in this view</h3><p>Select New upload to preview an approved folder.</p></div>'
-      : '<p class="empty">Nothing here yet.</p>');
-  if (queue && devices.some((d) => projectQueue ? d.jobs?.length === 100 : d.count > 100))
-    $("rows").insertAdjacentHTML(
-      "beforeend",
-      '<p class="pad muted">Showing the first 100 jobs per device. More load as uploads finish.</p>',
+  // Skip building rows at all when nothing they show has changed.
+  const truncated = queue && devices.some((d) => (projectQueue ? d.jobs?.length === 100 : d.count > 100));
+  const signature = JSON.stringify([tab, filter, view, onlyFav, prefs().paused, [...selected], truncated, list]);
+  if ($("rows")._jtSignature !== signature) {
+    const kind = queue ? "j:" : scheduled ? "s:" : "h:";
+    const items = list.map((j) => [kind + idFor(j), row(j)]);
+    if (truncated)
+      items.push(["more", '<p class="pad muted">Showing the first 100 jobs per device. More load as uploads finish.</p>']);
+    patchList(
+      $("rows"),
+      items,
+      ([k]) => k,
+      ([, html]) => html,
+      queue
+        ? '<div class="empty"><h3>Nothing in this view</h3><p>Select New upload to preview an approved folder.</p></div>'
+        : favorites
+          ? '<p class="empty">No favorites on this page.</p>'
+          : '<p class="empty">Nothing here yet.</p>',
     );
+    $("rows")._jtSignature = signature;
+  }
   drawStats();
   workspace(list);
 }
+// Coalesces refresh requests: at most one in flight and one queued. While the
+// page is hidden nothing is fetched; becoming visible refreshes immediately.
+let refreshing = null,
+  refreshQueued = false;
+function refreshSoon() {
+  if (document.visibilityState === "hidden") return refreshing || Promise.resolve();
+  if (refreshing) {
+    refreshQueued = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    try {
+      do {
+        refreshQueued = false;
+        try {
+          await refresh();
+        } catch (err) {
+          report(err);
+        }
+      } while (refreshQueued && document.visibilityState !== "hidden");
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+document.addEventListener("visibilitychange", () => {
+  // Anything may have changed while hidden: refresh at once on return.
+  if (document.visibilityState === "visible" && overview && owner) refreshSoon();
+});
 async function refresh() {
   const seq = ++request,
-    info = await api("overview");
+    info = await api("overview", {}, { timeout: 20000 });
   const data = await Promise.all(
     info.devices.map(async (device) => {
       try {
-        return await api("status", { device, project: projectQueue, search: $("search").value, offset });
+        return await api(
+          "status",
+          { device, project: projectQueue, search: $("search").value, offset },
+          { timeout: 20000 },
+        );
       } catch (e) {
         return { device, offline: "Waiting for device · " + e.message };
       }
@@ -413,6 +642,7 @@ function go(t) {
   }
   selected.clear();
   if (t === "Storage" && tab !== t) lastScan = 0;
+  if (tab === "Storage" && t !== "Storage") dropStorageCache();
   tab = t;
   document.body.classList.remove("mobileMenu");
   filter = "All";
@@ -449,16 +679,15 @@ $("search").oninput = () => {
     refresh().catch(report);
   }, 300);
 };
-$("pause").onclick = async () => {
-  try {
-    await api("settings", {
-      prefs: { ...prefs(), paused: !(prefs().paused || prefs().drain), pause_until: 0, drain: false },
-    });
-    await refresh();
-  } catch (e) {
-    report(e);
-  }
-};
+$("pause").onclick = () =>
+  guard($("pause"), async () => {
+    try {
+      await saveSettings({ paused: !(prefs().paused || prefs().drain), pause_until: 0, drain: false });
+      await refresh();
+    } catch (e) {
+      report(e);
+    }
+  });
 $("close").onclick = () => $("dialog").close();
 function modal(title, html, label, submit) {
   $("form").onclick = null;
@@ -471,8 +700,12 @@ function modal(title, html, label, submit) {
     "</button>";
   const send = $("submit"),
     msg = $("problem");
+  let sending = false;
+  dialogIdem = new Map();
   $("form").onsubmit = async (e) => {
     e.preventDefault();
+    if (sending) return;
+    sending = true;
     send.disabled = true;
     msg.textContent = "Working…";
     try {
@@ -487,10 +720,11 @@ function modal(title, html, label, submit) {
     } catch (err) {
       msg.textContent = err.message;
     } finally {
+      sending = false;
       send.disabled = false;
     }
   };
-  $("dialog").showModal();
+  if (!$("dialog").open) $("dialog").showModal();
 }
 function settings() {
   const p = prefs();
@@ -531,7 +765,6 @@ function settings() {
     "Apply to all devices",
     async () => {
       const values = {
-        ...prefs(),
         ...readSettings(),
         speed: +$("speedInput").value,
         budget: +$("daily").value,
@@ -539,7 +772,15 @@ function settings() {
       for (const k of Object.keys(toggles)) values[k] = $("opt" + k).checked;
       if (values.notify && !p.notify && window.Notification?.permission === "default")
         await Notification.requestPermission();
-      await api("settings", { prefs: values });
+      try {
+        await saveSettings(values, p);
+      } catch (e) {
+        if (!e.conflict) throw e;
+        // Show the values that are current now; the user applies again.
+        settings();
+        $("problem").textContent = e.message;
+        return true;
+      }
     },
   );
 }
@@ -698,7 +939,9 @@ $("new").onclick = () => {
 $("rows").onclick = async (e) => {
   const btn = e.target.closest("[data-op]");
   if (!btn) return;
-  const { device, id } = btn.closest("[data-id]").dataset,
+  const holder = btn.closest("[data-id]");
+  if (!holder) return;
+  const { device, id } = holder.dataset,
     params = { device, id: +id };
   const op = btn.dataset.op;
   const act = async (name) => {
@@ -710,7 +953,12 @@ $("rows").onclick = async (e) => {
     return;
   }
   if (op === "details") {
-    const j = devices.find((d) => d.device === device).jobs.find((j) => j.id === +id);
+    const j = devices.find((d) => d.device === device)?.jobs?.find((j) => j.id === +id);
+    if (!j) {
+      notify("This transfer has finished or moved. Refreshing the queue.");
+      refreshSoon();
+      return;
+    }
     const canRemove = j.state === "review" || (j.hold && j.state !== "uploading");
     modal(
       "Transfer details",
@@ -738,20 +986,27 @@ $("rows").onclick = async (e) => {
       () => act(j.state === "review" || j.hold ? "resume" : "pause"),
     );
     $("priority").disabled = j.state !== "queued";
-    $("priority").onclick = () =>
-      act("priority")
-        .then(() => $("dialog").close())
-        .catch(report);
-    if (canRemove)
-      $("discard").onclick = async () => {
+    $("priority").onclick = (ev) =>
+      guard(ev.currentTarget, async () => {
         try {
-          await act("cancel");
+          await act("priority");
           $("dialog").close();
-          await refresh();
-        } catch (e) {
-          $("problem").textContent = e.message;
+          refreshSoon();
+        } catch (err) {
+          $("problem").textContent = err.message;
         }
-      };
+      });
+    if (canRemove)
+      $("discard").onclick = (ev) =>
+        guard(ev.currentTarget, async () => {
+          try {
+            await act("cancel");
+            $("dialog").close();
+            await refresh();
+          } catch (err) {
+            $("problem").textContent = err.message;
+          }
+        });
   } else if (["restore", "verify", "remove"].includes(op)) {
     modal(
       op === "restore" ? "Restore a copy" : op === "verify" ? "Verify this version" : "Remove schedule",
@@ -768,11 +1023,14 @@ $("rows").onclick = async (e) => {
       () => act(op),
     );
   } else {
-    try {
-      await act(op);
-      await refresh();
-    } catch (err) {
-      report(err);
-    }
+    // Run now, Pause and Resume act immediately: one request per click.
+    await guard(btn, async () => {
+      try {
+        await act(op);
+        await refresh();
+      } catch (err) {
+        report(err);
+      }
+    });
   }
 };
