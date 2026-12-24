@@ -736,12 +736,22 @@ fn busy_and_full_hosts_answer_before_reading_the_body() {
             .unwrap()
     };
     // Four uploads in flight take every slot: the fifth is told to retry.
-    let held: Vec<_> = (0..4)
+    let mut held: Vec<_> = (0..4)
         .map(|i| held_upload(s.addr(), &format!("held{i}")))
         .collect();
-    // Until all four have reached the handler, a probe may still get a slot.
+    // Until all four have reached the handler, a probe may still get a slot,
+    // and a held upload arriving while that probe runs is itself refused. A
+    // held upload the host already answered is replaced before probing again.
     let start = Instant::now();
     let busy = (0..).find_map(|n| {
+        for (i, h) in held.iter_mut().enumerate() {
+            h.set_nonblocking(true).unwrap();
+            let answered = h.peek(&mut [0]).is_ok();
+            h.set_nonblocking(false).unwrap();
+            if answered {
+                *h = held_upload(s.addr(), &format!("held{i}-{n}"));
+            }
+        }
         let res = put(&format!("probe{n}"));
         if res.status() == 429 || start.elapsed() > Duration::from_secs(10) {
             return Some(res);
