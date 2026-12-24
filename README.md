@@ -1,22 +1,114 @@
 <h1 align="center"><img src="docs/banner.svg" alt="Jalantol" width="100%"></h1>
 
 <p align="center">
-  <strong>Share a folder over Tailscale. Open it in a browser or sync it from the terminal.</strong><br>
-  One Rust executable for Windows, macOS and Linux, including ARM64.
+  <strong>Your files, on every device you own. No cloud in the middle.</strong><br>
+  Share a folder over Tailscale, open it in any browser, or sync it from the terminal.<br>
+  One Rust executable for Windows, macOS and Linux, from laptops to a DGX Spark.
+</p>
+
+<p align="center">
+  <a href="https://github.com/gungunfebrianza/jalantol/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/gungunfebrianza/jalantol?style=flat-square&color=0f705b&label=release"></a>
+  <a href="https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/gungunfebrianza/jalantol/test.yml?branch=main&style=flat-square&label=tests"></a>
+  <img alt="Windows, macOS, Linux and ARM64" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20ARM64-297863?style=flat-square">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/made%20with-Rust-b7410e?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Tailscale only" src="https://img.shields.io/badge/network-Tailscale%20only-242424?style=flat-square&logo=tailscale&logoColor=white">
+</p>
+
+<p align="center">
+  <a href="https://github.com/gungunfebrianza/jalantol/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20x64-0f705b?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0zIDNoOC41djguNUgzem05LjUgMEgyMXY4LjVoLTguNXpNMyAxMi41aDguNVYyMUgzem05LjUgMEgyMVYyMWgtOC41eiIvPjwvc3ZnPg=="></a>
+  <a href="https://github.com/gungunfebrianza/jalantol/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download-macOS-0f705b?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/gungunfebrianza/jalantol/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux%20x64-0f705b?style=for-the-badge&logo=linux&logoColor=white"></a>
+  <a href="https://github.com/gungunfebrianza/jalantol/releases/latest"><img alt="Download for DGX Spark and ARM64" src="https://img.shields.io/badge/Download-DGX%20Spark%20%2F%20ARM64-0f705b?style=for-the-badge&logo=nvidia&logoColor=white"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#why-jalantol">Why Jalantol</a> ·
   <a href="#google-drive">Google Drive</a> ·
   <a href="#get-jalantol">Get Jalantol</a> ·
   <a href="#file-transfers">File transfers</a> ·
   <a href="#folder-sync">Folder sync</a> ·
+  <a href="#guides">Guides</a> ·
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-![Jalantol showing a writable Studio folder with datasets, renders, and files ready to download](docs/screenshots/studio.png)
+![A shared Studio folder in the browser, with two files ticked and a Download ZIP button](docs/screenshots/studio.png)
 
-Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a dataset onto a DGX Spark. Any machine can host. Only the host needs Jalantol for browser access. For command-line transfers and recurring sync, install Jalantol on the second machine too.
+Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a training run onto a DGX Spark. Any machine can host. Only the host needs Jalantol for browser access. For command-line transfers and recurring sync, install Jalantol on the second machine too.
+
+## Why Jalantol
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**Nothing to install on the other side.** Phones, tablets and laptops open the share in a browser: browse, search, sort, download a whole selection as one ZIP, or, on a share started with `--write`, drop files in to upload.
+
+</td>
+<td width="33%" valign="top">
+
+**Private by default.** Listens only on this computer or your Tailscale address, makes a fresh random key at every start, rejects unexpected Host headers and stays read-only until you add `--write`.
+
+</td>
+<td width="33%" valign="top">
+
+**Every byte checked.** Each file is verified with SHA-256 and staged beside its destination, then moved into place. A failed file never replaces a good one.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Fast on big and small files.** Up to 32 small files at once, folder hashes skip unchanged subtrees, changed files of 8 MiB or more send only their changed chunks, and interrupted downloads resume.
+
+</td>
+<td valign="top">
+
+**Sync that respects your data.** One-way or two-way, once or every hour. Deletions never propagate, conflicts keep both versions, and `--dry-run` shows the plan first.
+
+</td>
+<td valign="top">
+
+**A desktop app when you want one.** Share a folder with two clicks, watch it from the tray, and back up to Google Drive with encryption, scheduling and verified recovery.
+
+</td>
+</tr>
+</table>
+
+### See it work
+
+<p align="center">
+  <img src="docs/screenshots/terminal-sync.svg" width="100%" alt="Recorded jalantol sync output: a first sync copies 8 files, a second sync after a new checkpoint reuses 309,682,931 of 314,572,800 bytes and transfers 4.9 MB, and an hourly sync prints when it runs next">
+</p>
+
+<p align="center"><em>Real Jalantol 0.8.1 output from a demo share. After training rewrites a 300 MB checkpoint, the second sync sends 4.9 MB.</em></p>
+
+### How it works
+
+```mermaid
+flowchart LR
+    subgraph tailnet["Your tailnet · encrypted by Tailscale"]
+        host["🖥️ Windows PC<br/>jalantol serve"]
+        mac["💻 Mac<br/>any browser"]
+        phone["📱 Phone<br/>any browser"]
+        spark["⚡ DGX Spark<br/>jalantol sync"]
+    end
+    mac -- "browse · download · upload" --> host
+    phone -- "browse · download · upload" --> host
+    spark <-- "sync · SHA-256 verified · deltas" --> host
+    host -. "optional encrypted backup" .-> drive[("☁️ Google Drive")]
+```
+
+The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuard tunnels, behind an access key. Nothing is uploaded to a third party unless you turn on Drive backups.
+
+### What's new in 0.8.1
+
+- **Downloads for every platform:** Windows x64, macOS (Apple silicon), Linux x64 and Linux ARM64 for DGX Spark, each with a SHA-256 file.
+- **A hidden key prompt**, so the access key never shows on screen.
+- **A sync that says how it's going:** progress on big transfers, a closing line with size, time and speed, `RESUME` when it continues a partial download, and timestamps on every `--every` run.
+- **Clearer errors:** "nothing is listening" versus "cannot reach the host", and an `--every` loop that stops with advice when the host restarted with a new key.
+
+See the [changelog](CHANGELOG.md) for every release.
 
 ## Quick start
 
@@ -62,7 +154,7 @@ Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choo
 
 Open **Recovery → Verify contents** to test a real download. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 
-![Jalantol 0.6 recovery screen with simulated backup health and verification results](docs/drive/health.png)
+![The Drive recovery screen with backup health, verification results and recovery actions, from the local simulator](docs/drive/health.png)
 
 Read the [upgrade, retention and device security guide](docs/drive/README.md#upgrading-to-060) before switching agents. Export a recovery kit, keep your keys separate and test a small restore first.
 
@@ -267,6 +359,14 @@ A conflict makes the run fail, and the timer retries later. Names that differ on
 
 </details>
 
+## Guides
+
+Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian):
+
+- [Cara install Jalantol di Windows](docs/blog/2026-12-24-1506-blog-cara-install-jalantol-di-windows.md): download, verify, share a folder, open it on a phone and set up Drive backups.
+- [Sync hasil training dari DGX Spark ke Windows](docs/blog/2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md): install on a Spark, pull checkpoints to a PC, delta updates, hourly sync and sending datasets back.
+- [Setup and recovery guide](docs/drive/README.md) for Google Drive (in English).
+
 ## Troubleshooting
 
 Jalantol uses HTTP inside [Tailscale’s encrypted connections](https://tailscale.com/docs/reference/connection-types). It has no built-in TLS. Keep Tailscale connected, bypass browser proxies for the share and never forward its port to the public internet. The [address range](https://tailscale.com/docs/concepts/tailscale-ip-addresses) alone cannot verify that a route uses Tailscale.
@@ -275,8 +375,9 @@ Jalantol uses HTTP inside [Tailscale’s encrypted connections](https://tailscal
 | --- | --- |
 | The URL starts with `127.0.0.1` | Restart with `--tailscale` for remote access. Plain Wi-Fi addresses and IPv6 are unsupported. |
 | Device name fails | Names require the Tailscale CLI. Use the host's verified Tailscale IPv4 address instead. A host without the CLI can use `--bind` followed by its Tailscale IPv4 address. |
-| The browser cannot connect | Check that the host is awake and sharing. Run `tailscale ping studio-pc` with the actual name and check the tailnet policy and firewall for TCP port 7433 or your chosen port. |
-| Invalid key | Check the current terminal on the host. Restarting normally generates a new key. |
+| `nothing is listening at …` | The host is reachable but nothing is shared on that port: start `jalantol serve` there or fix the port. |
+| `could not reach …` or the browser cannot connect | Check that the host is awake and sharing. Run `tailscale ping studio-pc` with the actual name and check the tailnet policy and firewall for TCP port 7433 or your chosen port. |
+| Invalid key | Check the current terminal on the host. Restarting normally generates a new key; [keep one key across restarts](#file-transfers) for a long-running share. |
 | Upload button is missing | Restart the share with `--write`. Cancel stops the current upload and queue. Retry resends unfinished files to the original folder. |
 
 Jalantol provides browser and terminal access. It does not mount a drive in Finder or File Explorer.
@@ -289,4 +390,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Integration tests run real client and server processes against temporary folders on a random loopback port.
+Integration tests run real client and server processes against temporary folders on a random loopback port. `node scripts/drive-ui.cjs <test binary>` drives the Drive dashboard and desktop pages in a headless browser and writes the screenshots used in [docs/drive](docs/drive/README.md).
+
+Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml): push a `vX.Y.Z` tag that matches `Cargo.toml` and it attaches the four platform archives to a draft release.
+
+<p align="center"><sub>Jalantol means "toll road" in Indonesian: a fast, private lane between your own machines.</sub></p>
