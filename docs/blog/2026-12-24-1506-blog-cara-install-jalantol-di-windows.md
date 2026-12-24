@@ -70,7 +70,7 @@ Di dalam ZIP Windows ada **dua program**:
 Daftarnya pendek:
 
 - **Windows 10 atau Windows 11, 64-bit (x64).** Rilis Windows saat ini hanya untuk x64. Cek di **Settings → System → About → System type**; harus tertulis *64-bit operating system, x64-based processor*.
-- **Sekitar 30 MB ruang disk** untuk programnya (ZIP-nya 9,7 MB).
+- **Sekitar 30 MB ruang disk** untuk programnya (ZIP-nya 10,9 MB).
 - **Koneksi internet** untuk mengunduh.
 - **Microsoft Edge WebView2 Runtime**, hanya untuk aplikasi desktop. Windows 11 sudah memilikinya. Di Windows 10 biasanya sudah terpasang lewat update Edge. Kalau belum, unduh *Evergreen Bootstrapper* dari [halaman resmi WebView2 Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 - **Untuk akses dari perangkat lain:** akun [Tailscale](https://tailscale.com/) (gratis), di PC dan di perangkat yang akan mengakses.
@@ -112,13 +112,13 @@ Jalantol dirilis di GitHub. **Selalu unduh dari halaman rilis resmi**, jangan da
    - `Jalantol-0.8.0-windows-x64.zip`, programnya.
    - `Jalantol-0.8.0-windows-x64.zip.sha256`, "sidik jari" untuk memeriksa keaslian ZIP.
 
-![Halaman rilis Jalantol v0.7.0 di GitHub, berisi petunjuk Windows dan daftar perubahan](images/2026-12-24-install-jalantol-di-windows/01-halaman-rilis-github.png)
+![Halaman rilis Jalantol v0.8.0 di GitHub, berisi petunjuk Windows dan daftar perubahan](images/2026-12-24-install-jalantol-di-windows/01-halaman-rilis-github.png)
 
-*Gambar ini halaman rilis v0.7.0; halaman v0.8.0 tersusun sama. Catatan rilisnya sudah merangkum petunjuk singkat untuk Windows. Gulir ke bawah sampai bagian **Assets** untuk mengunduh filenya.*
+*Halaman rilis v0.8.0. Catatan rilisnya sudah merangkum petunjuk singkat untuk Windows. Gulir ke bawah sampai bagian **Assets** untuk mengunduh filenya.*
 
 Secara default kedua file masuk ke folder **Downloads** (`C:\Users\<nama-kamu>\Downloads`).
 
-> 📝 **Catatan versi:** tutorial ini sekarang memakai **Jalantol 0.8.0**. Sebagian screenshot masih diambil dari 0.7.0, jadi angka versi di gambar bisa berbeda, tetapi langkahnya sama. Kalau saat kamu membaca sudah ada versi lebih baru, ganti saja angka `0.8.0` pada nama file.
+> 📝 **Catatan versi:** tutorial ini ditulis untuk **Jalantol 0.8.0**. Kalau saat kamu membaca sudah ada versi lebih baru, langkahnya tetap sama. Ganti saja angka `0.8.0` pada nama file.
 
 > 🧑‍💻 **Untuk yang penasaran:** di README ada juga cara mengambil *build artifact* dari GitHub Actions (build terbaru dari branch `main`, butuh login GitHub). Untuk pemula, **pakai halaman Releases saja**. Rilis sudah diuji dan disertai checksum.
 
@@ -264,7 +264,7 @@ Saatnya memastikan programnya bisa berjalan. Dari folder Jalantol:
 
 ![Output jalantol --version dan --help di PowerShell](images/2026-12-24-install-jalantol-di-windows/04-versi-dan-bantuan.png)
 
-*Kalau muncul `jalantol 0.8.0` (gambar ini masih dari 0.7.0) dan daftar perintah seperti ini, instalasi kamu berhasil. Selamat! 🎉*
+*Kalau muncul `jalantol 0.8.0` dan daftar perintah seperti ini, instalasi kamu berhasil. Selamat! 🎉*
 
 Daftar perintah di `--help` adalah peta seluruh fitur Jalantol:
 
@@ -353,7 +353,8 @@ Setelah terhubung, isi folder langsung terlihat:
 Yang bisa kamu lakukan di sini:
 
 - **Klik folder** untuk masuk ke dalamnya, dan **klik file** (atau ikon unduh di kanan) untuk mengunduhnya.
-- **Search this folder** mencari di folder yang sedang dibuka.
+- **Search this folder** mencari di folder yang sedang dibuka. Centang **Include subfolders in search** untuk ikut mencari di semua subfolder.
+- **Centang beberapa file atau folder** (atau klik **Select page**), lalu klik **Download ZIP** untuk mengunduh semuanya sekaligus dalam satu file ZIP.
 - **Name A–Z** mengubah urutan berdasarkan nama, ukuran, atau waktu diubah.
 - **Upload files** atau drag-and-drop file ke kotak bergaris (hanya mode `--write`). Ada progres upload dan tombol **Cancel**.
 - **Disconnect** di kanan atas untuk keluar.
@@ -361,6 +362,10 @@ Yang bisa kamu lakukan di sini:
 ![Isi folder Foto Liburan](images/2026-12-24-install-jalantol-di-windows/08-browser-isi-folder.png)
 
 *Masuk ke subfolder. Navigasi "Home" di atas daftar membantu kembali ke folder induk.*
+
+![Dua foto dicentang di folder Foto Liburan, dengan bar "2 selected" dan tombol Download ZIP](images/2026-12-24-install-jalantol-di-windows/19-browser-pilih-zip.png)
+
+*Dua file dicentang. Klik **Download ZIP** dan browser mengunduh keduanya dalam satu file. **Clear** membatalkan pilihan.*
 
 > 🔐 **Penting soal mode tulis:** `--write` berlaku untuk **seluruh folder yang dibagikan**. Upload lewat browser menolak nama file yang sudah ada, tetapi orang yang memegang kunci bisa mengganti file lewat fitur sync. Kalau kamu hanya ingin *menerima* kiriman, bagikan folder khusus, misalnya `D:\Berbagi\Inbox`, bukan seluruh drive D.
 
@@ -705,4 +710,4 @@ Kalau tutorial ini membantu, bagikan ke teman yang juga butuh. Kalau ada langkah
 
 ---
 
-*Ditulis untuk Jalantol 0.7.0 di Windows 10/11 x64 dan diperbarui untuk 0.8.0 (nama file, checksum, dan bagian 11.6). Perintah dan output terminal di artikel ini dijalankan sungguhan dengan build rilis 0.7.0. Screenshot berbagi folder lewat browser diambil dari build rilis tersebut. Screenshot aplikasi desktop dan dashboard Drive diambil dari lingkungan uji dengan akun Google simulasi.*
+*Ditulis untuk Jalantol 0.8.0 di Windows 10/11 x64. Output terminal di screenshot berasal dari perintah yang dijalankan sungguhan dengan build rilis 0.8.0 yang diunduh dari GitHub. Screenshot berbagi folder lewat browser diambil dari build rilis tersebut. Screenshot aplikasi desktop dan dashboard Drive diambil dari lingkungan uji dengan akun Google simulasi.*
