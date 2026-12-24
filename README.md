@@ -81,11 +81,12 @@ The dashboard defaults to localhost on port 7440. Run `jalantol drive --help` fo
 
 The agent protects its own catalog:
 
-- **Integrity checks.** It checks the catalog's structure at startup and its encrypted pages once a day. Archive, cleanup and retention refuse to run until the latest check has passed.
+- **Integrity checks.** It checks the catalog's structure at startup and, once a day, its encrypted pages and every snapshot's file list against the digest recorded when the snapshot was sealed. Archive, cleanup and retention refuse to run until the latest check has passed. Recovery kits carry these digests too, and a restore from a kit refuses a file list that does not match.
 - **Catalog backups.** After each new complete snapshot, it keeps up to three verified, encrypted copies (`catalog.bak-0.jtdb` to `catalog.bak-2.jtdb`) in the agent's data folder. It makes at most one copy an hour.
 - **Recovery code.** When the local vault key is first created, the agent prints it once as a recovery code. Store that code offline.
 - **Upgrades.** Older catalogs are upgraded in place in one transaction. A catalog from a newer release is refused.
-- **Upload faults.** Temporary Drive errors back off for up to 30 minutes and never need review. If Drive holds a copy with the wrong checksum, the agent discards that copy and uploads the file again, up to three times.
+- **Upload faults.** Temporary Drive errors back off for up to 30 minutes. One that keeps failing for a day, over 24 attempts, while other uploads still verify goes to review with its last error. If Drive holds a copy with the wrong checksum, the agent discards that copy and uploads the file again, up to three times.
+- **Resumable encryption.** Encrypted blocks use a nonce derived from the block's content, its Drive file and its position, so an interrupted upload resumes without downloading what Drive already holds. Two blocks look identical only when they are the same bytes at the same position of the same Drive file.
 - **Restore checks.** Once a month, with monthly checks enabled, the agent restores one small file end to end. The health panel shows when that last worked.
 
 ## Baper backup health

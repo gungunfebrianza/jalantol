@@ -135,6 +135,7 @@ pub fn integrity(db: &Connection, full: bool) -> Result<()> {
             "catalog page authentication failed: {}",
             problems.into_iter().take(3).collect::<Vec<_>>().join("; ")
         );
+        super::members::verify(db)?;
     }
     Ok(())
 }
@@ -384,7 +385,11 @@ impl Hub {
         if after > 0 {
             return Ok(json!({"jobs":jobs}));
         }
-        Ok(json!({"count":n,"total":total,"jobs":jobs}))
+        let root: Option<String> =
+            db.query_row("SELECT root FROM snapshots WHERE id=?", [snap], |r| {
+                r.get(0)
+            })?;
+        Ok(json!({"count":n,"total":total,"root":root,"jobs":jobs}))
     }
     pub fn diff(&self, a: i64, b: i64) -> Result<Value> {
         let db = self.db();
@@ -463,6 +468,15 @@ impl Hub {
                     json!({"snap":r.get::<_,i64>(0)?,"job_id":r.get::<_,i64>(1)?,"at":r.get::<_,i64>(2)?,"source":r.get::<_,String>(3)?,"dest":r.get::<_,String>(4)?}),
                 )?;
             }
+            // Each snapshot's membership root, so a restore can check the member
+            // list above against what was sealed.
+            let mut stmt = db.prepare(
+                "SELECT id,root FROM ready_snapshots WHERE root IS NOT NULL ORDER BY id",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                record(json!({"snapshot":r.get::<_,i64>(0)?,"root":r.get::<_,String>(1)?}))?;
+            }
             record(json!({"end":true}))?;
             buf.flush()?;
         }
@@ -530,9 +544,13 @@ pub fn restore_kit(
     let tx = db.transaction()?;
     tx.execute_batch("CREATE TABLE copies(id INTEGER PRIMARY KEY,data TEXT);CREATE TABLE selected(id INTEGER PRIMARY KEY);")?;
     let mut account = None;
+    let mut sealed_root = None;
     read_kit(input, key, |r| {
         if r["format"] == 1 {
             account = r["account"].as_str().map(String::from);
+        }
+        if snapshot.is_some() && r["snapshot"].as_i64() == snapshot {
+            sealed_root = r["root"].as_str().map(String::from);
         }
         if r["job"].is_object() && r["invalid"] != true {
             let id = r["id"].as_i64().context("missing job id")?;
@@ -556,6 +574,17 @@ pub fn restore_kit(
         n > 0 && missing == 0,
         "selection missing or incomplete in this recovery kit"
     );
+    // Kits from before membership roots carry none; newer ones must match.
+    if let Some(root) = sealed_root {
+        let members = db
+            .prepare("SELECT id,json_extract(data,'$.path') FROM selected JOIN copies USING(id)")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ensure!(
+            super::members::root_of(members.iter().map(|(id, p)| (*id, p.as_str()))) == root,
+            "this recovery kit's file list does not match the snapshot it was sealed with"
+        );
+    }
     ensure!(
         google.account()?["user"]["permissionId"] == account.context("no account id")?,
         "sign into the original Google account"

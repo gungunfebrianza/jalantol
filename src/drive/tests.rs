@@ -579,6 +579,29 @@ fn unchanged_directories_share_membership() -> Result<()> {
     assert_eq!(sets, 3, "a/ shared, b/ stored twice");
     let ready: i64 = db.query_row("SELECT count(*) FROM ready_snapshots", [], |r| r.get(0))?;
     assert_eq!(ready, 2);
+    // A root can be recomputed from the member list alone (as a recovery kit does).
+    for snap in &snaps {
+        let root: String = db.query_row("SELECT root FROM snapshots WHERE id=?", [snap], |r| {
+            r.get(0)
+        })?;
+        let list: Vec<(i64, String)> = db
+            .prepare("SELECT job,j_path FROM members JOIN jobs ON jobs.id=job WHERE snap=?")?
+            .query_map([snap], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(
+            members::root_of(list.iter().map(|(j, p)| (*j, p.as_str()))),
+            root
+        );
+    }
+    // The full catalog check notices a set that lost a member.
+    members::verify(&db)?;
+    catalog::integrity(&db, true)?;
+    db.execute(
+        "DELETE FROM member_items WHERE job=(SELECT max(job) FROM member_items)",
+        [],
+    )?;
+    let damaged = catalog::integrity(&db, true).unwrap_err().to_string();
+    assert!(damaged.contains("does not match its digest"), "{damaged}");
     Ok(())
 }
 #[test]
