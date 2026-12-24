@@ -33,6 +33,18 @@ use tokio::{
     task::spawn_blocking,
 };
 
+/// A folder as people write it: Windows canonical paths carry a `\\?\`
+/// prefix (`\\?\UNC\` for network shares) that only confuses.
+fn shown(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\")
+            .map_or(text.clone(), str::to_owned)
+    }
+}
+
 /// Advertised on every response so newer clients can use optional protocol
 /// features while older peers keep working.
 pub const FEATURES: &str = "tree,range,resume,delta";
@@ -135,7 +147,7 @@ pub async fn serve(
     });
     println!(
         "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {}\nPress Ctrl+C to stop.",
-        state.root.display(),
+        shown(&state.root),
         state.host,
         state.token
     );
@@ -1104,6 +1116,16 @@ async fn delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_are_shown_without_the_verbatim_prefix() {
+        assert_eq!(shown(Path::new(r"\\?\D:\Berbagi")), r"D:\Berbagi");
+        assert_eq!(shown(Path::new(r"\\?\UNC\nas\share")), r"\\nas\share");
+        assert_eq!(
+            shown(Path::new("/home/nama/hasil-training")),
+            "/home/nama/hasil-training"
+        );
+    }
 
     fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

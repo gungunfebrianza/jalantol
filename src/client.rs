@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -35,6 +35,70 @@ const RESUME_MIN: u64 = 4 << 20;
 const IDLE: Duration = Duration::from_secs(120);
 const CACHE_FILE: &str = ".jalantol-hashes.json";
 const LOCK_FILE: &str = ".jalantol-sync.lock";
+/// Progress is printed only for transfers at least this large, this often.
+const PROGRESS_MIN: u64 = 64 << 20;
+const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+
+/// File bytes sent or received over the network by this process, for progress
+/// and the transfer summary. Delta transfers count only what travelled.
+static MOVED: AtomicU64 = AtomicU64::new(0);
+
+/// Counts what a request body yields towards `MOVED`.
+struct Counted<R>(R);
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        MOVED.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+/// Bytes for people: `2.5 MB`, `419.4 MB`, `1.2 GB`.
+fn size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.1} MB", b / 1e6)
+    } else if b >= 1e3 {
+        format!("{:.1} kB", b / 1e3)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// The access key was refused: retrying cannot help.
+pub fn unauthorized(e: &anyhow::Error) -> bool {
+    status(e) == Some(StatusCode::UNAUTHORIZED)
+}
+
+/// A request that never got an answer, said plainly: either nothing listens
+/// at that address and port, or the host cannot be reached at all.
+fn unreachable(e: reqwest::Error) -> anyhow::Error {
+    let at = e
+        .url()
+        .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+        .unwrap_or_else(|| "the host".into());
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+    let mut refused = false;
+    while let Some(err) = source {
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            refused |= io.kind() == io::ErrorKind::ConnectionRefused;
+        }
+        source = err.source();
+    }
+    if refused {
+        anyhow!(
+            "nothing is listening at {at}. Check that `jalantol serve` is running there and that the port is right"
+        )
+    } else if e.is_timeout() || e.is_connect() {
+        anyhow!(
+            "could not reach {at}. Check that the host is awake and Tailscale is connected on both machines (try `tailscale ping`)"
+        )
+    } else {
+        anyhow!("could not reach Jalantol at {at}: {e}")
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug)]
 struct Features {
@@ -109,7 +173,7 @@ fn failed(response: Response) -> anyhow::Error {
 }
 
 fn checked(req: RequestBuilder) -> Result<Response> {
-    let response = req.send().context("could not reach Jalantol")?;
+    let response = req.send().map_err(unreachable)?;
     if !response.status().is_success() {
         return Err(failed(response));
     }
@@ -187,6 +251,7 @@ fn receive(response: &mut Response, out: &mut impl Write, digest: &mut Sha256) -
         digest.update(&buf[..n]);
         out.write_all(&buf[..n])?;
         count += n as u64;
+        MOVED.fetch_add(n as u64, Ordering::Relaxed);
     }
     Ok(count)
 }
@@ -624,7 +689,7 @@ impl Peer {
         if have > 0 {
             req = req.header(header::RANGE, format!("bytes={have}-"));
         }
-        let mut response = req.send().context("could not reach Jalantol")?;
+        let mut response = req.send().map_err(unreachable)?;
         let total = match response.status() {
             StatusCode::RANGE_NOT_SATISFIABLE if have > 0 => {
                 // Already complete, or longer than the file: verify below.
@@ -649,7 +714,9 @@ impl Peer {
                     span.split_once('-').map(|(a, _)| a) == Some(have.to_string().as_str()),
                     "invalid range response"
                 );
-                total.parse()?
+                let total = total.parse()?;
+                println!("RESUME  {path}  ({have} of {total} bytes kept)");
+                total
             }
             StatusCode::OK => {
                 have = 0;
@@ -738,6 +805,7 @@ impl Peer {
                 for missing in &remote.chunks[i..j] {
                     let mut data = vec![0; usize::try_from(missing.len)?];
                     response.read_exact(&mut data)?;
+                    MOVED.fetch_add(missing.len, Ordering::Relaxed);
                     ensure!(
                         sha256(&data) == missing.hash,
                         "source changed during transfer"
@@ -806,9 +874,10 @@ impl Peer {
                 req = req.query(&[("old", old)])
             }
             let input = File::open(file)?;
+            let len = input.metadata()?.len();
             Ok(req
-                .header("content-length", input.metadata()?.len())
-                .body(input))
+                .header("content-length", len)
+                .body(Body::sized(Counted(input), len)))
         })?;
         Ok(())
     }
@@ -832,6 +901,9 @@ impl Peer {
             .json::<Offset>()?
             .offset;
             let offset = if offset > size { 0 } else { offset };
+            if offset > 0 && attempt == 0 {
+                println!("RESUME  {path}  ({offset} of {size} bytes kept)");
+            }
             let mut input = File::open(file)?;
             input.seek(SeekFrom::Start(offset))?;
             let len = size - offset;
@@ -846,7 +918,7 @@ impl Peer {
             }
             let req = req
                 .header("content-length", len)
-                .body(Body::sized(input.take(len), len));
+                .body(Body::sized(Counted(input.take(len)), len));
             match checked(req) {
                 Ok(_) => return Ok(()),
                 Err(e) if attempt < 3 && transient(&e) => {
@@ -913,7 +985,7 @@ impl Peer {
                 .query(&[("path", path), ("hash", hash), ("old", old)])
                 .query(&[("size", local.size)])
                 .header("content-length", length)
-                .body(Body::sized(body, length)),
+                .body(Body::sized(Counted(body), length)),
         )?;
         println!("DELTA  {path}  ({reused} of {} bytes reused)", local.size);
         Ok(())
@@ -948,29 +1020,77 @@ impl Peer {
         done: impl Fn(&Job) + Sync,
     ) -> Vec<String> {
         let failures = Mutex::new(vec![]);
+        let (began, before) = (Instant::now(), MOVED.load(Ordering::Relaxed));
+        let total: u64 = jobs.iter().map(|j| j.size).sum();
+        let finished = AtomicUsize::new(0);
+        let over = AtomicBool::new(false);
         // Uploads stay at WORKERS: the host accepts only that many.
         let (small, rest): (Vec<&Job>, Vec<&Job>) =
             jobs.iter().partition(|j| !j.push && j.size < SMALL);
-        for (jobs, workers) in [(small, SMALL_WORKERS), (rest, WORKERS)] {
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|scope| {
-                for _ in 0..workers.min(jobs.len()) {
-                    scope.spawn(|| {
-                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            match self.transfer(root, job, cache) {
-                                Ok(()) => done(job),
-                                Err(e) => {
-                                    eprintln!("FAILED  {}  ({e:#})", job.path);
-                                    failures
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner)
-                                        .push(job.path.clone());
-                                }
-                            }
-                        }
-                    });
+        std::thread::scope(|outer| {
+            // Ends the progress thread however the workers finish: a panic
+            // in one must not leave this scope waiting for it forever.
+            struct Over<'a>(&'a AtomicBool);
+            impl Drop for Over<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
                 }
-            });
+            }
+            let _over = Over(&over);
+            // A large sync says how it is going, so a long transfer does not
+            // look like a hang.
+            if total >= PROGRESS_MIN {
+                outer.spawn(|| {
+                    let mut last = Instant::now();
+                    while !over.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        if last.elapsed() < PROGRESS_EVERY || over.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        last = Instant::now();
+                        let moved = MOVED.load(Ordering::Relaxed).saturating_sub(before);
+                        let rate = moved as f64 / began.elapsed().as_secs_f64();
+                        eprintln!(
+                            "  ... {} of {} files done, {} transferred ({}/s)",
+                            finished.load(Ordering::Relaxed),
+                            jobs.len(),
+                            size(moved),
+                            size(rate as u64)
+                        );
+                    }
+                });
+            }
+            for (jobs, workers) in [(&small, SMALL_WORKERS), (&rest, WORKERS)] {
+                let next = AtomicUsize::new(0);
+                std::thread::scope(|scope| {
+                    for _ in 0..workers.min(jobs.len()) {
+                        scope.spawn(|| {
+                            while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                match self.transfer(root, job, cache) {
+                                    Ok(()) => done(job),
+                                    Err(e) => {
+                                        eprintln!("FAILED  {}  ({e:#})", job.path);
+                                        failures
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner)
+                                            .push(job.path.clone());
+                                    }
+                                }
+                                finished.fetch_add(1, Ordering::Relaxed);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        let moved = MOVED.load(Ordering::Relaxed).saturating_sub(before);
+        if moved > 0 {
+            let seconds = began.elapsed().as_secs_f64();
+            println!(
+                "Transferred {} in {seconds:.1} s ({}/s)",
+                size(moved),
+                size((moved as f64 / seconds.max(0.001)) as u64)
+            );
         }
         let mut failures = failures
             .into_inner()
@@ -1269,6 +1389,34 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_read_like_people_write_them() {
+        assert_eq!(size(46), "46 B");
+        assert_eq!(size(2_493_302), "2.5 MB");
+        assert_eq!(size(419_430_400), "419.4 MB");
+        assert_eq!(size(1_200_000_000), "1.2 GB");
+    }
+
+    #[test]
+    fn a_closed_port_is_explained_in_one_line() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let e = Client::new()
+            .get(format!("http://127.0.0.1:{port}/list"))
+            .send()
+            .map_err(unreachable)
+            .unwrap_err();
+        let text = format!("{e:#}");
+        assert!(
+            text.starts_with(&format!("nothing is listening at 127.0.0.1:{port}")),
+            "{text}"
+        );
+        assert!(!text.contains("/list"), "{text}");
+    }
 
     #[test]
     fn collisions_cover_case_unicode_and_folders() {

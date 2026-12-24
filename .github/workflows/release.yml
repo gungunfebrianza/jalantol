@@ -1,0 +1,136 @@
+name: Release Jalantol
+# A version tag (vX.Y.Z) builds every platform and attaches the archives to
+# that release, creating it as a draft from CHANGELOG.md if it does not exist
+# yet. A manual run builds the same archives as artifacts and publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            label: Windows x64
+            flags: --features tray
+            desktop: true
+          - os: ubuntu-24.04
+            platform: linux-x64
+            label: Linux x64
+            flags: --features tray
+            desktop: true
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            label: Linux ARM64 (DGX Spark)
+            flags: ''
+            desktop: false
+          - os: macos-latest
+            platform: macos-arm64
+            label: macOS (Apple silicon)
+            flags: --features tray
+            desktop: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - if: runner.os == 'Linux' && matrix.desktop
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\Strawberry\perl\bin\perl.exe') {
+            'C:\Strawberry\perl\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+      - name: Check that the tag matches the version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - run: cargo +stable build --locked --release ${{ matrix.flags }}
+      - if: matrix.desktop
+        run: cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
+      - name: Package
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          LABEL: ${{ matrix.label }}
+          DESKTOP: ${{ matrix.desktop }}
+        run: |
+          name="Jalantol-$VERSION-$PLATFORM"
+          dir="dist/$name"
+          mkdir -p "$dir/Guide"
+          cp docs/drive/* "$dir/Guide/"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/jalantol.exe desktop/target/release/jalantol-desktop.exe "$dir/"
+            sed "s/{VERSION}/$VERSION/g" packaging/START-HERE-windows.txt | sed 's/$/\r/' > "$dir/START-HERE.txt"
+            archive="$name.zip"
+            (cd dist && 7z a -tzip "$archive" "$name" > /dev/null)
+          else
+            cp target/release/jalantol "$dir/"
+            if [[ "$DESKTOP" == true ]]; then
+              cp desktop/target/release/jalantol-desktop "$dir/"
+              line="Open ./jalantol-desktop for the desktop app (Drive backup and Share a folder)."
+            else
+              line="This build is headless: it has no desktop app or tray menu."
+            fi
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              cp desktop/org.jalantol.policy "$dir/"
+            fi
+            sed -e "s/{VERSION}/$VERSION/g" -e "s/{PLATFORM}/$LABEL/g" -e "s|{DESKTOP}|$line|" \
+              packaging/START-HERE-unix.txt > "$dir/START-HERE.txt"
+            archive="$name.tar.gz"
+            # tar keeps the executable bit, so nothing needs chmod after extraction.
+            tar -C dist -czf "dist/$archive" "$name"
+          fi
+          cd dist
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          cat "$archive.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the archives to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          ls -l dist
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            # The notes are the version's CHANGELOG.md section; review the draft before publishing.
+            awk -v head="## $version" '$0 == head { on = 1; next } /^## / { if (on) exit } on' CHANGELOG.md > notes.md
+            test -s notes.md || echo "See CHANGELOG.md." > notes.md
+            gh release create "$tag" dist/* --draft --verify-tag --title "Jalantol $tag" --notes-file notes.md
+          fi

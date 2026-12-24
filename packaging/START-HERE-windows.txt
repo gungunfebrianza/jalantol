@@ -1,0 +1,25 @@
+Jalantol {VERSION} for Windows x64
+
+1. Extract the entire ZIP. Keep jalantol-desktop.exe and jalantol.exe together.
+2. Upgrading? First export a recovery kit, stop the old agent and back up its
+   full state folder. Keep your keys. Read the "Upgrading" sections in
+   Guide\README.md before opening an existing catalog with this version.
+3. To share a folder with your other devices, open jalantol-desktop.exe and
+   choose Share a folder. Windows needs WebView2. When you share on
+   Tailscale, allow jalantol.exe through Windows Firewall on private
+   networks.
+4. For Drive backup, open jalantol-desktop.exe and follow the setup screen
+   to connect Google Drive and choose separate source and restore folders.
+5. For Baper, put the two executables directly in
+   %LOCALAPPDATA%\Programs\Jalantol
+   Open Project > Backup & Sync > Backup & Sync Center > Protection settings.
+   Save the recovery key separately. Select Set up Google Drive and then
+   Enable Drive backup. Approve the OS prompt. Use Baper with bridge revision 2.
+6. First-time Google sign-in requires your own Google Desktop OAuth client
+   JSON. Keep it outside all shared folders. Reuse the original account and
+   client for existing backups.
+7. Try a small backup and test restore before enabling schedules. Keep an
+   independent copy of important data.
+
+This portable Windows build is unsigned.
+https://github.com/gungunfebrianza/jalantol/releases/tag/v{VERSION}

@@ -99,9 +99,23 @@ Kalau muncul balasan `pong from ...`, jalurnya sudah tersambung. Kalau tidak, ce
 
 Spark memakai prosesor ARM64 dan Ubuntu, jadi butuh build Linux ARM64, bukan ZIP Windows. Ada dua cara.
 
-### 4.1 Cara A: Unduh build dari GitHub Actions (paling cepat)
+### 4.1 Cara A: Unduh build siap pakai (paling cepat)
 
-Setiap perubahan di branch `main` dibangun otomatis untuk Ubuntu ARM64.
+**Mulai Jalantol 0.8.1**, setiap rilis menyertakan arsip Linux ARM64. Di Spark:
+
+```bash
+cd ~/Downloads
+# Unduh Jalantol-0.8.1-linux-arm64.tar.gz dan file .sha256-nya dari halaman Releases:
+# https://github.com/gungunfebrianza/jalantol/releases/latest
+sha256sum -c Jalantol-0.8.1-linux-arm64.tar.gz.sha256
+tar -xzf Jalantol-0.8.1-linux-arm64.tar.gz
+sudo install Jalantol-0.8.1-linux-arm64/jalantol /usr/local/bin/jalantol
+jalantol --version
+```
+
+`sha256sum -c` harus menjawab `OK`. Arsip `.tar.gz` menyimpan izin eksekusi, jadi tidak perlu `chmod`. Di dalamnya juga ada `START-HERE.txt` dan panduan Drive.
+
+**Untuk 0.8.0 dan sebelumnya**, rilis hanya berisi ZIP Windows. Ambil build ARM64 dari GitHub Actions; setiap perubahan di branch `main` dibangun otomatis untuk Ubuntu ARM64.
 
 1. Buka [halaman workflow Test Jalantol](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml) di browser dan login ke GitHub.
 2. Pilih satu run yang berhasil (tanda centang hijau) di branch `main`.
@@ -194,9 +208,11 @@ Sekarang lepaskan diri dari `tmux` tanpa menghentikan share: tekan **Ctrl+B**, l
 
 Setiap perintah `jalantol` di PC butuh access key dari Spark. Ada dua cara memberikannya.
 
-**Cara 1, paling sederhana:** jalankan saja perintahnya. Jalantol akan bertanya `Access key (visible input):`. Seperti tulisannya, key yang kamu tempel **akan terlihat** di layar.
+**Cara 1, paling sederhana:** jalankan saja perintahnya. Mulai 0.8.1, Jalantol bertanya `Access key (input hidden):` dan key yang kamu tempel **tidak terlihat** di layar: tempel, lalu tekan Enter. (Versi 0.8.0 masih bertanya `Access key (visible input):` dan menampilkan key-nya.)
 
-**Cara 2, yang saya sarankan:** simpan key di variabel lingkungan `JALANTOL_TOKEN` untuk jendela PowerShell ini saja, tanpa terlihat di layar dan tanpa tersimpan di riwayat perintah:
+Kekurangannya, key ditanyakan lagi di setiap perintah.
+
+**Cara 2, untuk banyak perintah berturut-turut:** simpan key di variabel lingkungan `JALANTOL_TOKEN` untuk jendela PowerShell ini saja, tanpa terlihat di layar dan tanpa tersimpan di riwayat perintah:
 
 ```powershell
 $k = Read-Host "Access key" -AsSecureString
@@ -271,7 +287,9 @@ Beberapa hal yang terjadi di balik layar:
 
 Sync kedua cepat karena Jalantol mengingat hash file di kedua sisi, berdasarkan ukuran, waktu ubah, dan identitas file. File yang tidak berubah tidak dibaca ulang. Jalantol juga membandingkan hash per folder, jadi subfolder yang identik dilewati utuh tanpa diperiksa satu per satu.
 
-**Tentang baris `Hidden or unsupported entries skipped: 1 local, 0 remote`:** Jalantol menyimpan catatan kerjanya sendiri di folder tujuan, seperti `.jalantol-hashes.json`. Semua nama yang diawali titik dilewati, jadi catatan itu tidak pernah ikut disalin bolak-balik. Angka "local" di sini biasanya hanya file-file catatan tersebut. Itu normal.
+**Baris ringkasan dari 0.8.1.** Sync yang besar menampilkan kemajuan setiap beberapa detik, misalnya `... 1447 of 2030 files done, 59.6 kB transferred`, dan setiap sync ditutup dengan `Transferred 548.9 MB in 15.4 s (35.6 MB/s)`. Kalau unduhan yang terputus dilanjutkan, muncul `RESUME  path  (157286400 of 419430400 bytes kept)`: bagian yang sudah turun tidak diunduh ulang.
+
+**Tentang baris `Hidden or unsupported entries skipped: 1 local, 0 remote` di 0.8.0:** Jalantol menyimpan catatan kerjanya sendiri di folder tujuan, seperti `.jalantol-hashes.json`, dan tidak pernah menyalinnya. Di 0.8.0 catatan itu ikut terhitung di angka "local". Itu normal, dan mulai 0.8.1 tidak dihitung lagi: baris ini hanya muncul kalau memang ada file milikmu yang dilewati.
 
 ---
 
@@ -324,7 +342,15 @@ Daripada mengetik perintah tiap kali training menyimpan checkpoint, minta Jalant
 
 `--every 3600` artinya: selesai satu putaran, tunggu 3.600 detik (1 jam), lalu sync lagi, terus sampai kamu menekan **Ctrl+C**. Biarkan jendela PowerShell itu terbuka, boleh diminimalkan.
 
-Kalau satu putaran gagal, misalnya Spark sedang reboot, Jalantol tidak menyerah. Ia mencoba lagi dengan jeda yang makin panjang, maksimal 15 menit, sampai berhasil.
+Mulai 0.8.1, setiap putaran diberi jam supaya mudah dibaca saat kamu kembali ke jendela itu:
+
+```text
+[2026-12-24 19:05:37] Sync started
+0 copied, 2030 identical, 0 changed files skipped
+Next sync at 20:05:37
+```
+
+Kalau satu putaran gagal, misalnya Spark sedang reboot, Jalantol tidak menyerah. Ia mencoba lagi dengan jeda yang makin panjang, maksimal 15 menit, sampai berhasil. Pengecualiannya: kalau Spark menolak key (share-nya dimulai ulang dengan key baru), mencoba lagi tidak ada gunanya, jadi Jalantol 0.8.1 berhenti dan memintamu memasukkan key yang baru.
 
 Satu folder hanya boleh dipakai satu sync pada satu waktu. Kalau kamu tidak sengaja menjalankan sync kedua ke folder yang sama, yang kedua langsung berhenti dengan pesan:
 
@@ -393,10 +419,10 @@ Untuk memindahkan hasil training, `sync` biasa satu arah (dengan atau tanpa `--r
 
 | Pesan | Artinya | Solusi |
 | --- | --- | --- |
-| `Error: 401 Unauthorized: Invalid access key` | Key tidak cocok dengan share yang sedang berjalan. | Ambil key terbaru dari terminal Spark (`tmux attach -t jalantol`). Setiap kali share dimulai ulang, key-nya baru. Pastikan juga kamu memakai key untuk **port yang benar** (7433 dan 7434 punya key berbeda). |
+| `Error: 401 Unauthorized: Invalid access key` | Key tidak cocok dengan share yang sedang berjalan. | Ambil key terbaru dari terminal Spark (`tmux attach -t jalantol`). Setiap kali share dimulai ulang, key-nya baru. Pastikan juga kamu memakai key untuk **port yang benar** (7433 dan 7434 punya key berbeda). Mulai 0.8.1, `--every` berhenti dengan pesan ini alih-alih mencoba terus. Supaya key tetap sama setelah Spark restart, jalankan share sebagai service dengan key tetap: lihat bagian *Keep one key across restarts* di README. |
 | `Error: read-only share. Restart with --write to upload` | Kamu memakai `--push` atau `--two-way` ke share tanpa `--write`. | Jalankan share penerima dengan `--write`, seperti di [bagian 13](#13-arah-sebaliknya-kirim-dataset-dari-windows-ke-spark). |
-| `Error: could not reach Jalantol` diikuti `actively refused it` | Alamatnya terjangkau, tetapi tidak ada share di port itu. | Cek bahwa `jalantol serve` masih berjalan di Spark dan port-nya benar. Kalau baris `Open:` di Spark menampilkan `127.0.0.1`, kamu lupa `--tailscale`. |
-| `Error: could not reach Jalantol` tanpa `refused`, atau lama sekali | PC tidak bisa menjangkau Spark sama sekali. | Jalankan `tailscale ping 100.64.0.10`. Cek bahwa Spark menyala dan Tailscale tersambung di kedua mesin, dan bahwa `ufw` di Spark mengizinkan port 7433 di `tailscale0`. |
+| `Error: nothing is listening at 100.64.0.10:7433` (0.8.1), atau `could not reach Jalantol` diikuti `actively refused it` (0.8.0) | Alamatnya terjangkau, tetapi tidak ada share di port itu. | Cek bahwa `jalantol serve` masih berjalan di Spark dan port-nya benar. Kalau baris `Open:` di Spark menampilkan `127.0.0.1`, kamu lupa `--tailscale`. |
+| `Error: could not reach 100.64.0.10:7433. Check that the host is awake…` (0.8.1), atau `could not reach Jalantol` tanpa `refused` (0.8.0), atau lama sekali | PC tidak bisa menjangkau Spark sama sekali. | Jalankan `tailscale ping 100.64.0.10`. Cek bahwa Spark menyala dan Tailscale tersambung di kedua mesin, dan bahwa `ufw` di Spark mengizinkan port 7433 di `tailscale0`. |
 | `Error: use an access key of 32–128 ASCII letters and digits` | Key kosong atau terpotong saat ditempel. | Salin ulang key dengan lengkap, tanpa spasi di awal atau akhir. |
 | `Error: another Jalantol sync is already running for ...` | Masih ada sync lain (misalnya yang `--every`) yang memakai folder yang sama. | Tunggu sync itu selesai, atau hentikan dengan Ctrl+C di jendelanya. |
 | `SKIP changed ...` | File di PC berbeda dari Spark, dan default-nya tidak ditimpa. | Tambahkan `--replace` kalau memang ingin mengikuti versi Spark. |
@@ -419,7 +445,7 @@ jalantol serve ~/datasets --tailscale --write --port 7434  # share penerima kiri
 **Di PowerShell Windows:**
 
 ```powershell
-# Key masuk tanpa terlihat dan tanpa tersimpan di riwayat
+# Opsional: key sekali untuk semua perintah, tanpa terlihat dan tanpa tersimpan di riwayat
 $k = Read-Host "Access key" -AsSecureString
 $env:JALANTOL_TOKEN = [Net.NetworkCredential]::new('', $k).Password; Remove-Variable k
 

@@ -1,13 +1,13 @@
 [package]
 name = "jalantol"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "Private folder sharing, two-way sync and Google Drive backups"
 
 [features]
 tray = ["dep:tao", "dep:tray-icon", "dep:open"]
 default = ["drive"]
-drive = ["dep:rcgen","dep:sysinfo","dep:tokio-rustls","dep:trash", "dep:notify", "dep:same-file", "dep:tar", "dep:tokio-util", "dep:open", "dep:rusqlite", "dep:chacha20poly1305", "dep:chrono", "dep:keyring", "dep:url", "dep:hmac", "dep:zeroize", "dep:windows-sys", "dep:libc", "reqwest/rustls-tls"]
+drive = ["dep:rcgen","dep:sysinfo","dep:tokio-rustls","dep:trash", "dep:notify", "dep:same-file", "dep:tar", "dep:tokio-util", "dep:open", "dep:rusqlite", "dep:chacha20poly1305", "dep:keyring", "dep:url", "dep:hmac", "dep:zeroize", "reqwest/rustls-tls"]
 
 [dependencies]
 tokio-rustls = { version = "0.26", default-features=false, features=["ring","tls12"], optional=true }
@@ -36,7 +36,7 @@ tray-icon = { version = "0.25", optional = true, default-features = false, featu
 open = { version = "5", optional = true }
 rusqlite = { version = "0.34", optional = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 chacha20poly1305 = { version = "0.10", optional = true }
-chrono = { version = "0.4", optional = true }
+chrono = "0.4"
 dirs = "7"
 base64 = "0.22"
 url = { version = "2", optional = true }
@@ -55,10 +55,11 @@ tower-http = { version = "0.6", default-features = false, features = ["compressi
 zip = { version = "4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Power", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+# Console input without echo (key prompt), plus what Drive needs.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", optional = true }
+libc = "0.2"
 
 [dev-dependencies]
 # Reads back the archives the server writes.

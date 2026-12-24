@@ -1,5 +1,12 @@
 name: Test Jalantol
-on: [push, pull_request, workflow_dispatch]
+# Docs-only changes skip the 25-minute matrix: nothing in docs/ or a Markdown
+# file is compiled or embedded. Tag pushes always run.
+on:
+  push:
+    paths-ignore: ['docs/**', '**/*.md', '*.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', '*.md']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

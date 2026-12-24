@@ -3,6 +3,30 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## 0.8.1
+
+### Downloads for every platform
+
+- Each release now ships Windows x64, Linux x64, Linux ARM64 (DGX Spark) and
+  macOS (Apple silicon) archives, each with a SHA-256 file, `START-HERE.txt`
+  and the Drive guide. They are built by the release workflow from the tag.
+  Linux and macOS archives keep the executable bit.
+
+### Clearer transfers
+
+- The access key prompt no longer shows what you type.
+- A sync with `--every` stops with a clear message when the host refuses the
+  key (the share restarted with a new one) instead of retrying forever. The
+  README shows how to keep one key across restarts with a systemd service.
+- "Could not reach" errors fit on one line and say whether nothing is
+  listening at that address or the host cannot be reached at all.
+- Large syncs report progress every few seconds, and every sync ends with
+  the bytes transferred, the time and the speed. A download that continues
+  from a partial file says `RESUME`.
+- Jalantol's own working files no longer count as skipped entries.
+- The share banner shows `D:\Folder` on Windows instead of `\\?\D:\Folder`.
+- Each `--every` run is timestamped and says when the next one starts.
+
 ## 0.8.0
 
 Read [Upgrading to 0.8.0](docs/drive/README.md#upgrading-to-080) before

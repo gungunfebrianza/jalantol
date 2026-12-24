@@ -109,16 +109,21 @@ The report records upload completion. Choose **Load Drive snapshots** and **Test
 
 ## Get Jalantol
 
-Open [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml), select a successful run on `main`, and download the artifact for your machine. Sign in to GitHub if prompted. Extract the archive before running the executable.
+Download the archive for your machine from the [latest release](https://github.com/gungunfebrianza/jalantol/releases/latest), check it against its `.sha256` file and extract it. Each archive has `START-HERE.txt` and the Drive guide.
 
-| Machine | Build artifact | Tray |
+| Machine | Release archive | Desktop app and tray |
 | --- | --- | --- |
-| Windows PC | `jalantol-windows-latest` | Yes |
-| Mac | `jalantol-macos-latest` | Yes |
-| Ubuntu desktop | `jalantol-ubuntu-latest` | Yes |
-| DGX Spark / Ubuntu ARM64 | `jalantol-ubuntu-24.04-arm` | Headless |
+| Windows PC | `Jalantol-VERSION-windows-x64.zip` | Yes |
+| Mac (Apple silicon) | `Jalantol-VERSION-macos-arm64.tar.gz` | Yes |
+| Ubuntu desktop | `Jalantol-VERSION-linux-x64.tar.gz` | Yes |
+| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Headless |
 
-On macOS and Linux, run `chmod +x ./jalantol` after extraction, plus `chmod +x ./jalantol-desktop` for a desktop build. The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder.
+```sh
+tar -xzf Jalantol-VERSION-linux-arm64.tar.gz
+sudo install Jalantol-VERSION-linux-arm64/jalantol /usr/local/bin/jalantol
+```
+
+The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder. Releases up to 0.8.0 shipped only the Windows ZIP; for those, take the build artifact of a successful [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml) run instead (sign in to GitHub, then `chmod +x` the extracted files).
 
 <details>
 <summary><strong>Build from source</strong></summary>
@@ -163,7 +168,7 @@ jalantol get "$PC" "Shot list.csv" ./shots.csv
 jalantol send "$PC" ./preview.jpg "Inbox/preview.jpg"
 ```
 
-The CLI prompts for the host key and displays typed input. For repeated transfers, you can supply the key through the environment.
+The CLI prompts for the host key without showing what you type (from 0.8.1; earlier releases echo it). For repeated transfers, you can supply the key through the environment.
 
 <details>
 <summary><strong>Enter the key privately in Bash or Zsh</strong></summary>
@@ -178,6 +183,40 @@ unset JALANTOL_TOKEN
 ```
 
 The server also reads `JALANTOL_TOKEN`. Leave it unset on the host to generate a fresh random key at startup. A custom key must contain 32–128 ASCII letters or digits. Use a random value and keep it private.
+
+</details>
+
+<details>
+<summary><strong>Keep one key across restarts (a share that runs as a service)</strong></summary>
+
+A share makes a new key every time it starts, so a client syncing with `--every` stops with `401 Unauthorized` after the host restarts, and tells you to enter the new key. For a share that should survive reboots, give it a fixed key in a file only you can read, and run it as a systemd user service:
+
+```sh
+mkdir -p ~/.config/jalantol
+printf 'JALANTOL_TOKEN=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" > ~/.config/jalantol/share.env
+chmod 600 ~/.config/jalantol/share.env
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/jalantol-share.service <<'UNIT'
+[Unit]
+Description=Jalantol share
+After=network-online.target tailscaled.service
+
+[Service]
+EnvironmentFile=%h/.config/jalantol/share.env
+ExecStart=/usr/local/bin/jalantol serve %h/hasil-training --tailscale
+# Tailscale may still be connecting at boot: try again until it is.
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user enable --now jalantol-share
+loginctl enable-linger "$USER"   # keep it running while you are logged out
+grep JALANTOL_TOKEN ~/.config/jalantol/share.env
+```
+
+Anyone with that key can read the share until you change the file and restart the service.
 
 </details>
 
@@ -200,7 +239,7 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 | Preview changes in both directions | `jalantol sync "$PC" ~/Studio --two-way --dry-run` |
 | Exchange edits every five minutes | `jalantol sync "$PC" ~/Studio --two-way --every 300` |
 
-`--replace` overwrites differing destination files even if they are newer. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it keeps going and waits longer each time (up to 15 minutes). Only one sync can use a folder at a time: a second one exits with an error.
+`--replace` overwrites differing destination files even if they are newer. With `--every`, each run starts with a timestamp and ends with the time of the next one. A large sync reports progress every few seconds, and every sync ends with how much it transferred, how long it took and the speed. A download that continues from a `.part` file says `RESUME`. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it keeps going and waits longer each time (up to 15 minutes). Only one sync can use a folder at a time: a second one exits with an error.
 
 ### When both machines edit a file
 

@@ -638,7 +638,11 @@ pub fn list_from(
                 continue;
             };
             if !portable(&name) {
-                skipped += 1;
+                // Jalantol's own hash caches, locks and partial files are not
+                // the user's: they are never listed and not worth a warning.
+                if !name.starts_with(".jalantol-") {
+                    skipped += 1;
+                }
                 continue;
             }
             let path = if prefix.is_empty() {

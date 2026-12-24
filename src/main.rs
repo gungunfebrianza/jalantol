@@ -4,6 +4,7 @@ mod devices;
 #[cfg(feature = "drive")]
 mod drive;
 mod files;
+mod prompt;
 mod server;
 #[cfg(feature = "tray")]
 mod tray;
@@ -124,10 +125,8 @@ fn key(server: bool) -> Result<String> {
             hex::encode(bytes)
         }
         Err(std::env::VarError::NotPresent) => {
-            eprint!("Access key (visible input): ");
-            let mut line = String::new();
-            io::stdin().read_line(&mut line)?;
-            line.trim().to_owned()
+            eprint!("Access key (input hidden): ");
+            prompt::hidden()?.trim().to_owned()
         }
         Err(e) => return Err(e.into()),
     };
@@ -139,8 +138,19 @@ fn key(server: bool) -> Result<String> {
 }
 
 fn main() -> Result<()> {
+    let result = run(Cli::parse().action);
+    match result {
+        // A restarted share has a new key; say so instead of a bare 401.
+        Err(e) if client::unauthorized(&e) => Err(anyhow::anyhow!(
+            "{e:#}. A share makes a new key each time it starts: copy the current key from the host and try again"
+        )),
+        result => result,
+    }
+}
+
+fn run(action: Action) -> Result<()> {
     use client::Peer;
-    match Cli::parse().action {
+    match action {
         #[cfg(feature = "drive")]
         Action::Drive(action) => drive::run(action),
         Action::Devices => devices::show(),
@@ -250,19 +260,28 @@ fn main() -> Result<()> {
             };
             let peer = Peer::new(host)?;
             let mut failures = 0u32;
+            let now = || chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
             loop {
+                if every.is_some() {
+                    eprintln!("[{}] Sync started", now());
+                }
                 match peer.sync(&folder, push, replace, dry_run, two_way) {
                     Ok(()) => failures = 0,
                     Err(e) if every.is_none() => return Err(e),
+                    // Retrying with a key the host refuses cannot succeed.
+                    Err(e) if client::unauthorized(&e) => return Err(e),
                     Err(e) => {
                         failures = failures.saturating_add(1);
-                        eprintln!("Sync failed: {e:#}");
+                        eprintln!("[{}] Sync failed: {e:#}", now());
                     }
                 }
                 let Some(seconds) = every else { return Ok(()) };
                 let wait = backoff(seconds, failures);
+                let next = chrono::Local::now() + chrono::Duration::seconds(wait as i64);
                 if failures > 0 {
-                    eprintln!("Next attempt in {wait} s");
+                    eprintln!("Next attempt in {wait} s, at {}", next.format("%H:%M:%S"));
+                } else {
+                    eprintln!("Next sync at {}", next.format("%H:%M:%S"));
                 }
                 std::thread::sleep(std::time::Duration::from_secs(wait));
             }
