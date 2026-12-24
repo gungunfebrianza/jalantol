@@ -210,6 +210,45 @@ mod job {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::System::JobObjects::{IsProcessInJob, QueryInformationJobObject};
+
+        #[test]
+        fn children_are_killed_with_the_desktop() {
+            let mut child = std::process::Command::new("cmd")
+                .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            assign(&child);
+            let job = handle().expect("job object");
+            let mut inside = 0;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            // SAFETY: valid handles and a correctly sized output buffer.
+            let (checked, queried) = unsafe {
+                (
+                    IsProcessInJob(child.as_raw_handle() as HANDLE, job, &mut inside),
+                    QueryInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        (&raw mut info).cast(),
+                        size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                        std::ptr::null_mut(),
+                    ),
+                )
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(checked != 0 && inside != 0, "child is not in the job");
+            assert!(queried != 0);
+            let flags = info.BasicLimitInformation.LimitFlags;
+            assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+            assert_ne!(flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, 0);
+        }
+    }
 }
 #[cfg(not(windows))]
 mod job {

@@ -62,6 +62,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation: Option<(String, u64, u64)>,
     pub retries: u32,
+    /// When the current run of transient failures began, in Unix seconds.
+    #[serde(default)]
+    pub retry_since: i64,
     pub modified: u64,
     pub created: i64,
     /// Encrypted frame format, see `FORMAT`.

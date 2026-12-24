@@ -4,6 +4,11 @@ use chrono::{Datelike, Local, Timelike};
 
 use std::thread;
 
+/// A transient upload error goes to review once it has failed this many times in a row,
+const GIVE_UP_ATTEMPTS: u32 = 24;
+/// for at least this long, while other uploads verified in the meantime.
+const GIVE_UP_SECS: i64 = 86_400;
+
 pub fn modified(m: &fs::Metadata) -> u64 {
     m.modified()
         .ok()
@@ -780,12 +785,35 @@ impl Hub {
                 self.changed();
                 return Ok(true);
             }
+            if reason.starts_with("retry:") && j.retries == 0 {
+                j.retry_since = now();
+            }
+            // A "transient" error that keeps failing while other uploads verify
+            // is not transient: after a day and enough attempts it goes to review.
+            let persistent = reason.starts_with("retry:")
+                && j.retries + 1 >= GIVE_UP_ATTEMPTS
+                && now() - j.retry_since >= GIVE_UP_SECS
+                && self
+                    .runtime
+                    .last_ok
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    > j.retry_since;
+            let reason = if persistent {
+                format!(
+                    "Gave up after {} attempts over {} hours while other uploads verified. Last error: {reason}",
+                    j.retries + 1,
+                    (now() - j.retry_since) / 3600
+                )
+            } else {
+                reason
+            };
             let delay = if reason == "hold: Daily budget reached" {
                 300
             } else if reason.starts_with("hold:") {
                 5
             } else if reason.starts_with("retry:") {
-                // Transient Drive errors never end in review: back off up to 30 minutes.
+                // Transient Drive errors back off up to 30 minutes; only a failure
+                // that outlives a working link ends in review (see above).
                 self.runtime
                     .congestion
                     .store(now() + 60, std::sync::atomic::Ordering::Relaxed);
@@ -811,6 +839,9 @@ impl Hub {
             )?;
             self.log("upload", &format!("Job {id} · {reason}"));
         } else {
+            self.runtime
+                .last_ok
+                .store(now(), std::sync::atomic::Ordering::Relaxed);
             // The link works again: bring jobs that were backing off forward.
             if j.retries == 0 {
                 self.db().execute(

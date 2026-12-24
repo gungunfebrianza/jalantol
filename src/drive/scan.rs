@@ -452,6 +452,7 @@ impl Hub {
                                 original_name: None,
                                 reservation: None,
                                 retries: 0,
+                                retry_since: 0,
                                 modified: stamp,
                                 created: now(),
                                 format: transfer::FORMAT,

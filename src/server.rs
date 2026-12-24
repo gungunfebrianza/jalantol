@@ -1131,6 +1131,67 @@ mod tests {
         assert!(failed && got < 600_000, "{got}");
     }
 
+    /// HTTP framing keeps a body to its Content-Length, so this guard is only
+    /// reachable through a body that yields more than was declared.
+    #[tokio::test]
+    async fn bodies_longer_than_declared_are_refused() {
+        let mut incoming = Incoming::new(Body::from("abcdef"), Duration::from_secs(1));
+        let mut out = Vec::new();
+        incoming.copy(3, &mut out, None).await.unwrap();
+        assert_eq!(out, b"abc");
+        assert_eq!(incoming.finish().await, Err(TOO_LARGE));
+    }
+
+    /// Stopping refuses new connections, lets an open upload finish and publish,
+    /// then returns.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_finishes_open_uploads_then_stops() {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(
+            root.clone(),
+            listener,
+            "k".into(),
+            true,
+            Arc::new(AtomicBool::new(false)),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "PUT /file?path=a HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer k\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!server.is_finished(), "stopped before the upload finished");
+        socket.write_all(b"world").await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+        tokio::time::timeout(Duration::from_secs(12), server)
+            .await
+            .expect("server stops")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("a")).unwrap(),
+            "helloworld"
+        );
+        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    }
+
     #[tokio::test]
     async fn path_locks_are_released() {
         let map = LockMap::default();

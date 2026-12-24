@@ -154,10 +154,18 @@ pub fn tray(
     let server = h.clone();
     let auth = owner.clone();
     std::thread::spawn(move || {
-        if let Err(e) = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(web::serve(listener, auth, server))
-        {
+        let result = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            tokio::select! {
+                result = web::serve(listener, auth, server.clone()) => result,
+                // Ctrl+C in the console stops as cleanly as Quit in the menu.
+                _ = tokio::signal::ctrl_c() => {
+                    let h = server.clone();
+                    let _ = tokio::task::spawn_blocking(move || h.shutdown()).await;
+                    std::process::exit(0)
+                }
+            }
+        });
+        if let Err(e) = result {
             eprintln!("{e}")
         }
     });
@@ -172,7 +180,7 @@ pub fn tray(
                 last=(Instant::now(),n);
             }
             Event::UserEvent(e)=>{
-                if e.id==quit.id(){tray.take();*flow=ControlFlow::Exit;}
+                if e.id==quit.id(){tray.take();h.shutdown();*flow=ControlFlow::Exit;}
                 else if e.id==show.id(){let _=open::that(&url);}
                 else if e.id==key.id(){
                     // The key stays in process until explicitly displayed on the local desktop.

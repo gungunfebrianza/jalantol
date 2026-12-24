@@ -304,6 +304,8 @@ struct Runtime {
     retention_active: std::sync::atomic::AtomicBool,
     /// Set on shutdown: workers stop claiming jobs.
     stopping: std::sync::atomic::AtomicBool,
+    /// When an upload last verified, in Unix seconds: proof the Drive link works.
+    last_ok: std::sync::atomic::AtomicI64,
     /// Restore and verification requests, handled one at a time.
     restores: Mutex<Option<std::sync::mpsc::Sender<RestoreRequest>>>,
     /// Responses of mutating dashboard requests, by idempotency key.
@@ -801,14 +803,26 @@ pub fn run(action: Action) -> Result<()> {
     if opts.tray && !split {
         return desktop::tray(listener, owner, hub, url);
     }
+    let stopper = hub.clone();
     tokio::runtime::Runtime::new()?.block_on(async {
-        if let Some(peer) = peer_listener {
-            tokio::select! {
-                result=web::serve_routes(peer,String::new(),hub.clone(),true) => result,
-                result=web::serve(listener,owner,hub.clone()) => result,
+        let serve = async {
+            if let Some(peer) = peer_listener {
+                tokio::select! {
+                    result=web::serve_routes(peer,String::new(),hub.clone(),true) => result,
+                    result=web::serve(listener,owner,hub.clone()) => result,
+                }
+            } else {
+                web::serve(listener, owner, hub).await
             }
-        } else {
-            web::serve(listener, owner, hub).await
+        };
+        tokio::select! {
+            result = serve => result,
+            // Ctrl+C lets running uploads reach a checkpoint and flushes the catalog.
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("Stopping: letting uploads reach a checkpoint…");
+                let _ = tokio::task::spawn_blocking(move || stopper.shutdown()).await;
+                Ok(())
+            }
         }
     })
 }

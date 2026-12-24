@@ -694,3 +694,109 @@ fn startup_sweeps_abandoned_temp_files() {
     assert!(old.iter().all(|n| !h.join(n).exists()));
     assert!(keep.iter().all(|n| h.join(n).exists()));
 }
+
+/// Open an upload that sends one byte and then waits, holding an upload slot.
+fn held_upload(addr: &str, path: &str) -> TcpStream {
+    let mut socket = TcpStream::connect(addr).unwrap();
+    write!(socket, "PUT /file?path={path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: 100\r\n\r\nx").unwrap();
+    socket
+}
+
+#[test]
+fn busy_and_full_hosts_answer_before_reading_the_body() {
+    let host = tempdir().unwrap();
+    let s = Server::start_with(host.path(), true, &[("JALANTOL_UPLOAD_IDLE_SECS", "30")]);
+    let url = format!("{}/file", s.1);
+    let c = client();
+    let put = |path: &str| {
+        c.put(format!("{url}?path={path}"))
+            .bearer_auth(KEY)
+            .body("data")
+            .send()
+            .unwrap()
+    };
+    // Four uploads in flight take every slot: the fifth is told to retry.
+    let held: Vec<_> = (0..4)
+        .map(|i| held_upload(s.addr(), &format!("held{i}")))
+        .collect();
+    let start = Instant::now();
+    let busy = loop {
+        let res = put("fifth");
+        if res.status() == 429 || start.elapsed() > Duration::from_secs(10) {
+            break res;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(busy.status(), 429);
+    assert!(busy.text().unwrap().contains("retry shortly"));
+    // Hanging up frees the slots and leaves no staging files behind.
+    drop(held);
+    let start = Instant::now();
+    while put("fifth").status() != 201 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "slots never freed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        fs::read_to_string(host.path().join("fifth")).unwrap(),
+        "data"
+    );
+    let start = Instant::now();
+    while !temps(host.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(temps(host.path()), Vec::<String>::new());
+
+    // More than the disk can hold is refused from the declared size alone.
+    let addr = s.addr();
+    let mut socket = TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(socket, "PUT /file?path=huge HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", 1u64 << 60).unwrap();
+    let mut response = vec![0; 512];
+    let n = socket.read(&mut response).unwrap();
+    let response = String::from_utf8_lossy(&response[..n]);
+    assert!(response.starts_with("HTTP/1.1 507"), "{response}");
+    assert!(!host.path().join("huge").exists());
+}
+
+/// Ctrl+C (SIGINT) stops the host cleanly: it exits with success and removes
+/// the staging file of an upload that was still open.
+#[cfg(unix)]
+#[test]
+fn interrupt_stops_the_host_cleanly() {
+    let host = tempdir().unwrap();
+    let mut s = Server::start_with(host.path(), true, &[("JALANTOL_UPLOAD_IDLE_SECS", "60")]);
+    let open = held_upload(s.addr(), "open");
+    let start = Instant::now();
+    while temps(host.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!temps(host.path()).is_empty(), "upload never started");
+    let pid = s.0.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = s.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "host did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(open);
+    assert!(status.success(), "{status}");
+    assert_eq!(temps(host.path()), Vec::<String>::new());
+    assert!(!host.path().join("open").exists());
+}

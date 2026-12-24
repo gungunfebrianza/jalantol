@@ -411,6 +411,63 @@ fn queue_limits_and_integrity() -> Result<()> {
     Ok(())
 }
 #[test]
+fn transient_errors_give_up_only_while_the_link_works() -> Result<()> {
+    let (_dir, h, data) = fixture(false);
+    fs::write(h.root.join("sample.txt"), "payload")?;
+    h.scan("", "archive", "once", true, "")?;
+    let fail = |h: &Hub| -> Result<(String, String, transfer::Job)> {
+        data.lock().unwrap().interrupt = true;
+        h.db().execute("UPDATE jobs SET next=0", [])?;
+        h.work()?;
+        let (state, error, d): (String, String, String) =
+            h.db()
+                .query_row("SELECT state,error,data FROM jobs", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        Ok((state, error, serde_json::from_str(&d)?))
+    };
+    let (state, error, j) = fail(&h)?;
+    assert_eq!(state, "queued");
+    assert!(error.starts_with("retry:"), "{error}");
+    assert_eq!(j.retries, 1);
+    assert!(now() - j.retry_since < 60);
+    // A day of failures while nothing else verified: the link is down, keep trying.
+    h.db().execute(
+        "UPDATE jobs SET data=json_set(data,'$.retries',23,'$.retry_since',?)",
+        [now() - 2 * 86_400],
+    )?;
+    let (state, _, j) = fail(&h)?;
+    assert_eq!((state.as_str(), j.retries), ("queued", 24));
+    // Other uploads verify in the meantime: this one is broken, not the link.
+    h.runtime
+        .last_ok
+        .store(now(), std::sync::atomic::Ordering::Relaxed);
+    let (state, error, _) = fail(&h)?;
+    assert_eq!(state, "review");
+    assert!(error.starts_with("Gave up after 25 attempts"), "{error}");
+    Ok(())
+}
+#[test]
+fn shutdown_stops_claiming_and_leaves_a_checkpointed_catalog() -> Result<()> {
+    let (_dir, h, _data) = fixture(false);
+    fs::write(h.root.join("sample.txt"), "payload")?;
+    h.scan("", "archive", "once", true, "")?;
+    let started = Instant::now();
+    h.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "nothing was uploading"
+    );
+    assert!(!h.work()?);
+    assert_eq!(job(&h)?.0, "queued");
+    let wal = h.dir.join("catalog.jtdb-wal");
+    assert!(
+        fs::metadata(&wal).map_or(0, |m| m.len()) == 0,
+        "WAL not truncated"
+    );
+    Ok(())
+}
+#[test]
 fn deterministic_frames_are_reproducible_and_authenticated() -> Result<()> {
     let key = [7u8; 32];
     let a = auth::seal_frame(&key, b"same bytes", "jalantol-v1/x/0/10")?;
