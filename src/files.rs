@@ -81,15 +81,112 @@ pub fn fold(rel: &str) -> String {
     rel.nfc().collect::<String>().to_lowercase().nfc().collect()
 }
 
-pub(crate) fn regular(m: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return false;
-        } // includes junctions
+/// File metadata as read through `std` or through a `cap-std` directory capability.
+pub trait Meta {
+    fn size(&self) -> u64;
+    fn folder(&self) -> bool;
+    fn file(&self) -> bool;
+    fn mtime(&self) -> io::Result<SystemTime>;
+    /// Cheap identity and status-change time, see [`Stamp`].
+    fn identity(&self) -> (u64, i64);
+    /// A Windows reparse point: symbolic link or junction.
+    fn reparse(&self) -> bool;
+}
+
+impl Meta for Metadata {
+    fn size(&self) -> u64 {
+        self.len()
     }
-    m.is_file() || m.is_dir()
+    fn folder(&self) -> bool {
+        self.is_dir()
+    }
+    fn file(&self) -> bool {
+        self.is_file()
+    }
+    fn mtime(&self) -> io::Result<SystemTime> {
+        self.modified()
+    }
+    fn identity(&self) -> (u64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            identity(self.dev(), self.ino(), self.ctime(), self.ctime_nsec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            identity(self.file_attributes(), self.creation_time())
+        }
+        #[cfg(not(any(unix, windows)))]
+        (0, 0)
+    }
+    fn reparse(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            self.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        false
+    }
+}
+
+impl Meta for cap_std::fs::Metadata {
+    fn size(&self) -> u64 {
+        self.len()
+    }
+    fn folder(&self) -> bool {
+        self.is_dir()
+    }
+    fn file(&self) -> bool {
+        self.is_file()
+    }
+    fn mtime(&self) -> io::Result<SystemTime> {
+        self.modified().map(|t| t.into_std())
+    }
+    fn identity(&self) -> (u64, i64) {
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            identity(self.dev(), self.ino(), self.ctime(), self.ctime_nsec())
+        }
+        #[cfg(windows)]
+        {
+            use cap_std::fs::MetadataExt;
+            identity(self.file_attributes(), self.creation_time())
+        }
+        #[cfg(not(any(unix, windows)))]
+        (0, 0)
+    }
+    fn reparse(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use cap_std::fs::MetadataExt;
+            self.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        false
+    }
+}
+
+#[cfg(unix)]
+fn identity(dev: u64, ino: u64, ctime: i64, ctime_nsec: i64) -> (u64, i64) {
+    (
+        dev.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ino,
+        ctime.saturating_mul(1_000_000_000) + ctime_nsec,
+    )
+}
+
+#[cfg(windows)]
+fn identity(attributes: u32, created: u64) -> (u64, i64) {
+    // The file index needs an open handle; creation time changes whenever a
+    // file is replaced by rename, which is what matters here.
+    (u64::from(attributes & 0x400), created as i64)
+}
+
+pub(crate) fn regular(m: &impl Meta) -> bool {
+    // Links are never followed; on Windows this includes junctions.
+    !m.reparse() && (m.file() || m.folder())
 }
 
 /// Resolve a validated relative path below `root` (which must be canonical).
@@ -172,30 +269,11 @@ fn nanos(time: io::Result<SystemTime>) -> i64 {
 }
 
 impl Stamp {
-    pub fn of(m: &Metadata) -> Self {
-        #[cfg(unix)]
-        let (id, change) = {
-            use std::os::unix::fs::MetadataExt;
-            (
-                m.dev().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ m.ino(),
-                m.ctime().saturating_mul(1_000_000_000) + m.ctime_nsec(),
-            )
-        };
-        #[cfg(windows)]
-        let (id, change) = {
-            use std::os::windows::fs::MetadataExt;
-            // The file index needs an open handle; creation time changes
-            // whenever a file is replaced by rename, which is what matters here.
-            (
-                u64::from(m.file_attributes() & 0x400),
-                m.creation_time() as i64,
-            )
-        };
-        #[cfg(not(any(unix, windows)))]
-        let (id, change) = (0, 0);
+    pub fn of(m: &impl Meta) -> Self {
+        let (id, change) = m.identity();
         Self {
-            size: m.len(),
-            mtime: nanos(m.modified()),
+            size: m.size(),
+            mtime: nanos(m.mtime()),
             id,
             change,
         }
@@ -357,12 +435,106 @@ pub fn hash_stable(path: &Path) -> Result<(String, Stamp)> {
     bail!("file kept changing while it was read")
 }
 
+/// What a listing entry looked like, from either kind of metadata.
+struct Info {
+    folder: bool,
+    regular: bool,
+    size: u64,
+    modified: Option<u64>,
+    stamp: Stamp,
+}
+
+impl Info {
+    fn of(m: &impl Meta) -> Self {
+        Self {
+            folder: m.folder(),
+            regular: regular(m),
+            size: m.size(),
+            modified: modified_secs(m),
+            stamp: Stamp::of(m),
+        }
+    }
+}
+
+/// Where listings and hashes read from: a plain folder, or a directory
+/// capability that keeps every lookup inside a shared folder even when a
+/// component is swapped for a link while it is being read.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    Ambient,
+    Confined(&'a cap_std::fs::Dir),
+}
+
+impl Source<'_> {
+    fn entries(&self, root: &Path, rel: &str) -> Result<Vec<(Option<String>, io::Result<Info>)>> {
+        Ok(match self {
+            Self::Ambient => {
+                let dir = if rel.is_empty() {
+                    root.to_owned()
+                } else {
+                    resolve(root, rel)?
+                };
+                fs::read_dir(dir)?
+                    .map(|item| match item {
+                        Ok(item) => (
+                            item.file_name().into_string().ok(),
+                            item.metadata().map(|m| Info::of(&m)),
+                        ),
+                        Err(e) => (None, Err(e)),
+                    })
+                    .collect()
+            }
+            Self::Confined(dir) => {
+                let items = if rel.is_empty() {
+                    dir.entries()?
+                } else {
+                    validate(rel)?;
+                    dir.read_dir(rel)?
+                };
+                items
+                    .map(|item| match item {
+                        Ok(item) => (
+                            item.file_name().into_string().ok(),
+                            item.metadata().map(|m| Info::of(&m)),
+                        ),
+                        Err(e) => (None, Err(e)),
+                    })
+                    .collect()
+            }
+        })
+    }
+
+    fn info(&self, root: &Path, rel: &str) -> io::Result<Info> {
+        match self {
+            Self::Ambient => root.join(rel).symlink_metadata().map(|m| Info::of(&m)),
+            Self::Confined(dir) => dir.symlink_metadata(rel).map(|m| Info::of(&m)),
+        }
+    }
+
+    /// Hash `rel` and make sure it did not change while it was being read.
+    pub fn hash_stable(&self, root: &Path, rel: &str) -> Result<(String, Stamp)> {
+        let Self::Confined(dir) = self else {
+            return hash_stable(&root.join(rel));
+        };
+        for _ in 0..2 {
+            let before = Stamp::of(&dir.symlink_metadata(rel)?);
+            let hash = hash_file(&mut dir.open(rel)?.into_std())?;
+            if Stamp::of(&dir.symlink_metadata(rel)?) == before {
+                return Ok((hash, before));
+            }
+        }
+        bail!("file kept changing while it was read")
+    }
+}
+
 fn hash_jobs(
-    jobs: &[(String, PathBuf)],
+    source: &Source,
+    root: &Path,
+    jobs: &[String],
     cache: Option<&HashCache>,
 ) -> Vec<Result<(String, Stamp)>> {
-    let work = |(rel, path): &(String, PathBuf)| {
-        let (hash, stamp) = hash_stable(path)?;
+    let work = |rel: &String| {
+        let (hash, stamp) = source.hash_stable(root, rel)?;
         if let Some(cache) = cache {
             cache.put(rel, stamp, hash.clone());
         }
@@ -408,8 +580,8 @@ pub fn list(root: &Path, sub: &str, recursive: bool, write: bool) -> Result<List
     list_cached(root, sub, recursive, write, None)
 }
 
-fn modified_secs(m: &Metadata) -> Option<u64> {
-    m.modified()
+fn modified_secs(m: &impl Meta) -> Option<u64> {
+    m.mtime()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
@@ -425,6 +597,18 @@ pub fn list_cached(
     write: bool,
     cache: Option<&HashCache>,
 ) -> Result<Listing> {
+    list_from(&Source::Ambient, root, sub, recursive, write, cache)
+}
+
+/// [`list_cached`] reading through `source`; `root` names the listed folder.
+pub fn list_from(
+    source: &Source,
+    root: &Path,
+    sub: &str,
+    recursive: bool,
+    write: bool,
+    cache: Option<&HashCache>,
+) -> Result<Listing> {
     let mut entries = vec![];
     let mut skipped = 0;
     let mut unreadable = vec![];
@@ -432,32 +616,16 @@ pub fn list_cached(
     let mut folders = vec![sub.to_owned()];
     while let Some(prefix) = folders.pop() {
         let top = prefix == sub;
-        let items = if prefix.is_empty() {
-            fs::read_dir(root)
-        } else {
-            match resolve(root, &prefix) {
-                Ok(dir) => fs::read_dir(dir),
-                Err(e) if top => return Err(e),
-                Err(_) => {
-                    unreadable.push(prefix);
-                    continue;
-                }
-            }
-        };
-        let items = match items {
+        let items = match source.entries(root, &prefix) {
             Ok(items) => items,
-            Err(e) if top => return Err(e.into()),
+            Err(e) if top => return Err(e),
             Err(_) => {
                 unreadable.push(prefix);
                 continue;
             }
         };
-        for item in items {
-            let Ok(item) = item else {
-                skipped += 1;
-                continue;
-            };
-            let Ok(name) = item.file_name().into_string() else {
+        for (name, info) in items {
+            let Some(name) = name else {
                 skipped += 1;
                 continue;
             };
@@ -470,54 +638,48 @@ pub fn list_cached(
             } else {
                 format!("{prefix}/{name}")
             };
-            let m = match item.metadata() {
-                Ok(m) => m,
-                Err(_) => {
-                    unreadable.push(path);
-                    continue;
-                }
+            let Ok(m) = info else {
+                unreadable.push(path);
+                continue;
             };
-            if !regular(&m) {
+            if !m.regular {
                 skipped += 1;
                 continue;
             }
-            let dir = m.is_dir();
+            let dir = m.folder;
             if recursive && dir {
                 folders.push(path);
                 continue;
             }
             let hash = if recursive {
-                let hit = cache.and_then(|c| c.get(&path, &Stamp::of(&m)));
+                let hit = cache.and_then(|c| c.get(&path, &m.stamp));
                 if hit.is_none() {
-                    misses.push((entries.len(), path.clone(), item.path()));
+                    misses.push((entries.len(), path.clone()));
                 }
                 hit
             } else {
                 None
             };
             entries.push(Entry {
-                modified: modified_secs(&m),
+                modified: m.modified,
                 path,
                 dir,
-                size: m.len(),
+                size: m.size,
                 hash,
             });
         }
     }
     if !misses.is_empty() {
-        let jobs: Vec<_> = misses
-            .iter()
-            .map(|(_, rel, p)| (rel.clone(), p.clone()))
-            .collect();
+        let jobs: Vec<_> = misses.iter().map(|(_, rel)| rel.clone()).collect();
         let mut failed = HashSet::new();
-        for ((index, rel, path), result) in misses.iter().zip(hash_jobs(&jobs, cache)) {
+        for ((index, rel), result) in misses.iter().zip(hash_jobs(source, root, &jobs, cache)) {
             match result {
                 Ok((hash, stamp)) => {
                     let entry = &mut entries[*index];
                     entry.hash = Some(hash);
                     entry.size = stamp.size;
-                    if let Ok(m) = path.symlink_metadata() {
-                        entry.modified = modified_secs(&m);
+                    if let Ok(m) = source.info(root, rel) {
+                        entry.modified = m.modified;
                     }
                 }
                 Err(_) => {
@@ -625,8 +787,14 @@ pub fn merkle<'a>(
 
 /// A one-level listing of `sub` where files carry their content hash and folders
 /// carry their Merkle hash; `tree` is the Merkle hash of `sub` itself.
-pub fn tree(root: &Path, sub: &str, write: bool, cache: Option<&HashCache>) -> Result<Listing> {
-    let mut full = list_cached(root, sub, true, write, cache)?;
+pub fn tree(
+    source: &Source,
+    root: &Path,
+    sub: &str,
+    write: bool,
+    cache: Option<&HashCache>,
+) -> Result<Listing> {
+    let mut full = list_from(source, root, sub, true, write, cache)?;
     let hashes = merkle(
         full.entries
             .iter()
@@ -778,6 +946,198 @@ pub fn commit_over(tmp: NamedTempFile, dest: &Path, expected: &Stamp) -> Result<
     sync_parent(dest)
 }
 
+/// The folder that holds `rel` inside a share, opened through the share's
+/// directory capability. Staging, the precondition check and the commit all
+/// run relative to this handle, so a component swapped for a link after the
+/// path was validated cannot redirect them outside the share.
+pub struct Anchor {
+    dir: cap_std::fs::Dir,
+    name: String,
+}
+
+/// A staging file inside an [`Anchor`]'s folder, removed unless committed.
+pub struct Staged {
+    dir: cap_std::fs::Dir,
+    name: String,
+    file: Option<File>,
+}
+
+impl Staged {
+    pub fn as_file(&self) -> &File {
+        self.file
+            .as_ref()
+            .expect("staging file is open until commit")
+    }
+
+    pub fn reopen(&self) -> io::Result<File> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        Ok(self.dir.open_with(&self.name, &options)?.into_std())
+    }
+
+    pub fn hash(&self) -> Result<String> {
+        hash_file(&mut self.dir.open(&self.name)?.into_std())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        self.file.take();
+        if !self.name.is_empty() {
+            let _ = self.dir.remove_file(&self.name);
+        }
+    }
+}
+
+/// Six random alphanumerics, the same shape as `tempfile` names.
+fn temp_suffix(attempt: u32) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_i64(nanos(Ok(SystemTime::now())));
+    h.write_u32(std::process::id());
+    h.write_u32(attempt);
+    let mut x = h.finish();
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    (0..6)
+        .map(|_| {
+            let c = ALPHABET[(x % 62) as usize] as char;
+            x /= 62;
+            c
+        })
+        .collect()
+}
+
+impl Anchor {
+    /// Opens the folder of `rel` below `share`, creating it when `create` is set.
+    pub fn new(share: &cap_std::fs::Dir, rel: &str, create: bool) -> Result<Self> {
+        validate(rel)?;
+        let (folder, name) = parent(rel);
+        let dir = if folder.is_empty() {
+            share.try_clone()?
+        } else {
+            if create {
+                share.create_dir_all(folder)?;
+            }
+            share.open_dir(folder)?
+        };
+        Ok(Self {
+            dir,
+            name: name.to_owned(),
+        })
+    }
+
+    /// Metadata of `name` in this folder, never following a link.
+    pub fn metadata(&self, name: &str) -> io::Result<cap_std::fs::Metadata> {
+        self.dir.symlink_metadata(name)
+    }
+
+    pub fn exists(&self) -> io::Result<bool> {
+        match self.metadata(&self.name) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn stamp(&self) -> io::Result<Stamp> {
+        self.metadata(&self.name).map(|m| Stamp::of(&m))
+    }
+
+    /// Opens or creates the resumable part file `name` without truncating it.
+    pub fn part(&self, name: &str) -> io::Result<File> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        Ok(self.dir.open_with(name, &options)?.into_std())
+    }
+
+    pub fn stage(&self) -> io::Result<Staged> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        for attempt in 0.. {
+            let name = format!(".jalantol-{}", temp_suffix(attempt));
+            match self.dir.open_with(&name, &options) {
+                Ok(file) => {
+                    return Ok(Staged {
+                        dir: self.dir.try_clone()?,
+                        name,
+                        file: Some(file.into_std()),
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => {}
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+
+    /// Treats an existing staging file (a completed part) as staged.
+    pub fn adopt(&self, name: &str) -> io::Result<Staged> {
+        let file = self.part(name)?;
+        Ok(Staged {
+            dir: self.dir.try_clone()?,
+            name: name.to_owned(),
+            file: Some(file),
+        })
+    }
+
+    /// Publishes `staged` as this name. With `expected`, the existing file is
+    /// replaced only if it still has that stamp; without, an existing file is
+    /// never replaced.
+    pub fn commit(&self, mut staged: Staged, expected: Option<&Stamp>) -> Result<()> {
+        if let Some(file) = staged.file.take() {
+            file.sync_all()?;
+        }
+        let mut delay = Duration::from_millis(50);
+        for attempt in 0.. {
+            let result = match expected {
+                Some(expected) => {
+                    match self.stamp() {
+                        Ok(now) if now == *expected => {}
+                        _ => bail!(CommitError::Changed),
+                    }
+                    staged.dir.rename(&staged.name, &self.dir, &self.name)
+                }
+                None => self.link_new(&staged),
+            };
+            match result {
+                Ok(()) => {
+                    staged.name.clear();
+                    break;
+                }
+                Err(e) if expected.is_none() && e.kind() == io::ErrorKind::AlreadyExists => {
+                    bail!(CommitError::Exists)
+                }
+                Err(e) if busy(&e) && attempt < 5 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(e) if busy(&e) => bail!(CommitError::Busy),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        #[cfg(unix)]
+        self.dir.try_clone()?.into_std_file().sync_all()?;
+        Ok(())
+    }
+
+    /// Publishes without replacing: a hard link fails if the name exists. File
+    /// systems without hard links fall back to a checked rename, which the
+    /// caller's per-path lock keeps from racing with other uploads.
+    fn link_new(&self, staged: &Staged) -> io::Result<()> {
+        match staged.dir.hard_link(&staged.name, &self.dir, &self.name) {
+            Ok(()) => {
+                let _ = staged.dir.remove_file(&staged.name);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) => match self.exists()? {
+                true => Err(io::ErrorKind::AlreadyExists.into()),
+                false => staged.dir.rename(&staged.name, &self.dir, &self.name),
+            },
+        }
+    }
+}
+
 /// Atomically and durably replace `dest` with `bytes`.
 pub fn durable_write(dest: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = stage(dest)?;
@@ -810,35 +1170,75 @@ pub fn is_temp_name(name: &str) -> bool {
 
 /// Best-effort removal of abandoned staging files older than `max_age`, within
 /// a time budget. Returns how many were removed.
-pub fn sweep_temps(root: &Path, max_age: Duration, budget: Duration) -> usize {
+pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Duration) -> usize {
     let start = Instant::now();
     let mut removed = 0;
-    let mut folders = vec![root.to_owned()];
+    let mut folders = vec![String::new()];
+    let old = |time: io::Result<SystemTime>| {
+        time.ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max_age)
+    };
     while let Some(dir) = folders.pop() {
-        let Ok(items) = fs::read_dir(&dir) else {
-            continue;
+        // Staging names are hidden, so this reads raw entries, not a listing.
+        let items: Vec<(String, bool, bool, bool)> = match source {
+            Source::Ambient => {
+                let path = if dir.is_empty() {
+                    root.to_owned()
+                } else {
+                    root.join(&dir)
+                };
+                let Ok(items) = fs::read_dir(path) else {
+                    continue;
+                };
+                items
+                    .flatten()
+                    .filter_map(|item| {
+                        let name = item.file_name().into_string().ok()?;
+                        let m = item.metadata().ok()?;
+                        Some((name, regular(&m), m.is_dir(), old(m.modified())))
+                    })
+                    .collect()
+            }
+            Source::Confined(share) => {
+                let items = if dir.is_empty() {
+                    share.entries()
+                } else {
+                    share.read_dir(&dir)
+                };
+                let Ok(items) = items else { continue };
+                items
+                    .flatten()
+                    .filter_map(|item| {
+                        let name = item.file_name().into_string().ok()?;
+                        let m = item.metadata().ok()?;
+                        Some((name, regular(&m), m.is_dir(), old(m.mtime())))
+                    })
+                    .collect()
+            }
         };
-        for item in items.flatten() {
+        for (name, regular, is_dir, old) in items {
             if start.elapsed() > budget {
                 return removed;
             }
-            let Ok(name) = item.file_name().into_string() else {
-                continue;
-            };
-            let Ok(m) = item.metadata() else { continue };
-            if !regular(&m) {
+            if !regular {
                 continue;
             }
-            if m.is_dir() {
+            let rel = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            if is_dir {
                 if portable(&name) {
-                    folders.push(item.path());
+                    folders.push(rel);
                 }
             } else if is_temp_name(&name)
-                && m.modified()
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > max_age)
-                && fs::remove_file(item.path()).is_ok()
+                && old
+                && match source {
+                    Source::Ambient => fs::remove_file(root.join(&rel)).is_ok(),
+                    Source::Confined(share) => share.remove_file(&rel).is_ok(),
+                }
             {
                 removed += 1;
             }
@@ -1045,16 +1445,116 @@ mod tests {
         Ok(())
     }
 
+    /// Links a folder to `target`: a symlink, or on Windows without the
+    /// privilege for one, a junction.
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success());
+        #[cfg(not(any(unix, windows)))]
+        false
+    }
+
+    fn write_staged(at: &Anchor, text: &str) -> Result<Staged> {
+        let tmp = at.stage()?;
+        let mut file = tmp.as_file();
+        file.write_all(text.as_bytes())?;
+        Ok(tmp)
+    }
+
+    fn staging_left(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".jalantol-"))
+            .count()
+    }
+
+    #[test]
+    fn confined_writes_commit_once_and_never_leave_the_share() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let base = d.path().canonicalize()?;
+        let (share, outside) = (base.join("share"), base.join("outside"));
+        fs::create_dir_all(share.join("sub"))?;
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("secret"), "outside")?;
+        let dir = cap_std::fs::Dir::open_ambient_dir(&share, cap_std::ambient_authority())?;
+
+        let at = Anchor::new(&dir, "sub/new.txt", false)?;
+        at.commit(write_staged(&at, "one")?, None)?;
+        assert_eq!(fs::read_to_string(share.join("sub/new.txt"))?, "one");
+        // Creating never replaces, and a refused commit leaves no staging file.
+        let refused = at.commit(write_staged(&at, "two")?, None).unwrap_err();
+        assert_eq!(
+            refused.downcast_ref::<CommitError>(),
+            Some(&CommitError::Exists)
+        );
+        let stale = at.stamp()?;
+        at.commit(write_staged(&at, "three")?, Some(&stale))?;
+        assert_eq!(fs::read_to_string(share.join("sub/new.txt"))?, "three");
+        // Replacing needs the stamp the old content was verified with.
+        let refused = at.commit(write_staged(&at, "four")?, Some(&stale));
+        assert!(refused.is_err() || Stamp::of_path(&share.join("sub/new.txt"))? != stale);
+        assert_eq!(staging_left(&share.join("sub")), 0);
+        // Resumable parts survive until they are adopted and committed.
+        let at = Anchor::new(&dir, "sub/big.bin", false)?;
+        at.part(".jalantol-up-test.part")?.write_all(b"partial")?;
+        assert_eq!(at.metadata(".jalantol-up-test.part")?.len(), 7);
+        let part = at.adopt(".jalantol-up-test.part")?;
+        assert_eq!(
+            part.hash()?,
+            hash(&share.join("sub/.jalantol-up-test.part"))?
+        );
+        at.commit(part, None)?;
+        assert_eq!(fs::read(share.join("sub/big.bin"))?, b"partial");
+        assert_eq!(staging_left(&share.join("sub")), 0);
+
+        if !link_dir(&outside, &share.join("link")) {
+            eprintln!("skipped: cannot create a directory link here");
+            return Ok(());
+        }
+        // Validation rejects the link, and so does every confined operation.
+        assert!(resolve(&share, "link/secret").is_err());
+        assert!(Anchor::new(&dir, "link/new.txt", true).is_err());
+        let confined = Source::Confined(&dir);
+        assert!(confined.hash_stable(&share, "link/secret").is_err());
+        assert!(list_from(&confined, &share, "link", true, false, None).is_err());
+        let listing = list_from(&confined, &share, "", true, false, None)?;
+        assert!(listing.entries.iter().all(|e| !e.path.starts_with("link")));
+
+        // The folder is swapped for a link after its anchor was opened: the
+        // commit follows the handle, never the link.
+        let at = Anchor::new(&dir, "sub/late.txt", false)?;
+        let staged = write_staged(&at, "late")?;
+        if fs::rename(share.join("sub"), base.join("moved")).is_ok()
+            && link_dir(&outside, &share.join("sub"))
+        {
+            at.commit(staged, None)?;
+            assert_eq!(fs::read_to_string(base.join("moved/late.txt"))?, "late");
+        } else {
+            // Windows keeps an open folder from being renamed: nothing to swap.
+            at.commit(staged, None)?;
+            assert_eq!(fs::read_to_string(share.join("sub/late.txt"))?, "late");
+        }
+        assert!(!outside.join("late.txt").exists());
+        assert_eq!(fs::read_dir(&outside)?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn vanished_and_locked_files_do_not_fail_the_scan() -> Result<()> {
         let d = tempfile::tempdir()?;
         let root = d.path().canonicalize()?;
         fs::write(root.join("ok"), "fine")?;
-        let jobs = vec![
-            ("gone".to_owned(), root.join("gone")),
-            ("ok".to_owned(), root.join("ok")),
-        ];
-        let results = hash_jobs(&jobs, None);
+        let jobs = vec!["gone".to_owned(), "ok".to_owned()];
+        let results = hash_jobs(&Source::Ambient, &root, &jobs, None);
         assert!(results[0].is_err() && results[1].is_ok());
         #[cfg(windows)]
         {
@@ -1097,7 +1597,7 @@ mod tests {
         fs::create_dir_all(root.join("a/b"))?;
         fs::write(root.join("a/b/c"), "c")?;
         fs::write(root.join("top"), "t")?;
-        let t = tree(&root, "", false, None)?;
+        let t = tree(&Source::Ambient, &root, "", false, None)?;
         let full = list(&root, "", true, false)?;
         let m = merkle(
             full.entries
@@ -1109,7 +1609,9 @@ mod tests {
         assert_eq!(t.entries.len(), 2);
         assert!(t.entries[0].dir && t.entries[0].hash.as_deref() == Some(m["a"].as_str()));
         assert_eq!(
-            tree(&root, "a", false, None)?.tree.as_deref(),
+            tree(&Source::Ambient, &root, "a", false, None)?
+                .tree
+                .as_deref(),
             Some(m["a"].as_str())
         );
         Ok(())
@@ -1178,7 +1680,12 @@ mod tests {
         }
         fs::write(d.path().join(".jalantol-fresh1"), "")?;
         assert_eq!(
-            sweep_temps(d.path(), Duration::from_secs(3600), Duration::from_secs(5)),
+            sweep_temps(
+                &Source::Ambient,
+                d.path(),
+                Duration::from_secs(3600),
+                Duration::from_secs(5)
+            ),
             2
         );
         assert!(d.path().join(".jalantol-hashes.json").exists());

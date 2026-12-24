@@ -25,7 +25,6 @@ use std::{
     time::Duration,
 };
 use subtle::ConstantTimeEq;
-use tempfile::NamedTempFile;
 use tokio::{
     io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt},
     sync::{OwnedMutexGuard, Semaphore},
@@ -138,12 +137,17 @@ pub async fn serve(
     );
     // Remove staging files abandoned by a crash or a killed process, and
     // resumable uploads nobody came back for, at start and then hourly.
-    let sweep = state.root.clone();
+    let sweep = state.clone();
     let sweeper = tokio::spawn(async move {
         loop {
-            let root = sweep.clone();
+            let s = sweep.clone();
             let removed = spawn_blocking(move || {
-                files::sweep_temps(&root, Duration::from_secs(3600), Duration::from_secs(10))
+                files::sweep_temps(
+                    &files::Source::Confined(&s.dir),
+                    &s.root,
+                    Duration::from_secs(3600),
+                    Duration::from_secs(10),
+                )
             })
             .await
             .unwrap_or_default();
@@ -321,10 +325,18 @@ async fn list(
     };
     blocking(move || {
         let _permit = permit;
+        let source = files::Source::Confined(&s.dir);
         let listing = if q.tree {
-            files::tree(&s.root, &q.path, s.write, Some(&s.cache))
+            files::tree(&source, &s.root, &q.path, s.write, Some(&s.cache))
         } else {
-            files::list_cached(&s.root, &q.path, q.recursive, s.write, Some(&s.cache))
+            files::list_from(
+                &source,
+                &s.root,
+                &q.path,
+                q.recursive,
+                s.write,
+                Some(&s.cache),
+            )
         };
         if heavy && q.path.is_empty() {
             let _ = s.cache.save();
@@ -369,6 +381,19 @@ fn open(s: &Share, rel: &str) -> Result<(std::fs::File, Stamp), Failure> {
         return Err(INVALID);
     }
     Ok((file, Stamp::of(&m)))
+}
+
+/// Hash a file below the share through the capability, reusing the cache.
+fn hashed(s: &Share, rel: &str) -> Result<(String, Stamp), Failure> {
+    files::resolve(&s.root, rel).map_err(|_| INVALID)?;
+    let source = files::Source::Confined(&s.dir);
+    let stamp = Stamp::of(&s.dir.symlink_metadata(rel).map_err(|_| CONFLICT)?);
+    if let Some(hash) = s.cache.get(rel, &stamp) {
+        return Ok((hash, stamp));
+    }
+    let (hash, stamp) = source.hash_stable(&s.root, rel).map_err(|_| CONFLICT)?;
+    s.cache.put(rel, stamp, hash.clone());
+    Ok((hash, stamp))
 }
 
 fn digest(s: &Share, rel: &str, file: &mut std::fs::File, stamp: &Stamp) -> Option<String> {
@@ -690,7 +715,7 @@ enum Precondition {
 async fn publish(
     s: &Shared,
     rel: String,
-    tmp: NamedTempFile,
+    tmp: files::Staged,
     precondition: Precondition,
 ) -> Result<(), Failure> {
     // Hash the destination outside the lock; only its identity is re-checked
@@ -701,12 +726,9 @@ async fn publish(
         Precondition::Hash(old) => {
             let (s, rel) = (s.clone(), rel.clone());
             Some(
-                blocking(move || {
-                    let dest = files::resolve(&s.root, &rel).map_err(|_| INVALID)?;
-                    match s.cache.hash_stamped(&rel, &dest) {
-                        Ok((hash, stamp)) if hash == old => Ok(stamp),
-                        _ => Err(CONFLICT),
-                    }
+                blocking(move || match hashed(&s, &rel)? {
+                    (hash, stamp) if hash == old => Ok(stamp),
+                    _ => Err(CONFLICT),
                 })
                 .await?,
             )
@@ -716,15 +738,13 @@ async fn publish(
     let s = s.clone();
     blocking(move || {
         let _guard = guard;
-        let dest = files::resolve(&s.root, &rel).map_err(|_| INVALID)?;
-        match expected {
-            Some(stamp) => files::commit_over(tmp, &dest, &stamp),
-            None => files::commit_new(tmp, &dest),
-        }
-        .map_err(|e| match e.downcast_ref::<CommitError>() {
-            Some(CommitError::Busy) => IN_USE,
-            _ => CONFLICT,
-        })
+        files::resolve(&s.root, &rel).map_err(|_| INVALID)?;
+        let at = files::Anchor::new(&s.dir, &rel, false).map_err(|_| INVALID)?;
+        at.commit(tmp, expected.as_ref())
+            .map_err(|e| match e.downcast_ref::<CommitError>() {
+                Some(CommitError::Busy) => IN_USE,
+                _ => CONFLICT,
+            })
     })
     .await
 }
@@ -747,9 +767,10 @@ fn space_for(dest: &Path) -> u64 {
     u64::MAX
 }
 
-fn part_path(dest: &Path, rel: &str, hash: &str) -> PathBuf {
+/// Name of the resumable part file, beside the destination.
+fn part_name(rel: &str, hash: &str) -> String {
     let key = hex::encode(Sha256::digest(format!("{}\0{hash}", files::fold(rel))));
-    dest.with_file_name(format!(".jalantol-up-{}.part", &key[..16]))
+    format!(".jalantol-up-{}.part", &key[..16])
 }
 
 fn writable(s: &Share) -> Result<(), Failure> {
@@ -757,18 +778,20 @@ fn writable(s: &Share) -> Result<(), Failure> {
 }
 
 /// Validate the destination and check free space before accepting a body.
-async fn prepare(s: &Shared, q: &Params, incoming: u64) -> Result<PathBuf, Failure> {
+/// Everything after this runs relative to the returned folder handle.
+async fn prepare(s: &Shared, q: &Params, incoming: u64) -> Result<files::Anchor, Failure> {
     let (s, rel, replace) = (s.clone(), q.path.clone(), q.old.is_some());
     blocking(move || {
         let dest = files::resolve(&s.root, &rel).map_err(|_| INVALID)?;
-        let exists = dest.try_exists().map_err(|_| IO_ERROR)?;
+        let at = files::Anchor::new(&s.dir, &rel, true).map_err(|_| INVALID)?;
+        let exists = at.exists().map_err(|_| IO_ERROR)?;
         if exists != replace {
             return Err(CONFLICT);
         }
         if space_for(&dest) < incoming.saturating_add(1 << 20) {
             return Err(NO_SPACE);
         }
-        Ok(dest)
+        Ok(at)
     })
     .await
 }
@@ -782,11 +805,13 @@ async fn resume(State(s): State<Shared>, Query(q): Query<Params>) -> Result<Json
     writable(&s)?;
     let hash = q.hash.ok_or(INVALID)?;
     blocking(move || {
-        let dest = files::resolve(&s.root, &q.path).map_err(|_| INVALID)?;
-        let part = part_path(&dest, &q.path, &hash);
-        Ok(Offset {
-            offset: part.symlink_metadata().map_or(0, |m| m.len()),
-        })
+        files::resolve(&s.root, &q.path).map_err(|_| INVALID)?;
+        let part = part_name(&q.path, &hash);
+        let offset = files::Anchor::new(&s.dir, &q.path, false)
+            .ok()
+            .and_then(|at| at.metadata(&part).ok())
+            .map_or(0, |m| m.len());
+        Ok(Offset { offset })
     })
     .await
     .map(Json)
@@ -810,20 +835,14 @@ async fn upload(
                 "Resumable uploads need matching size and offset",
             ));
         }
-        let dest = prepare(&s, &q, size).await?;
-        let part = part_path(&dest, &q.path, &hash);
+        let at = Arc::new(prepare(&s, &q, size).await?);
+        let part = part_name(&q.path, &hash);
         // Two writers appending to one part file would corrupt it.
-        let _writing = try_lock_path(&s.locks, &format!("\0{}", part.display()))
+        let _writing = try_lock_path(&s.locks, &format!("\0{}\0{part}", q.path))
             .ok_or((StatusCode::CONFLICT, "This upload is already in progress"))?;
-        let target = part.clone();
+        let (target, name) = (at.clone(), part.clone());
         let file = blocking(move || {
-            let file = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&target)
-                .map_err(|_| IO_ERROR)?;
+            let file = target.part(&name).map_err(|_| IO_ERROR)?;
             let have = file.metadata().map_err(|_| IO_ERROR)?.len();
             if have < offset {
                 return Err((
@@ -849,20 +868,20 @@ async fn upload(
         flushed.map_err(|_| IO_ERROR)?;
         incoming.finish().await?;
         let tmp = blocking(move || {
-            if files::hash(&part).ok().as_deref() != Some(hash.as_str()) {
-                let _ = std::fs::remove_file(&part);
+            let tmp = at.adopt(&part).map_err(|_| IO_ERROR)?;
+            if tmp.hash().ok().as_deref() != Some(hash.as_str()) {
                 return Err(CHANGED);
             }
-            files::adopt(part).map_err(|_| IO_ERROR)
+            Ok(tmp)
         })
         .await?;
         let precondition = q.old.map_or(Precondition::New, Precondition::Hash);
         publish(&s, q.path, tmp, precondition).await?;
         return Ok(StatusCode::CREATED);
     }
-    let dest = prepare(&s, &q, size).await?;
+    let at = prepare(&s, &q, size).await?;
     let tmp = blocking(move || {
-        let tmp = files::stage(&dest).map_err(|_| IO_ERROR)?;
+        let tmp = at.stage().map_err(|_| IO_ERROR)?;
         let _ = fs2::FileExt::allocate(tmp.as_file(), size);
         Ok(tmp)
     })
@@ -971,15 +990,15 @@ async fn delta(
     if total != size || data.saturating_add(4 + n as u64) != length {
         return Err(bad);
     }
-    let dest = prepare(&s, &q, size).await?;
+    let at = prepare(&s, &q, size).await?;
     let (s2, rel) = (s.clone(), q.path.clone());
     let (old_file, stamp, tmp) = blocking(move || {
         let (file, stamp) = open(&s2, &rel)?;
-        match s2.cache.hash_stamped(&rel, &dest) {
+        match hashed(&s2, &rel) {
             Ok((h, st)) if h == old && st == stamp => {}
             _ => return Err(CONFLICT),
         }
-        let tmp = files::stage(&dest).map_err(|_| IO_ERROR)?;
+        let tmp = at.stage().map_err(|_| IO_ERROR)?;
         let _ = fs2::FileExt::allocate(tmp.as_file(), size);
         Ok((file, stamp, tmp))
     })
@@ -1021,7 +1040,7 @@ async fn delta(
         if !source.metadata().is_ok_and(|m| Stamp::of(&m) == stamp) {
             return Err(CONFLICT);
         }
-        if files::hash(tmp.path()).ok().as_deref() != Some(hash.as_str()) {
+        if tmp.hash().ok().as_deref() != Some(hash.as_str()) {
             return Err(CHANGED);
         }
         Ok(tmp)
