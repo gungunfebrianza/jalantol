@@ -47,7 +47,12 @@ fn notify(text: &str, warn: bool) {
         .env("JT_NOTE", text)
         .args([
             "-e",
-            r#"display notification (system attribute "JT_NOTE") with title "Jalantol""#,
+            // A warning also plays the alert sound.
+            if warn {
+                r#"display notification (system attribute "JT_NOTE") with title "Jalantol" sound name "Basso""#
+            } else {
+                r#"display notification (system attribute "JT_NOTE") with title "Jalantol""#
+            },
         ])
         .status();
     #[cfg(target_os = "linux")]
