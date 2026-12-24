@@ -852,13 +852,17 @@ $("new").onclick = () => {
             ? "<small>Exceeds today’s remaining budget. Some uploads may wait.</small>"
             : "");
         $("preview").insertAdjacentHTML("beforeend", planDetails(res));
+        if (res.guard) {
+          $("preview").insertAdjacentHTML("afterbegin", '<small class="warn">' + esc(res.guard) + "</small>");
+          plan.allow = true;
+        }
         if (when === "once" && q.limit && res.bytes > Number(q.limit) - Number(q.usage)) {
           plan = null;
           throw Error(
             "Your latest reported Google storage is too low. Choose a smaller source or refresh the account.",
           );
         }
-        $("submit").textContent = when === "once" ? "Queue upload" : "Save schedule";
+        $("submit").textContent = res.guard ? "Upload anyway" : when === "once" ? "Queue upload" : "Save schedule";
         return true;
       }
       await api("queue", plan);

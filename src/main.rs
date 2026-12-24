@@ -106,6 +106,11 @@ enum Action {
         /// Print the plan without writing files.
         #[arg(long)]
         dry_run: bool,
+        /// Stop before writing anything if a run would overwrite more than
+        /// this percent of the files on one side, e.g. 30: what ransomware on
+        /// the source would cause. With --replace, --push or --two-way.
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
+        max_change: Option<u8>,
         /// Repeat after this many seconds, until Ctrl+C.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with="dry_run")]
         every: Option<u64>,
@@ -310,6 +315,8 @@ fn main() -> ExitCode {
     };
     let code = if e.is::<runlog::TimedOut>() {
         runlog::exit::TIMED_OUT
+    } else if e.is::<client::TooManyChanges>() {
+        runlog::exit::TOO_MANY_CHANGES
     } else if client::unauthorized(&e) {
         runlog::exit::UNAUTHORIZED
     } else if client::unreachable_error(&e) {
@@ -448,6 +455,7 @@ fn run(action: Action) -> Result<()> {
             two_way,
             replace,
             dry_run,
+            max_change,
             every,
             quiet,
             log,
@@ -475,14 +483,19 @@ fn run(action: Action) -> Result<()> {
                 return Ok(());
             }
             if schedule.is_some() || unschedule {
-                let flags: Vec<&str> = [
+                let mut flags: Vec<String> = [
                     ("--push", push),
                     ("--two-way", two_way),
                     ("--replace", replace),
                 ]
                 .into_iter()
-                .filter_map(|(f, on)| on.then_some(f))
+                .filter(|(_, on)| *on)
+                .map(|(f, _)| f.to_owned())
                 .collect();
+                if let Some(limit) = max_change {
+                    flags.push(format!("--max-change={limit}"));
+                }
+                let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
                 return schedule_sync(&host, &folder, &flags, schedule);
             }
             if let Some(log) = &log {
@@ -505,7 +518,7 @@ fn run(action: Action) -> Result<()> {
                 if runlog::stamped() {
                     eprintln!("[{}] Sync started", runlog::now());
                 }
-                let result = peer.sync(&folder, push, replace, dry_run, two_way);
+                let result = peer.sync(&folder, push, replace, dry_run, two_way, max_change);
                 if runlog::stopping() {
                     return Err(runlog::TimedOut.into());
                 }

@@ -64,11 +64,43 @@ failed on Linux. Everything it had is in 0.8.4.
   `jalantol key save` on the client. A run with no stored key and nobody to
   type one says to run `jalantol key save`.
 
+### Ransomware
+
+- **Uploads that look like ransomware are held.** When half or more of a
+  folder's files changed or were renamed at once, or three changed files no
+  longer look like their type (a `.docx` that is not a zip, a `.jpg` without
+  its JPEG header), the upload waits and the last snapshot stays the newest.
+  The upload preview, Overview, Backups, Alerts and the activity log say
+  why, with examples; **Upload anyway** lets it through once. Files put
+  back to an earlier version (a restore) are not counted as changes.
+- **Backups trashed outside Jalantol are reported.** A backup copy moved to
+  the Drive Trash or deleted by someone else (or by malware using the
+  account) is logged once, with examples, and Recovery counts them until
+  they are restored from the Trash.
+- `drive restore-drive --timeline` lists the backup runs a device made, how
+  many files each one changed, and the `--before` value that restores the
+  files as they were before it. A run that changed most files at once is
+  marked. Uploads now record their run, so 0.8.4 groups them exactly; older
+  uploads are grouped by time.
+- `drive restore-drive --compare FOLDER` says which files in a folder differ
+  from the backup, or from the backup as it was `--before` a time, writing
+  nothing: point it at a damaged folder to see what was hit, or at a restore
+  to prove it. Sizes are compared first; other files are hashed or, when
+  encrypted, downloaded into a hash.
+- `sync --max-change PERCENT` stops before writing anything when a run with
+  `--replace`, `--push` or `--two-way` would overwrite more than that share
+  of the files on one side, so a damaged source cannot spread to a healthy
+  copy. It exits with code 5, and `--schedule` keeps the limit.
+
 ### Google Drive backups
 
 - Two uploads that started at once could both create the same Drive folder,
-  splitting its files between two folders of one name. Folders are now
-  created one at a time.
+  splitting its files between two folders of one name. Within one program,
+  folders are now created one at a time; across programs (the desktop app
+  beside the CLI, or two devices with one name), each program checks again
+  after creating a folder and everyone uses the oldest copy.
+- Uploads go to the oldest copy of a folder an earlier version made twice,
+  so they no longer keep splitting between the copies.
 - `drive restore-drive` and `drive fetch-kit` read every copy of a folder, so
   backups made by earlier versions come back whole. Before, they read one
   copy and missed the files in the other.
@@ -87,6 +119,12 @@ failed on Linux. Everything it had is in 0.8.4.
   broken screenshot in the Google Drive guide, now fixed.
 - `docs/blog/CHECKLIST.md`: what to check before publishing a post, since
   screenshots cannot be scanned for keys or addresses.
+- `scripts/docs/` holds the scripts that take the blog's screenshots from
+  demo data: the Drive posts against the simulated Drive, the Spark share
+  post against a loopback share, cleaning up the test-named task and key
+  even when a step fails.
+- A test that checks the message for a closed port no longer fails when
+  another test takes the freed port first.
 - CI runs `scripts/linux-e2e.sh` (Ubuntu x86-64 and ARM64) and
   `scripts/macos-e2e.sh` against the real systemd user manager and launchd:
   service install, restart, `systemctl stop`, `key save` and a scheduled sync.

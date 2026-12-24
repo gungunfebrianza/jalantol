@@ -33,6 +33,7 @@ pub fn outcome(code: u8) -> String {
         exit::UNREACHABLE => format!("exit code {code} (host unreachable)"),
         exit::UNAUTHORIZED => format!("exit code {code} (access key refused)"),
         exit::TIMED_OUT => format!("exit code {code} (stopped by --max-time)"),
+        exit::TOO_MANY_CHANGES => format!("exit code {code} (stopped by --max-change)"),
         _ => format!("exit code {code} (failed)"),
     }
 }
@@ -185,6 +186,8 @@ pub mod exit {
     pub const UNAUTHORIZED: u8 = 3;
     /// The sync ran past `--max-time` and was stopped.
     pub const TIMED_OUT: u8 = 4;
+    /// `--max-change`: the run would have overwritten too many files.
+    pub const TOO_MANY_CHANGES: u8 = 5;
 }
 
 static STOPPING: AtomicBool = AtomicBool::new(false);

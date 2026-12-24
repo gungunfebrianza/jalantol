@@ -706,7 +706,7 @@ mod tests {
             exe: Path::new("C:\\Users\\nama\\AppData\\Local\\Programs\\Jalantol\\jalantol.exe"),
             host: "100.64.0.10",
             folder: Path::new("D:\\Dari Spark"),
-            flags: &["--replace"],
+            flags: &["--replace", "--max-change=30"],
             every: Duration::from_secs(3600),
             log: Path::new("C:\\logs\\a&b.log"),
             start: "2026-12-25T10:00:00",
@@ -719,7 +719,7 @@ mod tests {
             "<LogonType>InteractiveToken</LogonType>",
             "<ExecutionTimeLimit>PT13H</ExecutionTimeLimit>",
             "<Command>conhost.exe</Command>",
-            "<Arguments>--headless C:\\Users\\nama\\AppData\\Local\\Programs\\Jalantol\\jalantol.exe sync 100.64.0.10 &quot;D:\\Dari Spark&quot; --replace --quiet --log C:\\logs\\a&amp;b.log --max-time 43200s</Arguments>",
+            "<Arguments>--headless C:\\Users\\nama\\AppData\\Local\\Programs\\Jalantol\\jalantol.exe sync 100.64.0.10 &quot;D:\\Dari Spark&quot; --replace --max-change=30 --quiet --log C:\\logs\\a&amp;b.log --max-time 43200s</Arguments>",
         ] {
             assert!(xml.contains(part), "{part}\n{xml}");
         }

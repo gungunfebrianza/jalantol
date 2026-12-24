@@ -1004,3 +1004,70 @@ fn closing_stdin_stops_a_desktop_share() {
     assert!(status.success(), "{status}");
     assert!(TcpStream::connect(&url[7..]).is_err());
 }
+
+#[test]
+fn max_change_stops_a_sync_that_would_spread_damage() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    for n in 0..4 {
+        fs::write(
+            host.path().join(format!("doc-{n}.txt")),
+            format!("good {n}"),
+        )
+        .unwrap();
+    }
+    let s = Server::start(host.path(), true);
+    let dir = local.path();
+    // Two-way, so the later two-way run has an agreement to compare with.
+    s.run(
+        dir,
+        "sync",
+        &["copy", "--two-way", "--max-change", "30"],
+        true,
+    );
+    // Three of four files scrambled on the host.
+    for n in 0..3 {
+        fs::write(
+            host.path().join(format!("doc-{n}.txt")),
+            format!("scrambled {n}"),
+        )
+        .unwrap();
+    }
+    let stopped = |args: &[&str]| {
+        let out = s.command(dir, "sync", args).output().unwrap();
+        assert_eq!(out.status.code(), Some(5), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = stopped(&["copy", "--replace", "--max-change", "30"]);
+    assert!(
+        err.contains("overwrite 3 of the 4 files in this folder (75%)"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("copy/doc-0.txt")).unwrap(),
+        "good 0"
+    );
+    // Two-way sees the same: the share changed, this folder did not.
+    stopped(&["copy", "--two-way", "--max-change", "30"]);
+    // Pushing scrambled local files is stopped too.
+    for n in 0..3 {
+        fs::write(dir.join(format!("copy/doc-{n}.txt")), format!("bad {n}")).unwrap();
+    }
+    let err = stopped(&["copy", "--push", "--replace", "--max-change", "50"]);
+    assert!(err.contains("files on the share"), "{err}");
+    assert_eq!(
+        fs::read_to_string(host.path().join("doc-3.txt")).unwrap(),
+        "good 3"
+    );
+    // A limit the change fits under lets it through.
+    s.run(
+        dir,
+        "sync",
+        &["copy", "--replace", "--max-change", "80"],
+        true,
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("copy/doc-0.txt")).unwrap(),
+        "scrambled 0"
+    );
+}

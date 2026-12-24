@@ -239,6 +239,10 @@ impl Hub {
             "preview" | "queue" => {
                 let token = v["token"].as_str().unwrap_or("");
                 ensure!(op != "queue" || !token.is_empty(), "preview required");
+                // "Upload anyway" on a preview the guard would hold.
+                if op == "queue" && v["allow"] == true {
+                    self.allow_changes(field(v, "source")?, field(v, "dest")?)?;
+                }
                 return self.scan(
                     field(v, "source")?,
                     field(v, "dest")?,
@@ -250,6 +254,18 @@ impl Hub {
             "priority" | "pause" | "resume" | "cancel" => self.control(id, op)?,
             "restore" | "verify" => self.restore(id, op == "verify")?,
             "remove" | "run" => self.schedule(id, op == "remove")?,
+            // "Upload anyway" on a held folder: its schedule runs again shortly.
+            "allow" => {
+                let (source, dest) = (field(v, "source")?, field(v, "dest")?);
+                self.allow_changes(source, dest)?;
+                self.db().execute(
+                    "UPDATE schedules SET next=min(next,?) WHERE source=? AND dest=?",
+                    params![now(), source, dest],
+                )?;
+                if let Some(t) = self.runtime.bridge.scheduler.get() {
+                    t.unpark();
+                }
+            }
             _ => return self.extras(v),
         }
         Ok(json!({}))

@@ -6,7 +6,7 @@ use super::{
 use crate::files;
 use sha2::{Digest, Sha256};
 use std::{
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -156,6 +156,20 @@ fn shards(
     Ok(true)
 }
 
+/// When a scan began, in Unix milliseconds, never the same twice in a process.
+fn run_id() -> i64 {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 pub struct Preview {
     pub base: Option<i64>,
     pub deferred: bool,
@@ -169,6 +183,8 @@ pub struct Preview {
     pub plan: Connection,
     pub saved: u64,
     pub created: Instant,
+    /// What the guard looks at before this plan is queued.
+    pub signals: guard::Signals,
     _file: tempfile::NamedTempFile,
 }
 impl Preview {
@@ -194,6 +210,7 @@ struct Batch {
     identical: u64,
     examples: Vec<Value>,
     reasons: Vec<String>,
+    signals: guard::Signals,
 }
 impl Batch {
     fn skip(&mut self, path: &str, reason: &str) {
@@ -327,7 +344,10 @@ impl Hub {
             identical: 0,
             examples: vec![],
             reasons: vec![],
+            signals: guard::Signals::default(),
         });
+        // One time for every upload this scan plans: its backup run.
+        let run = run_id();
         let fingerprint = if self.encrypted {
             fingerprint(self.backup.as_ref().context("missing backup key")?)
         } else {
@@ -423,6 +443,7 @@ impl Hub {
                                 stamp == modified(&after) && size == after.len(),
                                 "file changed while scanning. Preview again"
                             );
+                            let had = last.is_some();
                             if let Some((id, j)) = last
                                 && j.hash == hash
                                 && j.size == size
@@ -460,6 +481,7 @@ impl Hub {
                                 change: st.change,
                                 file_id: st.file_id,
                                 quarantined: 0,
+                                run,
                                 claim: 0,
                             };
                             ensure!(
@@ -467,7 +489,21 @@ impl Hub {
                                 "file exceeds 5 TB: {}",
                                 j.path
                             );
-                            batch.lock().unwrap().put(j, None)
+                            // A changed file that stopped looking like its type:
+                            // what encrypting it in place leaves.
+                            let wrong = had
+                                && guard::checked_type(&j.path)
+                                && size >= guard::HEAD as u64
+                                && {
+                                    let mut head = [0u8; guard::HEAD];
+                                    f.seek(SeekFrom::Start(0))?;
+                                    f.read_exact(&mut head)?;
+                                    guard::looks_wrong(&j.path, &head)
+                                };
+                            let back = had && !wrong && self.earlier_version(&j.path, dest, &j.hash)?;
+                            let mut b = batch.lock().unwrap();
+                            b.signals.note(&j.path, had, wrong, back);
+                            b.put(j, None)
                         })();
                         if let Err(e) = result {
                             stop.store(true, Ordering::Relaxed);
@@ -509,8 +545,12 @@ impl Hub {
             }
             tx.commit()?;
         }
-        let b = batch.into_inner().unwrap();
+        let mut b = batch.into_inner().unwrap();
         b.plan.execute_batch("COMMIT")?;
+        let mut signals = std::mem::take(&mut b.signals);
+        signals.identical = b.identical;
+        signals.skipped = b.excluded;
+        signals.partial = delta.is_some();
         let token = hex::encode(auth::random::<24>()?);
         let (reused, avoided) = if prefs.dedup {
             self.reuse_plan(&b.plan)?
@@ -532,6 +572,7 @@ impl Hub {
                 _file: file,
                 saved: b.saved + avoided,
                 created: Instant::now(),
+                signals,
                 token,
             },
             info,

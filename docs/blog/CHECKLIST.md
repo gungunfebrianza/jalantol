@@ -17,6 +17,9 @@ the pictures. Check each of these yourself.
 
 ## Screenshots
 
+[scripts/docs](../../scripts/docs/README.md) re-takes the screenshots of
+the existing posts; start a new post's script from one of them.
+
 - [ ] Taken from a demo share on `127.0.0.1` with demo data and an example
       key, never from a real share. The address is rewritten to
       `100.64.0.10:7433` and folders to `D:\Dari-Spark` or

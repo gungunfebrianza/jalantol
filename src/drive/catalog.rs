@@ -193,6 +193,11 @@ pub fn space(dir: &Path, n: u64) -> Result<()> {
     Ok(())
 }
 
+/// Why a backup copy needs review: in the Drive Trash.
+pub const TRASHED: &str = "Moved to the Drive Trash outside Jalantol";
+/// Why a backup copy needs review: deleted, or no longer visible.
+pub const DELETED: &str = "Deleted from Drive outside Jalantol";
+
 impl Hub {
     pub fn cleanup(&self) -> Result<()> {
         let db = self.db();
@@ -228,6 +233,7 @@ impl Hub {
         Ok(())
     }
     pub fn changes_page(&self, page: &Value) -> Result<()> {
+        let mut lost = (0u64, 0u64, Vec::<String>::new());
         let cursor = page["nextPageToken"]
             .as_str()
             .or(page["newStartPageToken"].as_str())
@@ -264,7 +270,27 @@ impl Hub {
             }
             for (id, data) in found {
                 let j: Job = serde_json::from_str(&data)?;
-                if change["removed"] == true || !j.same(m) {
+                // Jalantol moves its own objects to the Trash only after taking
+                // them out of the catalog: a backup still listed here was
+                // trashed or deleted by someone else, or by malware.
+                let (trashed, removed) = (m["trashed"] == true, change["removed"] == true);
+                if trashed || removed {
+                    let known: Option<String> = tx
+                        .query_row("SELECT reason FROM invalid WHERE job=?", [id], |r| r.get(0))
+                        .optional()?;
+                    let reason = if removed { DELETED } else { TRASHED };
+                    if known.as_deref() != Some(reason) {
+                        if removed {
+                            lost.1 += 1;
+                        } else {
+                            lost.0 += 1;
+                        }
+                        if lost.2.len() < 3 {
+                            lost.2.push(j.path.clone());
+                        }
+                    }
+                    Self::invalidate(&tx, id, reason)?;
+                } else if !j.same(m) {
                     Self::invalidate(&tx, id, "Drive copy missing, moved or changed")?;
                 } else {
                     tx.execute("DELETE FROM invalid WHERE job=? AND NOT EXISTS(SELECT 1 FROM damage WHERE remote=?)",params![id,j.remote])?;
@@ -273,6 +299,20 @@ impl Hub {
         }
         tx.execute("INSERT OR REPLACE INTO meta VALUES ('cursor',?)", [cursor])?;
         tx.commit()?;
+        drop(db);
+        let (trashed, deleted, examples) = lost;
+        if trashed > 0 {
+            self.log("trash", &format!(
+                "{trashed} backup copies were moved to the Drive Trash outside Jalantol (e.g. {}). Restore them from the Trash in Google Drive within 30 days; until then Recovery lists them as needing review",
+                examples.join(", ")
+            ));
+        }
+        if deleted > 0 {
+            self.log("trash", &format!(
+                "{deleted} backup copies were deleted from Drive or are no longer visible to Jalantol (e.g. {}). Check Drive and the account's connected apps",
+                examples.join(", ")
+            ));
+        }
         Ok(())
     }
     pub fn reconcile(&self) -> Result<()> {
@@ -327,11 +367,17 @@ impl Hub {
             id = next;
             let j: Job = serde_json::from_str(&data)?;
             checked += 1;
-            if self.google.meta(&j.remote)?.is_some_and(|m| j.same(&m)) {
+            let meta = self.google.meta(&j.remote)?;
+            if meta.as_ref().is_some_and(|m| j.same(m)) {
                 self.db().execute("DELETE FROM invalid WHERE job=? AND NOT EXISTS(SELECT 1 FROM damage WHERE remote=?)",params![id,j.remote])?;
             } else {
                 bad += 1;
-                Self::invalidate(&self.db(), id, "Drive metadata check failed")?;
+                let reason = match &meta {
+                    None => DELETED,
+                    Some(m) if m["trashed"] == true => TRASHED,
+                    Some(_) => "Drive metadata check failed",
+                };
+                Self::invalidate(&self.db(), id, reason)?;
             }
         }
         self.set(

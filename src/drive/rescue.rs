@@ -12,6 +12,7 @@ use crate::files;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     io::Read,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -39,6 +40,8 @@ struct Found {
     /// The plaintext SHA-256 recorded at upload (plain files since 0.8.2).
     original: Option<String>,
     created: DateTime<Utc>,
+    /// When the backup run that uploaded it began (uploads since 0.8.4).
+    run: Option<i64>,
     /// Drive name or folder no longer match the path recorded at upload.
     moved: bool,
 }
@@ -47,6 +50,8 @@ struct Found {
 struct Inventory {
     top: String,
     newest: BTreeMap<String, Found>,
+    /// Every version seen, before `--before` is applied: upload time, run, path.
+    all: Vec<(DateTime<Utc>, Option<i64>, String)>,
     older: u64,
     later: u64,
     other: u64,
@@ -118,6 +123,7 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
     let mut inv = Inventory {
         top,
         newest: BTreeMap::new(),
+        all: vec![],
         older: 0,
         later: 0,
         other: 0,
@@ -189,6 +195,7 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
                     checksum: meta["sha256Checksum"].as_str().map(String::from),
                     original: meta["appProperties"]["sha256"].as_str().map(String::from),
                     created,
+                    run: number(&props["run"]).map(|r| r as i64),
                     moved: false,
                 }
             } else {
@@ -221,6 +228,7 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
                     checksum: item["sha256Checksum"].as_str().map(String::from),
                     original: props["sha256"].as_str().map(String::from),
                     created,
+                    run: number(&props["run"]).map(|r| r as i64),
                     moved: false,
                 }
             };
@@ -233,6 +241,7 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
             if let Some(tag) = props["path"].as_str() {
                 found.moved = tag != hex::encode(Sha256::digest(&found.rel));
             }
+            inv.all.push((found.created, found.run, found.rel.clone()));
             if pick.before.is_some_and(|b| found.created >= b) {
                 inv.later += 1;
                 continue;
@@ -312,6 +321,283 @@ fn notes(inv: &Inventory, pick: &Pick) -> String {
         out.push_str(&format!("\n{} other items skipped", inv.other));
     }
     out
+}
+
+/// Uploads without a recorded run (before 0.8.4) that are this close belong
+/// to the same backup run.
+const RUN_GAP: i64 = 30 * 60;
+
+/// `--before` for a run's start: local, with its offset, to the second, or to
+/// the microsecond when the run before ended within that same second.
+fn before_arg(t: &DateTime<Utc>, after: Option<&DateTime<Utc>>) -> String {
+    let local = t.with_timezone(&chrono::Local);
+    let second = t.timestamp();
+    if after.is_some_and(|a| a.timestamp() == second) {
+        local.format("%Y-%m-%dT%H:%M:%S%.6f%:z").to_string()
+    } else {
+        local.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+    }
+}
+
+/// `--timeline`: what each backup run uploaded, and the `--before` value that
+/// restores the files as they were before it. A run that changed most files
+/// at once is marked: ransomware, or a big reorganisation.
+pub fn timeline(google: &google::Google, pick: &Pick) -> Result<String> {
+    let inv = scan(
+        google,
+        &Pick {
+            device: pick.device,
+            dest: pick.dest,
+            before: None,
+        },
+    )?;
+    ensure!(
+        !inv.all.is_empty(),
+        "no Jalantol backups found under {}",
+        inv.top
+    );
+    let mut items = inv.all;
+    items.sort();
+    // (start, end, paths)
+    let mut runs: Vec<(DateTime<Utc>, DateTime<Utc>, BTreeSet<String>)> = vec![];
+    let mut by_run: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut loose: Option<usize> = None;
+    for (at, run, rel) in items {
+        let i = match run {
+            Some(r) => *by_run.entry(r).or_insert_with(|| {
+                runs.push((at, at, BTreeSet::new()));
+                runs.len() - 1
+            }),
+            None => match loose {
+                Some(i) if (at - runs[i].1).num_seconds() <= RUN_GAP => i,
+                _ => {
+                    runs.push((at, at, BTreeSet::new()));
+                    loose = Some(runs.len() - 1);
+                    runs.len() - 1
+                }
+            },
+        };
+        let r = &mut runs[i];
+        r.0 = r.0.min(at);
+        r.1 = r.1.max(at);
+        r.2.insert(rel);
+    }
+    runs.sort_by_key(|r| r.0);
+    let mut out =
+        String::from("Run started        Files    New  Changed  Restore as before this run\n");
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut last_end: Option<DateTime<Utc>> = None;
+    for (start, end, paths) in &runs {
+        let changed = paths.iter().filter(|p| seen.contains(*p)).count() as u64;
+        let known = seen.len() as u64;
+        let flag = if changed >= guard::MIN_FILES && changed * 2 >= known {
+            format!("  <- {changed} of {known} earlier files changed at once")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "{}  {:>5}  {:>5}  {:>7}  --before {}{flag}\n",
+            date(start),
+            paths.len(),
+            paths.len() as u64 - changed,
+            changed,
+            before_arg(start, last_end.as_ref())
+        ));
+        seen.extend(paths.iter().cloned());
+        last_end = Some(last_end.map_or(*end, |l| l.max(*end)));
+    }
+    out.push_str(&format!(
+        "{} runs, {} files. To see a run's files: --before VALUE --list; to compare them with a folder: --before VALUE --compare FOLDER",
+        runs.len(),
+        seen.len()
+    ));
+    Ok(out)
+}
+
+fn files_word(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
+/// Feeds downloaded bytes to a hash instead of a file.
+struct Hashing(Sha256);
+impl Write for Hashing {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn file_hash(path: &Path) -> Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut h = Hashing(Sha256::new());
+    std::io::copy(&mut f, &mut h)?;
+    Ok(hex::encode(h.0.finalize()))
+}
+
+/// Files under `root`, as `/`-separated paths, at most `limit`.
+fn local_files(root: &Path, limit: usize) -> Result<Vec<String>> {
+    let mut out = vec![];
+    let mut stack = vec![(root.to_owned(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        for e in fs::read_dir(&dir)? {
+            let e = e?;
+            let Some(name) = e.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = e.file_type()?;
+            if kind.is_dir() {
+                stack.push((e.path(), rel));
+            } else if kind.is_file() {
+                out.push(rel);
+                if out.len() >= limit {
+                    stack.clear();
+                    break;
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// `--compare FOLDER`: which files in a folder differ from the backup, without
+/// writing anything. Sizes are compared first; a plain file with a recorded
+/// SHA-256 is hashed locally; anything else is downloaded into a hash. FOLDER
+/// is the backed-up folder itself or a restore of it, with or without the
+/// destination folder (Archive) at its top.
+pub fn compare(
+    google: &google::Google,
+    pick: &Pick,
+    folder: &Path,
+    backup: Option<&[u8; 32]>,
+) -> Result<String> {
+    ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+    let root = folder.canonicalize()?;
+    let inv = scan(google, pick)?;
+    ensure!(
+        !inv.newest.is_empty(),
+        "no Jalantol backups found under {}",
+        inv.top
+    );
+    // Where each backed-up path is in the folder: whole, or without its destination.
+    let here = |rel: &str| -> Result<Option<(String, std::path::PathBuf)>> {
+        let rest = rel.split_once('/').map(|(_, r)| r);
+        for r in std::iter::once(rel).chain(rest) {
+            let p = files::resolve(&root, r)?;
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                return Ok(Some((r.to_owned(), p)));
+            }
+        }
+        Ok(None)
+    };
+    let todo: Vec<&Found> = inv.newest.values().collect();
+    let results = std::sync::Mutex::new(vec![]);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..WORKERS.min(todo.len()) {
+            s.spawn(|| {
+                while let Some(f) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let verdict = (|| -> Result<(&'static str, Option<String>, String)> {
+                        let Some((local, path)) = here(&f.rel)? else {
+                            return Ok(("MISSING", None, String::new()));
+                        };
+                        let len = fs::metadata(&path)?.len();
+                        if len != f.length {
+                            let (a, b) = (crate::client::size(len), crate::client::size(f.length));
+                            // Sizes that round alike are shown in bytes.
+                            let (a, b) = if a == b {
+                                (format!("{len} bytes"), format!("{} bytes", f.length))
+                            } else {
+                                (a, b)
+                            };
+                            return Ok((
+                                "DIFFERENT",
+                                Some(local),
+                                format!("  ({a} here, {b} in the backup)"),
+                            ));
+                        }
+                        let ours = file_hash(&path)?;
+                        let theirs = match (&f.original, f.encrypted) {
+                            (Some(h), false) => h.clone(),
+                            _ => {
+                                ensure!(!f.moved, "renamed or moved in Drive after upload");
+                                let mut h = Hashing(Sha256::new());
+                                fetch(google, f, backup, &mut h)?;
+                                hex::encode(h.0.finalize())
+                            }
+                        };
+                        Ok((
+                            if ours == theirs { "SAME" } else { "DIFFERENT" },
+                            Some(local),
+                            String::new(),
+                        ))
+                    })();
+                    results.lock().unwrap().push((f.rel.clone(), verdict));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = String::new();
+    let (mut same, mut different, mut missing, mut failed) = (0, 0, 0, 0);
+    let mut matched = BTreeSet::new();
+    for (rel, verdict) in &results {
+        match verdict {
+            Ok((word, local, note)) => {
+                if let Some(l) = local {
+                    matched.insert(l.clone());
+                }
+                match *word {
+                    "SAME" => same += 1,
+                    "MISSING" => missing += 1,
+                    _ => different += 1,
+                }
+                if *word != "SAME" {
+                    out.push_str(&format!("{word:<10} {rel}{note}\n"));
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                out.push_str(&format!("UNCHECKED  {rel}  ({e:#})\n"));
+            }
+        }
+    }
+    let extra: Vec<String> = local_files(&root, 100_000)?
+        .into_iter()
+        .filter(|l| !matched.contains(l))
+        .collect();
+    for l in extra.iter().take(20) {
+        out.push_str(&format!("NOT IN BACKUP  {l}\n"));
+    }
+    if extra.len() > 20 {
+        out.push_str(&format!(
+            "NOT IN BACKUP  ... and {} more\n",
+            extra.len() - 20
+        ));
+    }
+    out.push_str(&format!(
+        "{} compared with {}: {same} same, {different} different, {missing} missing{}; {} here {} not in the backup",
+        files_word(results.len()),
+        crate::server::shown(&root),
+        if failed > 0 { format!(", {failed} unchecked") } else { String::new() },
+        files_word(extra.len()),
+        if extra.len() == 1 { "is" } else { "are" }
+    ));
+    out.push_str(&notes(&inv, pick));
+    Ok(out)
 }
 
 pub fn restore_drive(

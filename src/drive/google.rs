@@ -210,6 +210,27 @@ impl Google {
         let v = valid(res)?.json::<Value>()?;
         Ok(Some(v))
     }
+    /// Folders made for `name` in `parent`, oldest first.
+    fn tagged(&self, parent: &str, tag: &str) -> Result<Vec<String>> {
+        let q = format!(
+            "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
+        );
+        let v = self.json(self.http.get(self.url("files")).query(&[
+            ("q", &q[..]),
+            ("fields", "files(id)"),
+            ("spaces", "drive"),
+            ("orderBy", "createdTime"),
+        ]))?;
+        let mut out: Vec<String> = vec![];
+        for f in v["files"].as_array().into_iter().flatten() {
+            if let Some(id) = f["id"].as_str().filter(|id| valid_id(id))
+                && !out.iter().any(|o| o == id)
+            {
+                out.push(id.to_owned());
+            }
+        }
+        Ok(out)
+    }
     pub fn folder(&self, path: &str) -> Result<String> {
         let mut parent = "root".to_string();
         for name in path.split('/') {
@@ -225,29 +246,24 @@ impl Google {
                 parent = id.clone();
                 continue;
             }
-            let q = format!(
-                "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
-            );
-            let v = self.json(self.http.get(self.url("files")).query(&[
-                ("q", &q[..]),
-                ("fields", "files(id)"),
-                ("spaces", "drive"),
-            ]))?;
-            let id = match v["files"][0]["id"].as_str() {
-                Some(id) => id.to_string(),
+            // The oldest copy: where earlier uploads went, if an older agent
+            // ever made the folder twice.
+            let id = match self.tagged(&parent, &tag)?.into_iter().next() {
+                Some(id) => id,
                 None => {
                     // Create with a pre-assigned ID: a retry after a lost response
                     // hits 409 for the same folder instead of making a duplicate.
                     let id = self.id()?;
                     let body = json!({"id":id,"name":name,"parents":[parent],"mimeType":"application/vnd.google-apps.folder","appProperties":{"jt":tag}});
                     match self.json(self.http.post(self.url("files")).json(&body)) {
-                        Ok(v) => v["id"]
-                            .as_str()
-                            .context("folder creation failed")?
-                            .to_string(),
-                        Err(e) if e.to_string().contains("409") => id,
+                        Ok(_) => {}
+                        Err(e) if e.to_string().contains("409") => {}
                         Err(e) => return Err(e),
                     }
+                    // Another program (the desktop app beside the CLI, or a
+                    // second device with this name) may have made it at the
+                    // same moment: everyone settles on the oldest copy.
+                    self.tagged(&parent, &tag)?.into_iter().next().unwrap_or(id)
                 }
             };
             ensure!(valid_id(&id), "bad folder id");
@@ -256,29 +272,19 @@ impl Google {
         }
         Ok(parent)
     }
-    /// Every folder `folder` made for `path`, without creating anything.
-    /// Usually one; agents before 0.8.4 could make a folder twice when two
-    /// uploads started at once, and each copy holds some of the files.
+    /// Every folder `folder` made for `path`, oldest first, without creating
+    /// anything. Usually one; agents before 0.8.4 could make a folder twice
+    /// when two uploads started at once, and each copy holds some of the files.
     pub fn find_folders(&self, path: &str) -> Result<Vec<String>> {
         let mut parents = vec!["root".to_string()];
         for name in path.split('/') {
-            let mut next = vec![];
+            let mut next: Vec<String> = vec![];
             for parent in &parents {
                 // A folder's tag names the parent it was made in.
                 let tag = hex::encode(Sha256::digest(format!("{parent}/{name}")));
-                let q = format!(
-                    "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
-                );
-                let v = self.json(self.http.get(self.url("files")).query(&[
-                    ("q", &q[..]),
-                    ("fields", "files(id)"),
-                    ("spaces", "drive"),
-                ]))?;
-                for f in v["files"].as_array().into_iter().flatten() {
-                    if let Some(id) = f["id"].as_str().filter(|id| valid_id(id))
-                        && !next.iter().any(|n| n == id)
-                    {
-                        next.push(id.to_owned());
+                for id in self.tagged(parent, &tag)? {
+                    if !next.contains(&id) {
+                        next.push(id);
                     }
                 }
             }

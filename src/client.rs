@@ -83,6 +83,32 @@ impl fmt::Display for Unreachable {
 }
 impl std::error::Error for Unreachable {}
 
+/// A sync that `--max-change` stopped before it wrote anything.
+#[derive(Debug)]
+pub struct TooManyChanges(String);
+impl fmt::Display for TooManyChanges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TooManyChanges {}
+
+/// Stops a run before it overwrites more than `limit` percent of the files
+/// on one side: a source that changed that much at once may be damaged, and
+/// a sync would spread the damage.
+fn check_change(limit: Option<u8>, side: &str, overwrites: usize, total: usize) -> Result<()> {
+    let Some(limit) = limit else { return Ok(()) };
+    let total = total.max(1);
+    if overwrites * 100 > usize::from(limit) * total {
+        return Err(TooManyChanges(format!(
+            "stopped before writing anything: this run would overwrite {overwrites} of the {total} files {side} ({}%), more than --max-change {limit}%. A folder that changed this much at once may be damaged, as by ransomware. Open a few of the changed files; if the change is expected, run once without --max-change",
+            overwrites * 100 / total
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 /// An error that means "cannot reach the host now", e.g. Tailscale is down.
 pub fn unreachable_because(message: String) -> anyhow::Error {
     anyhow::Error::new(Unreachable(message))
@@ -1145,6 +1171,7 @@ impl Peer {
         remote: Listing,
         dry: bool,
         cache: &HashCache,
+        max_change: Option<u8>,
     ) -> Result<()> {
         type Hashes = BTreeMap<String, String>;
         fn hashes(list: Listing) -> Result<(Hashes, HashMap<String, u64>)> {
@@ -1233,6 +1260,13 @@ impl Peer {
                 size: sizes.get(path).copied().unwrap_or_default(),
             });
         }
+        let overwrites = |push: bool| {
+            jobs.iter()
+                .filter(|j| j.push == push && j.old.is_some())
+                .count()
+        };
+        check_change(max_change, "in this folder", overwrites(false), local.len())?;
+        check_change(max_change, "on the share", overwrites(true), remote.len())?;
         let mut failures = vec![];
         if !dry {
             let save = |map: &Hashes| -> Result<()> {
@@ -1283,6 +1317,7 @@ impl Peer {
         replace: bool,
         dry_run: bool,
         two_way: bool,
+        max_change: Option<u8>,
     ) -> Result<()> {
         let tree = self.features().tree;
         let first = if tree {
@@ -1331,9 +1366,11 @@ impl Peer {
             }
         }
         let result = if two_way {
-            self.reconcile(&root, local, remote, dry_run, &cache)
+            self.reconcile(&root, local, remote, dry_run, &cache, max_change)
         } else {
-            self.one_way(&root, local, remote, push, replace, dry_run, &cache)
+            self.one_way(
+                &root, local, remote, push, replace, dry_run, &cache, max_change,
+            )
         };
         if !dry_run {
             let _ = cache.save();
@@ -1351,6 +1388,7 @@ impl Peer {
         replace: bool,
         dry_run: bool,
         cache: &HashCache,
+        max_change: Option<u8>,
     ) -> Result<()> {
         let (src, dst) = if push {
             (local, remote)
@@ -1400,6 +1438,16 @@ impl Peer {
                 size: entry.size,
             });
         }
+        check_change(
+            max_change,
+            if push {
+                "on the share"
+            } else {
+                "in this folder"
+            },
+            jobs.iter().filter(|j| j.old.is_some()).count(),
+            hashes.len(),
+        )?;
         let failures = if dry_run {
             vec![]
         } else {
@@ -1439,22 +1487,27 @@ mod tests {
 
     #[test]
     fn a_closed_port_is_explained_in_one_line() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let e = Client::new()
-            .get(format!("http://127.0.0.1:{port}/list"))
-            .send()
-            .map_err(unreachable)
-            .unwrap_err();
-        let text = format!("{e:#}");
-        assert!(
-            text.starts_with(&format!("nothing is listening at 127.0.0.1:{port}")),
-            "{text}"
-        );
-        assert!(!text.contains("/list"), "{text}");
+        // A port just freed can be taken by a test running beside this one
+        // before the request reaches it: try a few, keep the first refused.
+        let mut last = String::new();
+        for _ in 0..10 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let e = Client::new()
+                .get(format!("http://127.0.0.1:{port}/list"))
+                .send()
+                .map_err(unreachable)
+                .unwrap_err();
+            last = format!("{e:#}");
+            if last.starts_with(&format!("nothing is listening at 127.0.0.1:{port}")) {
+                assert!(!last.contains("/list"), "{last}");
+                return;
+            }
+        }
+        panic!("no refused connection in ten tries: {last}");
     }
 
     #[test]

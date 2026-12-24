@@ -204,7 +204,13 @@ Without a kit, sign in and restore the newest copy of every file a device upload
 ./jalantol drive restore-drive --device studio --before 2026-12-20 ./before-the-20th
 # After an interruption, continue into the same folder.
 ./jalantol drive restore-drive --device studio --resume ./recovered-latest
+# The backup runs, with the --before value that undoes each one.
+./jalantol drive restore-drive --device studio --timeline
+# Which files in a folder differ from the backup (as it was before a time); writes nothing.
+./jalantol drive restore-drive --device studio --before 2026-12-20 --compare ./Documents
 ```
+
+An upload in which half or more of a folder's files changed or were renamed at once, or in which three changed files no longer look like their type, is held as possible ransomware: the last snapshot stays the newest and the dashboard shows why, with examples, until someone chooses **Upload anyway**. Putting files back to an earlier version is never held. Backup copies moved to the Drive Trash or deleted outside Jalantol are logged and counted in Recovery until they are restored from the Trash, which keeps them for 30 days.
 
 Every upload records the path it was made for, so an object renamed or moved in the Drive website is listed as failed rather than restored under its new name. A path that reuses another path's object leaves a zero-byte `.jtref` marker in its own folder; keep those markers. Objects uploaded before 0.8.2 carry no path record and are restored by their current name.
 

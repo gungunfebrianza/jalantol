@@ -4,6 +4,7 @@ mod bridge;
 mod catalog;
 mod desktop;
 mod google;
+mod guard;
 mod members;
 mod operations;
 mod peer_tls;
@@ -158,8 +159,16 @@ pub enum Action {
         /// Show what would be restored without downloading anything.
         #[arg(long)]
         list: bool,
+        /// List the backup runs, how many files each changed, and the
+        /// --before value that restores the files as they were before it.
+        #[arg(long, conflicts_with_all = ["list", "resume", "before", "compare"])]
+        timeline: bool,
+        /// Say which files in FOLDER differ from the backup (with --before:
+        /// from the backup as it was then), writing nothing.
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["list", "resume"])]
+        compare: Option<PathBuf>,
         /// A new folder to restore into.
-        #[arg(required_unless_present = "list")]
+        #[arg(required_unless_present_any = ["list", "timeline", "compare"])]
         output: Option<PathBuf>,
     },
     /// Download a device's newest recovery kit from Google Drive, kept there by
@@ -906,6 +915,8 @@ pub fn run(action: Action) -> Result<()> {
             before,
             resume,
             list,
+            timeline,
+            compare,
             output,
         } => {
             validate_device(&device)?;
@@ -915,6 +926,23 @@ pub fn run(action: Action) -> Result<()> {
                 dest: dest.as_deref(),
                 before: before.as_deref().map(rescue::parse_before).transpose()?,
             };
+            if timeline {
+                println!("{}", rescue::timeline(&google, &pick)?);
+                return Ok(());
+            }
+            if let Some(folder) = compare {
+                ensure!(
+                    output.is_none(),
+                    "give --compare FOLDER or an output folder, not both"
+                );
+                let backup =
+                    auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?;
+                println!(
+                    "{}",
+                    rescue::compare(&google, &pick, &folder, backup.as_deref())?
+                );
+                return Ok(());
+            }
             let Some(output) = output.filter(|_| !list) else {
                 println!("{}", rescue::list(&google, &pick)?);
                 return Ok(());

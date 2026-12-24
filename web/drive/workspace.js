@@ -295,6 +295,7 @@ function road() {
       d.offline ||
       d.info.invalid ||
       d.info.health ||
+      d.info.held?.length ||
       (d.info.latest && Date.now() / 1000 - d.info.latest > 604800),
   ).length;
   $("bell").textContent = "Alerts" + (warnings ? " · " + warnings : "");
@@ -378,6 +379,25 @@ function workspace(list) {
   const q = overview.drive.storageQuota || {},
     acc = overview.accounting;
   let parts = [];
+  if (tab === "Overview" || tab === "Backups")
+    devices.forEach((d, i) =>
+      (d.info?.held || []).forEach((h, n) =>
+        parts.push(
+          entry(
+            "Upload held · " + d.device + " / " + h.dest + (h.source ? " / " + h.source : ""),
+            h.reason +
+              ", as ransomware does. The last backup is unchanged. Open a few of these files" +
+              (h.examples?.length ? " (" + h.examples.join(", ") + ")" : "") +
+              ": if they are damaged, keep this held and restore the last snapshot; if the change is yours, choose Upload anyway.",
+            '<div class="tools">' +
+              button("allow", "Upload anyway", 'data-index="' + i + '" data-hold="' + n + '"') +
+              button("backups", "Compare snapshots") +
+              "</div>",
+            "warn",
+          ),
+        ),
+      ),
+    );
   if (tab==="Recovery" || tab==="Overview") {
     const online=onlineDevices(), issues=online.reduce((n,d)=>n+d.info.invalid,0);
     const health=online.map(d=>{
@@ -418,6 +438,8 @@ function workspace(list) {
               z.checked ? "Checked " + date(z.checked) : "",
               z.audit,
               z.invalid ? z.invalid + " missing or changed copies" : "",
+              z.trashed ? z.trashed + " moved to the Drive Trash outside Jalantol: restore them from the Trash in Google Drive within 30 days" : "",
+              z.deleted ? z.deleted + " deleted from Drive outside Jalantol" : "",
             ]
               .filter(Boolean)
               .join(" · "),
@@ -626,6 +648,11 @@ function logs() {
         ? [{ at: Date.now() / 1000, op: d.device, detail: d.offline }]
         : [
             ...d.info.events.map((x) => ({ ...x, op: d.device + " · " + x.op })),
+            ...(d.info.held || []).map((h) => ({
+              op: d.device + " · upload held",
+              at: h.at,
+              detail: h.reason + " in " + h.dest + (h.source ? " / " + h.source : "") + ". Review it in Backups.",
+            })),
             ...(d.info.invalid || d.info.health
               ? [
                   {
@@ -1082,6 +1109,20 @@ $("main").addEventListener(
         },
       );
     if (op === "snapshot") restoreDialog(device, id, true);
+    if (op === "allow") {
+      const h = d.info.held[+el.dataset.hold];
+      return modal(
+        "Upload anyway",
+        "<p>" +
+          esc(device + " · " + h.dest + (h.source ? " / " + h.source : "")) +
+          " · The files as they are now become the newest snapshot. Earlier snapshots stay, so you can still restore from them.</p>",
+        "Upload anyway",
+        async () => {
+          await api("allow", { device, source: h.source, dest: h.dest });
+          notify("Upload allowed once · " + h.dest + " runs again shortly");
+        },
+      );
+    }
     if (op === "diff") {
       const others = d.info.snapshots.filter((s) => s.id !== id);
       if (!others.length) return notify("Create another snapshot to compare.");

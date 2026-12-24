@@ -1,0 +1,73 @@
+# Blog screenshot scripts
+
+These scripts take the screenshots in [docs/blog](../../docs/blog). Each
+one runs the real Jalantol code against demo data and draws terminal
+output as a PowerShell window, so a post can be re-shot after the UI or the
+CLI output changes. All three are Windows scripts.
+
+| Script | Post | What it runs |
+|---|---|---|
+| `drive-backup-shots.cjs` | Google Drive backup and restore after a lost laptop | Dashboard fixture, then the release CLI for keys, kits and `restore-kit` |
+| `spark-share-shots.cjs` | Always-on DGX Spark share | A release build serving a demo share on `127.0.0.1:7533`, `sync --every`, the scheduled-sync script, `key save` and `--schedule` |
+| `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, then `restore-drive --timeline`, `--compare` and a restore |
+
+## Requirements
+
+- Node.js, Playwright Core and Chrome or Chromium:
+
+  ```powershell
+  npm install --prefix $env:TEMP\pw playwright-core
+  $env:PLAYWRIGHT_CORE = "$env:TEMP\pw\node_modules\playwright-core"
+  $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+  ```
+
+- For the Drive posts: a debug build and the unit test binary, which holds
+  the ignored `dashboard_fixture` test.
+
+  ```powershell
+  cargo build --locked
+  cargo test --locked --no-run   # prints the path of the "src\main.rs" test binary
+  ```
+
+## Running
+
+```powershell
+node scripts/docs/drive-backup-shots.cjs <test binary> <jalantol.exe> . <out dir>
+node scripts/docs/ransomware-shots.cjs <test binary> target\debug\jalantol.exe <out dir>
+node scripts/docs/spark-share-shots.cjs <release jalantol.exe> <out dir>
+```
+
+Each script writes PNG files and a JSON file with the raw output to the out
+dir. Demo data lives in a new folder under `%TEMP%` that the script removes
+at the end. Copy the pictures you want into `docs/blog/images/<post>/`.
+Times, sizes and keys differ from run to run, so update any numbers the post
+quotes.
+
+## What they touch
+
+- **The Drive scripts never reach Google.** The fixture serves a simulated
+  Drive on a random loopback port. In `ransomware-shots.cjs` the debug CLI
+  is pointed at it with `JALANTOL_TEST_GOOGLE` and keeps its data in a
+  temporary folder through `JALANTOL_TEST_DATA` (both work only in debug
+  builds), and `JALANTOL_VAULT_KEY` gives it a throwaway vault key.
+  `drive-backup-shots.cjs` runs only offline release commands (`keygen`,
+  `unpack`, `--help`). Your real Drive login, keyring and catalog are left
+  alone.
+- **`spark-share-shots.cjs` uses the real Windows services.** It saves a key
+  in Credential Manager and creates a Task Scheduler task, both under the
+  test name `127.0.0.1:7533`, and removes them at the end, also when a step
+  fails. If the script is killed outright, clean up by hand: `jalantol
+  schedules` names the task (`Jalantol\Sync 127.0.0.1-7533 to Dari-Spark
+  (...)`), which you can delete in Task Scheduler, and
+
+  ```powershell
+  .\jalantol.exe key forget 127.0.0.1:7533
+  ```
+
+  removes the key.
+
+- **Nothing private ends up in a picture.** Addresses are redrawn as
+  `100.64.0.10`, folders as `D:\...` or `C:\Users\nama\...`, and
+  `ransomware-shots.cjs` refuses to draw a terminal that still shows a real
+  home or temp folder. Still look at every picture before committing it:
+  see [the blog checklist](../../docs/blog/CHECKLIST.md).

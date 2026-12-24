@@ -95,9 +95,17 @@ pub struct Job {
     /// How often a corrupt or mismatched Drive copy was discarded and re-planned.
     #[serde(default)]
     pub quarantined: u32,
+    /// When the scan that planned this upload began, in Unix milliseconds; 0 for
+    /// jobs from before 0.8.4. Recorded on Drive, so `drive restore-drive
+    /// --timeline` groups uploads by backup run without the catalog.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub run: i64,
     /// Claim generation; every update by the worker must still own it.
     #[serde(skip)]
     pub claim: i64,
+}
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 pub fn fingerprint(key: &[u8; 32]) -> String {
     hex::encode(Sha256::digest(key))[..24].into()
@@ -454,6 +462,10 @@ impl Job {
             "mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,
             "jalantol":"ref-v1","target":self.remote,"length":self.size.to_string(),
             "path":path_tag(&self.dest, &self.path)}});
+        let mut body = body;
+        if self.run > 0 {
+            body["appProperties"]["run"] = json!(self.run.to_string());
+        }
         match h.google.create_empty(&body) {
             Ok(_) => Ok(()),
             // An earlier attempt with this ID already landed.
@@ -511,6 +523,9 @@ impl Job {
         };
         let mut props = json!({"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string(),
             "path":path_tag(&self.dest, &self.path)});
+        if self.run > 0 {
+            props["run"] = json!(self.run.to_string());
+        }
         if !self.encrypted {
             // Lets `drive restore-drive` check a plain file without the catalog:
             // Drive's own checksum describes whatever is stored now.

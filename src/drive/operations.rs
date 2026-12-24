@@ -21,6 +21,14 @@ impl Hub {
         let verified: u64 =
             db.query_row("SELECT coalesce(sum(n),0) FROM totals", [], |r| r.get(0))?;
         let invalid: u64 = db.query_row("SELECT count(*) FROM invalid", [], |r| r.get(0))?;
+        let count = |reason: &str| -> rusqlite::Result<u64> {
+            db.query_row(
+                "SELECT count(*) FROM invalid WHERE reason=?",
+                [reason],
+                |r| r.get(0),
+            )
+        };
+        let (trashed, deleted) = (count(catalog::TRASHED)?, count(catalog::DELETED)?);
         let remaining: u64 =
             db.query_row("SELECT remaining FROM backlog WHERE id=1", [], |r| r.get(0))?;
         let latest: i64 = db.query_row(
@@ -29,7 +37,7 @@ impl Hub {
             |r| r.get(0),
         )?;
         Ok(
-            json!({"verified":verified.saturating_sub(invalid),"scrub":scrub,"limits":limits,"source":source,"health":status,"events":events,"snapshots":snaps,"invalid":invalid,"remaining":remaining,"latest":latest,"audit":audit,"auditAt":audited,"checked":checked,"available":fs2::available_space(&self.restore).ok(),"scanned":self.runtime.scan_count.load(Ordering::Relaxed),"readonly":self.runtime.read_only,"platform":std::env::consts::OS,"congested":self.runtime.congestion.load(Ordering::Relaxed)>now()}),
+            json!({"verified":verified.saturating_sub(invalid),"scrub":scrub,"limits":limits,"source":source,"health":status,"events":events,"snapshots":snaps,"invalid":invalid,"remaining":remaining,"latest":latest,"audit":audit,"auditAt":audited,"checked":checked,"available":fs2::available_space(&self.restore).ok(),"scanned":self.runtime.scan_count.load(Ordering::Relaxed),"readonly":self.runtime.read_only,"platform":std::env::consts::OS,"congested":self.runtime.congestion.load(Ordering::Relaxed)>now(),"held":self.holds()?,"trashed":trashed,"deleted":deleted}),
         )
     }
     pub fn accounting(&self) -> Result<Value> {

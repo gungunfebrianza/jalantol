@@ -48,7 +48,7 @@ impl Store {
         );
     }
     /// Answers a files.list query: a tagged folder lookup or a folder listing.
-    fn list(&self, q: &str) -> Value {
+    fn list(&self, q: &str, by_age: bool) -> Value {
         let parent = q.split('\'').nth(1).unwrap_or_default();
         let tag = q.split("value='").nth(1).and_then(|t| t.split('\'').next());
         let files: Vec<Value> = self
@@ -66,6 +66,13 @@ impl Store {
                     "sha256Checksum":hex::encode(Sha256::digest(self.files.get(id).map(|b| &b[..]).unwrap_or_default()))})
             })
             .collect();
+        let mut files = files;
+        // Drive's order is unspecified unless asked: newest first here, so a
+        // lookup that forgets to ask for the oldest picks the wrong copy.
+        files.sort_by(|a, b| a["createdTime"].as_str().cmp(&b["createdTime"].as_str()));
+        if !by_age {
+            files.reverse();
+        }
         json!({ "files": files })
     }
 }
@@ -106,11 +113,16 @@ async fn simulate(
     }
     if url == "/drive/v3/files" {
         if method == Method::GET {
-            let q = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-                .find(|(k, _)| k == "q")
-                .map(|(_, v)| v.into_owned())
-                .unwrap_or_default();
-            return Json(s.list(&q)).into_response();
+            let query: Vec<(String, String)> =
+                url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                    .into_owned()
+                    .collect();
+            let get = |k: &str| query.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+            return Json(s.list(
+                get("q").unwrap_or_default(),
+                get("orderBy") == Some("createdTime"),
+            ))
+            .into_response();
         }
         let m: Value = serde_json::from_slice(&body).unwrap();
         let key = m["id"].as_str().unwrap().to_owned();
@@ -2307,5 +2319,354 @@ fn restore_drive_reads_every_copy_of_a_folder() -> Result<()> {
     let report = rescue::restore_drive(&h.google, &pick("studio", None), &out, false, None)?;
     assert!(report.contains("2 of 2 files"), "{report}");
     assert_eq!(fs::read(out.join("archive/a.txt"))?, b"first copy");
+    Ok(())
+}
+
+/// Six files of types the guard knows, as a person keeps them.
+fn documents(root: &std::path::Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "Pajak/SPT.pdf".into(),
+            [b"%PDF-1.7\n".as_slice(), &[1; 200]].concat(),
+        ),
+        (
+            "Kerja/Laporan.docx".into(),
+            [b"PK\x03\x04".as_slice(), &[2; 200]].concat(),
+        ),
+        (
+            "Kerja/Anggaran.xlsx".into(),
+            [b"PK\x03\x04".as_slice(), &[3; 200]].concat(),
+        ),
+        (
+            "Foto/a.jpg".into(),
+            [b"\xFF\xD8\xFF\xE0".as_slice(), &[4; 200]].concat(),
+        ),
+        (
+            "Foto/b.png".into(),
+            [b"\x89PNG\r\n".as_slice(), &[5; 200]].concat(),
+        ),
+        (
+            "catatan.txt".into(),
+            b"belanja: beras, telur, minyak".to_vec(),
+        ),
+    ];
+    for (rel, bytes) in &files {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::write(p, bytes)?;
+    }
+    Ok(files)
+}
+
+/// What a ransomware run leaves: every file's contents replaced.
+fn scramble(root: &std::path::Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+    for (i, (rel, bytes)) in files.iter().enumerate() {
+        let noise: Vec<u8> = (0..bytes.len() + 16)
+            .map(|n| ((n * 31 + i * 7) % 251) as u8)
+            .collect();
+        fs::write(root.join(rel), noise)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_upload_that_looks_like_ransomware_is_held_until_allowed() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    scramble(&h.root, &files)?;
+    // The preview says so before anything is queued.
+    let preview = h.scan("", "archive", "once", false, "")?;
+    let warning = preview["guard"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("6 of the 6 files")
+            && warning.contains("5 files no longer look like their type"),
+        "{warning}"
+    );
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        held.contains("held") && held.contains("Upload anyway"),
+        "{held}"
+    );
+    assert_eq!(h.insights()?["held"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        h.insights()?["snapshots"].as_array().unwrap().len(),
+        1,
+        "nothing new was recorded"
+    );
+    // A schedule retrying logs it once.
+    assert!(h.scan("", "archive", "once", true, "").is_err());
+    let logged = h.insights()?["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["op"] == "guard")
+        .count();
+    assert_eq!(logged, 1);
+    // Upload anyway lets one upload through and clears the alert.
+    h.allow_changes("", "archive")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert!(h.insights()?["held"].as_array().unwrap().is_empty());
+    // Putting the good files back is not held: they are earlier versions.
+    for (rel, bytes) in &files {
+        fs::write(h.root.join(rel), bytes)?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    Ok(())
+}
+
+#[test]
+fn ordinary_edits_additions_and_deletions_are_not_held() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // One document edited, its type intact.
+    fs::write(
+        h.root.join(&files[1].0),
+        [b"PK\x03\x04".as_slice(), &[9; 300]].concat(),
+    )?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Many new files: an import, not damage.
+    for n in 0..12 {
+        fs::write(
+            h.root.join(format!("Foto/new-{n}.jpg")),
+            [b"\xFF\xD8\xFF\xE0".as_slice(), &[n; 50]].concat(),
+        )?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Most files deleted, nothing added.
+    for n in 0..12 {
+        fs::remove_file(h.root.join(format!("Foto/new-{n}.jpg")))?;
+    }
+    for (rel, _) in &files[..4] {
+        fs::remove_file(h.root.join(rel))?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert!(h.insights()?["held"].as_array().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn renamed_or_retyped_files_are_held() -> Result<()> {
+    // Renamed to .locked: the originals are gone and new names appeared.
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    for (rel, bytes) in &files {
+        fs::remove_file(h.root.join(rel))?;
+        fs::write(
+            h.root.join(format!("{rel}.locked")),
+            bytes.iter().rev().copied().collect::<Vec<_>>(),
+        )?;
+    }
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(held.contains("changed or were renamed"), "{held}");
+    // A few files that stopped looking like their type, in a big folder.
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    for n in 0..20 {
+        fs::write(h.root.join(format!("note-{n}.txt")), format!("note {n}"))?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    scramble(&h.root, &files[..3])?;
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        held.contains("3 files no longer look like their type") && !held.contains("at once"),
+        "{held}"
+    );
+    Ok(())
+}
+
+#[test]
+fn uploads_go_to_the_oldest_copy_of_a_folder() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    fs::write(h.root.join("a.txt"), b"first")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // A copy an agent before 0.8.4 might have made.
+    let parent = h.google.find_folders("Jalantol/studio")?[0].clone();
+    let tag = hex::encode(Sha256::digest(format!("{parent}/archive")));
+    h.google.create_empty(
+        &json!({"id":h.google.id()?,"name":"archive","parents":[parent],
+        "mimeType":"application/vnd.google-apps.folder","appProperties":{"jt":tag}}),
+    )?;
+    let copies = h.google.find_folders("Jalantol/studio/archive")?;
+    assert_eq!(copies.len(), 2);
+    for round in 0..3 {
+        h.google.forget_folders();
+        fs::write(
+            h.root.join(format!("new-{round}.txt")),
+            format!("round {round}"),
+        )?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+    }
+    let names = |id: &str| -> Result<Vec<String>> {
+        Ok(h.google
+            .children(id)?
+            .iter()
+            .filter_map(|c| c["name"].as_str().map(String::from))
+            .collect())
+    };
+    let oldest = names(&copies[0])?;
+    assert!(
+        (0..3).all(|r| oldest.contains(&format!("new-{r}.txt"))),
+        "{oldest:?}"
+    );
+    assert!(names(&copies[1])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_programs_creating_a_folder_settle_on_one() {
+    let (_tmp, h, _data) = fixture(false);
+    let other = google::Google::fake(h.google.base().to_owned());
+    let ids: Vec<String> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..8)
+            .map(|n| {
+                let g = if n % 2 == 0 { &h.google } else { &other };
+                s.spawn(move || g.folder("Jalantol/studio/archive/Kerja").unwrap())
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+}
+
+#[test]
+fn the_timeline_finds_the_run_that_changed_everything_and_compare_proves_it() -> Result<()> {
+    for encrypted in [true, false] {
+        let (tmp, h, _data) = fixture(encrypted);
+        let files = documents(&h.root)?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        // Ransomware, and someone chose Upload anyway.
+        scramble(&h.root, &files)?;
+        fs::write(h.root.join("BACA-INI.txt"), b"bayar tebusan")?;
+        h.allow_changes("", "archive")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        let studio = pick("studio", None);
+        let timeline = rescue::timeline(&h.google, &studio)?;
+        let rows: Vec<&str> = timeline.lines().skip(1).take(2).collect();
+        assert!(timeline.contains("2 runs, 7 files"), "{timeline}");
+        assert!(
+            !rows[0].contains("changed at once")
+                && rows[1].contains("6 of 6 earlier files changed at once"),
+            "{timeline}"
+        );
+        let before = rows[1]
+            .split("--before ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let clean = rescue::Pick {
+            device: "studio",
+            dest: None,
+            before: Some(rescue::parse_before(before)?),
+        };
+        // The damaged folder, against the backup before the attack.
+        let key = h.backup.as_deref();
+        let report = rescue::compare(&h.google, &clean, &h.root, key)?;
+        assert!(
+            report.contains("6 files compared")
+                && report.contains("0 same, 6 different, 0 missing"),
+            "{report}"
+        );
+        assert!(
+            report.contains("NOT IN BACKUP  BACA-INI.txt")
+                && report.contains("1 file here is not in the backup"),
+            "{report}"
+        );
+        // Restored from before the attack, it is the same as the files were.
+        let out = tmp.path().join(format!("pulihan-{encrypted}"));
+        rescue::restore_drive(&h.google, &clean, &out, false, key)?;
+        for (rel, bytes) in &files {
+            assert_eq!(&fs::read(out.join("archive").join(rel))?, bytes);
+        }
+        let report = rescue::compare(&h.google, &clean, &out, key)?;
+        assert!(
+            report.contains("6 same, 0 different, 0 missing"),
+            "{report}"
+        );
+        // Same size, different bytes: only a hash tells.
+        fs::write(
+            out.join("archive/catatan.txt"),
+            b"belanja: beras, telur, MINYAK",
+        )?;
+        let report = rescue::compare(&h.google, &clean, &out, key)?;
+        assert!(
+            report.contains("DIFFERENT  archive/catatan.txt\n")
+                && report.contains("5 same, 1 different"),
+            "{report}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn backups_trashed_outside_jalantol_are_reported_until_restored() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    fs::write(h.root.join("a.txt"), b"alpha")?;
+    h.scan("", "data", "once", true, "")?;
+    while h.work()? {}
+    let j = h.version(1)?;
+    // Someone, or something, trashes the backup in Drive.
+    h.google.move_to_trash(&j.remote)?;
+    let mut m = h.google.meta(&j.remote)?.unwrap();
+    assert_eq!(m["trashed"], true);
+    let page = json!({"newStartPageToken":"b","changes":[{"fileId":j.remote,"file":m}]});
+    h.changes_page(&page)?;
+    h.changes_page(&page)?;
+    let info = h.insights()?;
+    assert_eq!(
+        (info["trashed"].as_u64(), info["invalid"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let alerts: Vec<String> = info["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["op"] == "trash")
+        .map(|e| e["detail"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(alerts.len(), 1, "reported once: {alerts:?}");
+    assert!(
+        alerts[0].contains(
+            "1 backup copies were moved to the Drive Trash outside Jalantol (e.g. a.txt)"
+        ),
+        "{alerts:?}"
+    );
+    // A check of every copy keeps the reason.
+    h.audit()?;
+    assert_eq!(h.insights()?["trashed"], 1);
+    // Restored from the Trash: the alert goes away.
+    m["trashed"] = json!(false);
+    h.changes_page(&json!({"newStartPageToken":"c","changes":[{"fileId":j.remote,"file":m}]}))?;
+    let info = h.insights()?;
+    assert_eq!(
+        (info["trashed"].as_u64(), info["invalid"].as_u64()),
+        (Some(0), Some(0))
+    );
     Ok(())
 }

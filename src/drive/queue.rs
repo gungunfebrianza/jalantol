@@ -270,6 +270,8 @@ impl Hub {
                 Ok(())
             })?;
             let p = cached.take().unwrap();
+            drop(cached);
+            self.check_guard(&p)?;
             return self.enqueue(p, next, true);
         }
         let audit_key = format!("audit:{}", serde_json::to_string(&(source, dest))?);
@@ -302,6 +304,7 @@ impl Hub {
         let full = delta.is_none();
         let (preview, mut summary) = self.build_plan(selection, fast && full, delta)?;
         if commit {
+            self.check_guard(&preview)?;
             let val = self.enqueue(preview, next, false)?;
             if rule == "watch" && full {
                 self.set(&full_key, &format!("{}|{signature}", now()))?;
@@ -312,6 +315,12 @@ impl Hub {
             return Ok(val);
         }
         summary["next"] = json!(next);
+        if rule == "once" || rule == "watch" {
+            summary["guard"] = json!(
+                self.guard(source, dest, &preview.signals)?
+                    .map(|h| Self::warning_text(&h))
+            );
+        }
         *self.preview.lock().unwrap() = Some(preview);
         Ok(summary)
     }
