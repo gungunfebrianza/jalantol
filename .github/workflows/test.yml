@@ -21,15 +21,17 @@ jobs:
             flags: --features tray
           - os: ubuntu-24.04
             flags: --features tray
+          # Tests the tray code, but ships a CLI that needs no GTK on a server.
           - os: ubuntu-24.04-arm
-            flags: ''
+            flags: --features tray
+            headless: true
     runs-on: ${{ matrix.os }}
     # A full run takes up to 25 minutes; a hung test should not hold a runner for 6 hours.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev librsvg2-dev
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -48,9 +50,8 @@ jobs:
           npx playwright-core install --with-deps chromium
           binary=$(cargo +stable test --locked --features tray --no-run --message-format=json | jq -r 'select(.target.name=="jalantol" and .profile.test and .executable != null) | .executable' | head -1)
           node scripts/drive-ui.cjs "$binary"
-      - run: cargo +stable build --locked --release ${{ matrix.flags }}
+      - run: cargo +stable build --locked --release ${{ !matrix.headless && matrix.flags || '' }}
       - name: Build Jalantol desktop and place it beside the agent
-        if: matrix.os != 'ubuntu-24.04-arm'
         shell: bash
         run: |
           cargo +stable fmt --manifest-path desktop/Cargo.toml --check

@@ -39,6 +39,8 @@ Jawabannya bisa, dan ada. Hanya jalurnya dua, jadi saya jelaskan keduanya di art
 | Perlu Rust | Tidak | Ya |
 | Cocok untuk | Spark yang diakses lewat SSH | Spark yang dipakai dengan monitor |
 
+> 📝 **Mulai 0.8.3**, arsip rilis `linux-arm64` juga berisi `jalantol-desktop`, jadi aplikasi desktop tidak lagi harus dibangun dari source. Program `jalantol` di arsip itu tetap jalan di server tanpa desktop.
+
 ```mermaid
 flowchart TD
     Q{"Spark dipakai dengan<br/>monitor dan desktop?"}

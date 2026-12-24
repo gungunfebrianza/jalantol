@@ -18,28 +18,24 @@ jobs:
             platform: windows-x64
             label: Windows x64
             flags: --features tray
-            desktop: true
           - os: ubuntu-24.04
             platform: linux-x64
             label: Linux x64
             flags: --features tray
-            desktop: true
           - os: ubuntu-24.04-arm
             platform: linux-arm64
             label: Linux ARM64 (DGX Spark)
             flags: ''
-            desktop: false
           - os: macos-latest
             platform: macos-arm64
             label: macOS (Apple silicon)
             flags: --features tray
-            desktop: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - if: runner.os == 'Linux' && matrix.desktop
+      - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev librsvg2-dev
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -57,14 +53,12 @@ jobs:
             exit 1
           fi
       - run: cargo +stable build --locked --release ${{ matrix.flags }}
-      - if: matrix.desktop
-        run: cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
+      - run: cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
       - name: Package
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
           LABEL: ${{ matrix.label }}
-          DESKTOP: ${{ matrix.desktop }}
         run: |
           name="Jalantol-$VERSION-$PLATFORM"
           dir="dist/$name"
@@ -77,12 +71,10 @@ jobs:
             archive="$name.zip"
             (cd dist && 7z a -tzip "$archive" "$name" > /dev/null)
           else
-            cp target/release/jalantol "$dir/"
-            if [[ "$DESKTOP" == true ]]; then
-              cp desktop/target/release/jalantol-desktop "$dir/"
-              line="Open ./jalantol-desktop for the desktop app (Drive backup and Share a folder)."
-            else
-              line="This build is headless: it has no desktop app or tray menu."
+            cp target/release/jalantol desktop/target/release/jalantol-desktop "$dir/"
+            line="Open ./jalantol-desktop for the desktop app (Drive backup and Share a folder)."
+            if [[ "$PLATFORM" == linux-* ]]; then
+              line="$line It needs a desktop with WebKitGTK 4.1."
             fi
             if [[ "$RUNNER_OS" == Linux ]]; then
               cp desktop/org.jalantol.policy "$dir/"

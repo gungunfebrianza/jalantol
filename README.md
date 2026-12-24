@@ -214,7 +214,7 @@ Download the archive for your machine from the [latest release](https://github.c
 | Windows PC | `Jalantol-VERSION-windows-x64.zip` | Yes |
 | Mac (Apple silicon) | `Jalantol-VERSION-macos-arm64.tar.gz` | Yes |
 | Ubuntu desktop | `Jalantol-VERSION-linux-x64.tar.gz` | Yes |
-| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Headless |
+| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.3; the CLI also runs headless |
 
 ```sh
 tar -xzf Jalantol-VERSION-linux-arm64.tar.gz

@@ -3,6 +3,11 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## 0.8.3
+
+- The Linux ARM64 (DGX Spark) download now includes the desktop app. Its
+  `jalantol` stays headless, so it still runs on a server without GTK.
+
 ## 0.8.2
 
 ### Test restore from the dashboard
