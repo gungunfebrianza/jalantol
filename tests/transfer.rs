@@ -567,7 +567,26 @@ fn interrupted_uploads_resume() {
         .unwrap()
         .status()
     };
-    assert_eq!(put(have + 10, data[have as usize + 10..].to_vec()), 416);
+    // The host refuses an offset ahead of it from the headers alone and closes
+    // the connection, so a client still writing the body may only see a broken
+    // pipe. Send the headers and a first byte, then read the answer.
+    let ahead = have + 10;
+    let mut socket = TcpStream::connect(s.addr()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        socket,
+        "PUT /file?path=up&hash={hash}&size={}&offset={ahead} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {}\r\n\r\nx",
+        data.len(),
+        s.addr(),
+        data.len() as u64 - ahead
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = socket.read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 416"), "{answer}");
+    drop(socket);
     assert_eq!(put(have, data[have as usize..].to_vec()), 201);
     assert_eq!(fs::read(host.path().join("up")).unwrap(), data);
     assert!(temps(host.path()).is_empty());
