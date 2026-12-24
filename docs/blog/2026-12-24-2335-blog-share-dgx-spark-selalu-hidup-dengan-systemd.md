@@ -128,6 +128,12 @@ Untuk memeriksanya kapan saja:
 
 *`--schedule-status` menampilkan jadwal berikutnya dan hasil sync terakhir. Hasilnya dibaca dari log, karena kolom **Last Run Result** di Task Scheduler selalu `0` untuk task tersembunyi. Log-nya ringkas (`--quiet`): satu ringkasan per putaran, bukan satu baris per file.*
 
+Beberapa catatan:
+
+- `--schedule` butuh **Windows 10 versi 1809 atau lebih baru**, karena task-nya disembunyikan oleh `conhost.exe --headless`.
+- 🆕 Mulai 0.8.4, nama task dan nama log diakhiri kode pendek dari path folder lengkap, misalnya `Jalantol\Sync 100.64.0.10 to Dari-Spark (4e7a58)`. Jadi `D:\A\Dari-Spark` dan `E:\B\Dari-Spark` mendapat task dan log sendiri-sendiri. Task buatan 0.8.3 tetap dikenali `--schedule-status` dan `--unschedule`, dan diganti otomatis saat kamu menjalankan `--schedule` lagi.
+- Di Windows PowerShell 5.1, baca log dengan `Get-Content -Encoding utf8 FILE-LOG`, supaya nama file yang mengandung huruf beraksen tampil benar.
+
 Selesai. Bagian 4 sampai 11 menjelaskan apa yang dilakukan perintah-perintah ini di balik layar, sekaligus cara manualnya untuk Jalantol 0.8.1 dan 0.8.2.
 
 ---
@@ -586,7 +592,8 @@ Share yang selalu hidup juga berarti share yang selalu bisa dicoba orang. Pastik
 | Di PC: `401 Unauthorized: Invalid access key` (kode keluar `3`) | Key yang tersimpan di PC berbeda dengan `share.env`. Simpan ulang key di PC (bagian 9). Cocokkan sidik jarinya: `key status` di PC dan `jalantol service status` di Spark. |
 | `--schedule-status` menulis `Last sync: exit code 2 (host unreachable)` | Spark mati, sedang reboot, atau Tailscale terputus saat itu. Biasanya pulih sendiri di putaran berikutnya. |
 | `--schedule` menolak dengan `store the key for … first` | Task terjadwal butuh key yang tersimpan. Jalankan `jalantol key save 100.64.0.10` dulu. |
-| `key save` gagal dengan `could not store the key` | Komputer ini tidak punya credential store, biasanya Linux tanpa desktop. Pakai `JALANTOL_TOKEN`. |
+| `key save` gagal dengan `could not store the key` | Komputer ini tidak punya credential store. Di Linux, mulai 0.8.4 key otomatis disimpan di `~/.config/jalantol/keys/` (hanya bisa dibaca akunmu). Di sistem lain, pakai `JALANTOL_TOKEN`. |
+| `--schedule-status` menulis `Last sync: exit code 4 (stopped by --max-time)` | Satu putaran sync lebih dari 12 jam. Putaran berikutnya melanjutkan; mulai 0.8.4, file yang sedang diunduh diselesaikan dulu sebelum berhenti. |
 | Di PC: `nothing is listening at 100.64.0.10:7433` | Spark menyala tapi share belum jalan. Cek `systemctl --user status jalantol-share`. |
 | Di PC: `could not reach 100.64.0.10:7433. Check that the host is awake and Tailscale is connected on both machines` | Spark mati atau sedang boot, atau Tailscale di salah satu perangkat terputus. Coba `tailscale ping` ke Spark dari PC. |
 | Di PC: `Import-Clixml` gagal membuka `spark-key.xml` | File dibuat di akun Windows lain atau di PC lain. Buat ulang dari akunmu sendiri. |

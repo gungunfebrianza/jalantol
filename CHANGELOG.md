@@ -3,6 +3,46 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## 0.8.4
+
+### Fixed
+
+- Two scheduled syncs into folders with the same name (`D:\A\Data` and
+  `E:\B\Data`) replaced each other's task and shared a log. Job names and
+  logs now end with a short hash of the whole path; tasks made by 0.8.3 are
+  still found by `--schedule-status` and `--unschedule`, and replaced by
+  `--schedule`.
+- A desktop share with **Keep the same access key** moved to a random port
+  when 7433 was taken, so syncing computers lost it. It now says the port is
+  in use instead.
+- A device name that cannot be looked up because Tailscale is down on this
+  computer counted as a failure (exit code 1); it is now unreachable (2).
+- `--max-time` ended the process mid-file. Transfers now finish the file in
+  progress and take no new one, so the hash cache and two-way state are
+  saved; a run that is still stuck after a grace period is ended as before.
+- A refused key in `key save` exits with code 3, like other refused keys.
+- The pre-commit hook used the Microsoft Store `python3` placeholder on
+  Windows, which blocked every commit. It now uses the first Python that runs.
+- `--unschedule` leaves no empty **Jalantol** folder in Task Scheduler.
+
+### Added
+
+- `sync --schedule` on Linux (a systemd user timer) and macOS (a launchd
+  agent), with the same `--schedule-status` and `--unschedule`.
+- `key save` on Linux without a Secret Service keeps the key in
+  `~/.config/jalantol/keys/` (folder 700, file 600).
+- `service install --bind IP` listens on one Tailscale or loopback address.
+- Units from `service install` and `--schedule` refuse privilege gain
+  (`NoNewPrivileges`, `RestrictSUIDSGID`, `RestrictRealtime`,
+  `LockPersonality`).
+- `service install` and `--schedule` warn when they would run a copy of
+  Jalantol from Downloads or another folder that tends to be cleaned up.
+- `scripts/check-secrets.py` also refuses real Tailscale addresses, Google
+  OAuth client secrets and tokens, and Tailscale auth keys.
+- CI runs `scripts/linux-e2e.sh` on Ubuntu x86-64 and ARM64: `service
+  install`, a restart, `systemctl stop`, `key save` and a timer-driven sync
+  against the real systemd user manager.
+
 ## 0.8.3
 
 ### Shares that run unattended

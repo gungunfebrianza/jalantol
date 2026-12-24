@@ -350,7 +350,7 @@ Mulai 0.8.1, setiap putaran diberi jam supaya mudah dibaca saat kamu kembali ke 
 Next sync at 20:05:37
 ```
 
-Kalau satu putaran gagal, misalnya Spark sedang reboot, Jalantol tidak menyerah. Ia mencoba lagi dengan jeda yang makin panjang, maksimal 15 menit, sampai berhasil. Pengecualiannya: kalau Spark menolak key (share-nya dimulai ulang dengan key baru), mencoba lagi tidak ada gunanya, jadi Jalantol 0.8.1 berhenti dan memintamu memasukkan key yang baru.
+Kalau satu putaran gagal, misalnya Spark sedang reboot, Jalantol tidak menyerah. Mulai 0.8.3 ia mencoba lagi 30 detik kemudian, lalu jedanya berlipat dua setiap kali gagal lagi, paling lama 15 menit, atau sepanjang jeda normal kalau itu lebih lama (untuk `--every 3600`, paling lama satu jam). Di 0.8.1 dan 0.8.2, jedanya dimulai dari dua kali jeda normal. Pengecualiannya: kalau Spark menolak key (share-nya dimulai ulang dengan key baru), mencoba lagi tidak ada gunanya, jadi Jalantol 0.8.1 berhenti dan memintamu memasukkan key yang baru.
 
 Satu folder hanya boleh dipakai satu sync pada satu waktu. Kalau kamu tidak sengaja menjalankan sync kedua ke folder yang sama, yang kedua langsung berhenti dengan pesan:
 
@@ -421,7 +421,7 @@ Untuk memindahkan hasil training, `sync` biasa satu arah (dengan atau tanpa `--r
 
 | Pesan | Artinya | Solusi |
 | --- | --- | --- |
-| `Error: 401 Unauthorized: Invalid access key` | Key tidak cocok dengan share yang sedang berjalan. | Ambil key terbaru dari terminal Spark (`tmux attach -t jalantol`). Setiap kali share dimulai ulang, key-nya baru. Pastikan juga kamu memakai key untuk **port yang benar** (7433 dan 7434 punya key berbeda). Mulai 0.8.1, `--every` berhenti dengan pesan ini alih-alih mencoba terus. Supaya key tetap sama setelah Spark restart, jalankan share sebagai service dengan key tetap: lihat bagian *Keep one key across restarts* di README. |
+| `Error: 401 Unauthorized: Invalid access key` | Key tidak cocok dengan share yang sedang berjalan. | Ambil key terbaru dari terminal Spark (`tmux attach -t jalantol`). Setiap kali share dimulai ulang, key-nya baru. Pastikan juga kamu memakai key untuk **port yang benar** (7433 dan 7434 punya key berbeda). Mulai 0.8.1, `--every` berhenti dengan pesan ini alih-alih mencoba terus. Supaya key tetap sama setelah Spark restart, jalankan share sebagai service dengan key tetap (`jalantol service install`, 0.8.3), lalu simpan key-nya di PC dengan `jalantol key save`. Langkah lengkapnya di [Share DGX Spark yang Selalu Hidup](2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md). |
 | `Error: read-only share. Restart with --write to upload` | Kamu memakai `--push` atau `--two-way` ke share tanpa `--write`. | Jalankan share penerima dengan `--write`, seperti di [bagian 13](#13-arah-sebaliknya-kirim-dataset-dari-windows-ke-spark). |
 | `Error: nothing is listening at 100.64.0.10:7433` (0.8.1), atau `could not reach Jalantol` diikuti `actively refused it` (0.8.0) | Alamatnya terjangkau, tetapi tidak ada share di port itu. | Cek bahwa `jalantol serve` masih berjalan di Spark dan port-nya benar. Kalau baris `Open:` di Spark menampilkan `127.0.0.1`, kamu lupa `--tailscale`. |
 | `Error: could not reach 100.64.0.10:7433. Check that the host is awake…` (0.8.1), atau `could not reach Jalantol` tanpa `refused` (0.8.0), atau lama sekali | PC tidak bisa menjangkau Spark sama sekali. | Jalankan `tailscale ping 100.64.0.10`. Cek bahwa Spark menyala dan Tailscale tersambung di kedua mesin, dan bahwa `ufw` di Spark mengizinkan port 7433 di `tailscale0`. |

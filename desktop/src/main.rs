@@ -598,7 +598,9 @@ fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
     start_sharing_with(executable, options, log)
 }
 /// Starts `jalantol serve` from `base`, on the usual port when it is free and
-/// on any free port when another program holds it.
+/// on any free port when another program holds it. A share that keeps its key
+/// is for computers that sync from it unattended: they know only the usual
+/// port, so it refuses to move instead.
 fn start_sharing_with(
     base: impl Fn() -> Result<Command>,
     options: ShareOptions,
@@ -607,11 +609,20 @@ fn start_sharing_with(
     let folder = options.check()?;
     // A quick probe; the share itself reports the address it really bound,
     // and one that turns out to be taken is retried on a free port.
+    let taken = || {
+        format!(
+            "Port {SHARE_PORT} is in use by another program. A share that keeps its key stays on port {SHARE_PORT}, \
+             so computers that sync from it find it: close the other program, or turn off \"Keep the same access key\""
+        )
+    };
     if TcpListener::bind(("0.0.0.0", SHARE_PORT)).is_ok() {
         match serve(base()?, &folder, &options, SHARE_PORT, log) {
+            Err(e) if in_use(&e) && options.keep => return Err(taken()),
             Err(e) if in_use(&e) => record(log, "share: port 7433 is taken; using a free port"),
             other => return other,
         }
+    } else if options.keep {
+        return Err(taken());
     }
     serve(base()?, &folder, &options, 0, log)
 }
@@ -2120,6 +2131,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn a_kept_share_does_not_move_off_its_port() {
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("jalantol-keep-{}", std::process::id())));
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        // Holding the port (or another program holding it) makes the probe fail
+        // before the share touches the key store or starts a process.
+        let _held = TcpListener::bind(("0.0.0.0", SHARE_PORT));
+        let options = ShareOptions {
+            folder: scratch.0.clone(),
+            write: false,
+            tailscale: false,
+            keep: true,
+        };
+        let started = start_sharing_with(
+            || panic!("a kept share must not start on another port"),
+            options,
+            &Log::default(),
+        );
+        let message = started.err().expect("refused");
+        assert!(message.contains("Port 7433 is in use"), "{message}");
+        assert!(message.contains("Keep the same access key"), "{message}");
     }
     #[test]
     fn a_desktop_share_starts_locks_and_stops() {

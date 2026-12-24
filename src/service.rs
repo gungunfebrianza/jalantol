@@ -17,6 +17,8 @@ pub struct Unit<'a> {
     pub env: &'a Path,
     pub write: bool,
     pub port: u16,
+    /// A specific address instead of this machine's Tailscale address.
+    pub bind: Option<std::net::Ipv4Addr>,
 }
 
 /// A name for the service: `jalantol-NAME.service`.
@@ -34,7 +36,7 @@ pub fn check_name(name: &str) -> Result<()> {
 
 /// One word of an `ExecStart=` line: quoted when needed, with `%`, `$`, `\`
 /// and `"` escaped as systemd expects.
-fn word(text: &str) -> String {
+pub(crate) fn word(text: &str) -> String {
     let escaped = text
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -53,8 +55,11 @@ impl Unit<'_> {
             word(&self.exe.to_string_lossy()),
             "serve".into(),
             word(&self.folder.to_string_lossy()),
-            "--tailscale".into(),
         ];
+        match self.bind {
+            Some(ip) => exec.extend(["--bind".into(), ip.to_string()]),
+            None => exec.push("--tailscale".into()),
+        }
         if self.port != 7433 {
             exec.extend(["--port".into(), self.port.to_string()]);
         }
@@ -73,14 +78,49 @@ impl Unit<'_> {
              # Tailscale may still be connecting at boot: try again until it is.\n\
              Restart=on-failure\n\
              RestartSec=10\n\
+             {hardening}\
              \n\
              [Install]\n\
              WantedBy=default.target\n",
             folder = self.folder.display().to_string().replace('%', "%%"),
             env = self.env.display().to_string().replace('%', "%%"),
             exec = exec.join(" "),
+            hardening = HARDENING,
         )
     }
+}
+
+/// Limits that need no user namespaces, so they work in user services on
+/// Ubuntu 24.04 (DGX OS), which restricts those: no privilege gain through
+/// setuid programs, no setuid files, no realtime scheduling.
+pub(crate) const HARDENING: &str = "# Jalantol needs no privileges; refuse to gain any.\n\
+     NoNewPrivileges=yes\n\
+     RestrictSUIDSGID=yes\n\
+     RestrictRealtime=yes\n\
+     LockPersonality=yes\n";
+
+/// True when `exe` is in a place people clean up (Downloads, a temporary or
+/// unpacked release folder), where a service or timer would lose it.
+pub(crate) fn fragile_exe(exe: &Path) -> bool {
+    let home = dirs::home_dir().unwrap_or_default();
+    let lasting = [
+        PathBuf::from("/usr"),
+        PathBuf::from("/opt"),
+        PathBuf::from("/Applications"),
+        home.join(".local/bin"),
+        home.join(".cargo/bin"),
+        home.join("bin"),
+    ];
+    !lasting.iter().any(|dir| exe.starts_with(dir))
+}
+
+/// The warning for a fragile executable.
+pub(crate) fn fragile_warning(exe: &Path, what: &str) -> String {
+    format!(
+        "Note: {what} runs {}. If that file is moved or deleted, it stops working. \
+         Install Jalantol for good first (sudo install -m 755 jalantol /usr/local/bin/), then run this command again with /usr/local/bin/jalantol.",
+        exe.display()
+    )
 }
 
 /// The folder shared by an installed unit, read back from its `ExecStart=`.
@@ -161,7 +201,7 @@ fn query(program: &str, args: &[&str]) -> String {
 
 /// Writes `text` readable by this account only.
 #[cfg(unix)]
-fn write_private(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -175,12 +215,22 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 #[cfg(not(unix))]
-fn write_private(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
     Ok(fs::write(path, text)?)
 }
 
-pub fn install(folder: &Path, name: &str, write: bool, port: u16, rotate: bool) -> Result<()> {
+pub fn install(
+    folder: &Path,
+    name: &str,
+    write: bool,
+    port: u16,
+    bind: Option<std::net::Ipv4Addr>,
+    rotate: bool,
+) -> Result<()> {
     linux_only()?;
+    if let Some(ip) = bind {
+        crate::check_ip(ip)?;
+    }
     check_name(name)?;
     let folder = folder.canonicalize().context("select an existing folder")?;
     ensure!(folder.is_dir(), "select a folder");
@@ -199,6 +249,7 @@ pub fn install(folder: &Path, name: &str, write: bool, port: u16, rotate: bool) 
         env: &p.env,
         write,
         port,
+        bind,
     };
     fs::write(&p.unit, unit.render())?;
     let service = format!("jalantol-{name}");
@@ -209,6 +260,9 @@ pub fn install(folder: &Path, name: &str, write: bool, port: u16, rotate: bool) 
     let linger = run("loginctl", &["enable-linger", &user]);
     println!("Sharing {} as {service}.service", folder.display());
     println!("It starts at boot and restarts after errors. Logs: journalctl --user -u {service}");
+    if fragile_exe(&exe) {
+        eprintln!("{}", fragile_warning(&exe, "the service"));
+    }
     if let Err(e) = linger {
         eprintln!(
             "Could not keep it running after you log out ({e:#}). Run: sudo loginctl enable-linger {user}"
@@ -293,6 +347,7 @@ mod tests {
             env: Path::new("/home/nama/.config/jalantol/share.env"),
             write: true,
             port: 7434,
+            bind: None,
         }
         .render();
         assert!(unit.contains(
@@ -300,6 +355,8 @@ mod tests {
         ), "{unit}");
         assert!(unit.contains("EnvironmentFile=/home/nama/.config/jalantol/share.env\n"));
         assert!(unit.contains("Restart=on-failure\n"));
+        assert!(unit.contains("NoNewPrivileges=yes\n"), "{unit}");
+        assert!(unit.contains("\n\n[Install]\n"), "{unit}");
         assert_eq!(
             shared_folder(&unit).as_deref(),
             Some("/home/nama/hasil training/100%")
@@ -310,13 +367,24 @@ mod tests {
             env: Path::new("/e"),
             write: false,
             port: 7433,
+            bind: Some(std::net::Ipv4Addr::LOCALHOST),
         }
         .render();
         assert!(
-            plain.contains("ExecStart=/opt/jt/jalantol serve /srv/data$$1 --tailscale\n"),
+            plain.contains("ExecStart=/opt/jt/jalantol serve /srv/data$$1 --bind 127.0.0.1\n"),
             "{plain}"
         );
         assert_eq!(shared_folder(&plain).as_deref(), Some("/srv/data$1"));
+    }
+
+    #[test]
+    fn executables_in_downloads_are_flagged() {
+        assert!(!fragile_exe(Path::new("/usr/local/bin/jalantol")));
+        assert!(!fragile_exe(Path::new("/opt/jalantol/jalantol")));
+        let home = dirs::home_dir().unwrap();
+        assert!(!fragile_exe(&home.join(".local/bin/jalantol")));
+        assert!(fragile_exe(&home.join("Downloads/Jalantol-0.8.4/jalantol")));
+        assert!(fragile_exe(Path::new("/tmp/jalantol")));
     }
 
     #[test]

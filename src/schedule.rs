@@ -1,5 +1,6 @@
-//! `jalantol sync … --schedule 1h`: a Windows Task Scheduler task that runs one
-//! sync at a time, with the key from the credential store, hidden, logged.
+//! `jalantol sync … --schedule 1h`: a scheduled job that runs one sync at a
+//! time, with the key from the key store, hidden, logged. A Task Scheduler
+//! task on Windows, a systemd user timer on Linux, a launchd agent on macOS.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -71,23 +72,28 @@ fn period(d: Duration) -> String {
 }
 
 impl Task<'_> {
-    /// The arguments after the program, for the task's action.
-    pub fn arguments(&self) -> String {
+    /// The words after the program: `sync HOST FOLDER FLAGS --quiet …`.
+    pub fn sync_args(&self) -> Vec<String> {
         let mut args = vec![
-            "--headless".to_owned(),
-            quote(&self.exe.to_string_lossy()),
-            "sync".into(),
-            quote(self.host),
-            quote(&self.folder.to_string_lossy()),
+            "sync".to_owned(),
+            self.host.to_owned(),
+            self.folder.to_string_lossy().into_owned(),
         ];
         args.extend(self.flags.iter().map(|f| (*f).to_owned()));
         args.extend([
             "--quiet".into(),
             "--log".into(),
-            quote(&self.log.to_string_lossy()),
+            self.log.to_string_lossy().into_owned(),
             "--max-time".into(),
             format!("{}s", RUN_LIMIT.as_secs()),
         ]);
+        args
+    }
+
+    /// The arguments of the Task Scheduler action, which runs conhost.
+    pub fn arguments(&self) -> String {
+        let mut args = vec!["--headless".to_owned(), quote(&self.exe.to_string_lossy())];
+        args.extend(self.sync_args().iter().map(|a| quote(a)));
         args.join(" ")
     }
 
@@ -145,12 +151,35 @@ impl Task<'_> {
     }
 }
 
-/// The task's name in Task Scheduler, under a Jalantol folder.
+/// The task's name in Task Scheduler, under a Jalantol folder. The folder's
+/// last name keeps it readable; a short hash of the whole path keeps
+/// `D:\A\Data` and `E:\B\Data` from replacing each other's task and log.
 pub fn name(host: &str, folder: &Path) -> String {
-    let leaf = folder
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| folder.display().to_string());
+    // Windows and macOS paths ignore case: D:\Data and d:\data are one folder.
+    let path = folder.to_string_lossy();
+    let path = if cfg!(any(windows, target_os = "macos")) {
+        path.to_lowercase()
+    } else {
+        path.into_owned()
+    };
+    let tag = &crate::keystore::fingerprint(&path)[..6];
+    format!("{} ({tag})", legacy_name(host, folder))
+}
+
+/// The name 0.8.3 gave a task, before the path's hash was added.
+pub fn legacy_name(host: &str, folder: &Path) -> String {
+    // The last name, split at either slash, so the name does not depend on
+    // which system reads the path.
+    let text = folder.to_string_lossy();
+    let leaf = match folder.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => text.to_string(),
+    };
+    // A Windows path read on Linux or macOS is one name: split it at `\`.
+    let leaf = match leaf.rsplit('\\').next() {
+        Some(last) if !last.is_empty() => last.to_owned(),
+        _ => leaf,
+    };
     let clean: String = format!("Sync {host} to {leaf}")
         .chars()
         .map(|c| if r#"\/:*?"<>|"#.contains(c) { '-' } else { c })
@@ -158,23 +187,95 @@ pub fn name(host: &str, folder: &Path) -> String {
     format!("Jalantol\\{clean}")
 }
 
+/// The name of the task already registered for this sync: today's name, or the
+/// one 0.8.3 used. Today's name when neither exists.
+pub fn existing(host: &str, folder: &Path) -> String {
+    let current = name(host, folder);
+    let legacy = legacy_name(host, folder);
+    if cfg!(windows) && !exists(&current) && exists(&legacy) {
+        legacy
+    } else {
+        current
+    }
+}
+
+fn exists(task_name: &str) -> bool {
+    schtasks(&["/Query", "/TN", task_name]).is_ok()
+}
+
+/// The file name a task's log and units are named after:
+/// `Sync-spark-to-Data-0a1b2c`.
+fn file_stem(task: &str) -> String {
+    task.trim_start_matches("Jalantol\\")
+        .chars()
+        .filter(|c| !"()".contains(*c))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
 /// Where a scheduled sync writes its log.
 pub fn log_path(task: &str) -> Result<PathBuf> {
     let base = dirs::data_local_dir().context("no local app data folder")?;
-    let file = task.trim_start_matches("Jalantol\\").replace(' ', "-");
+    // 0.8.3 used .jalantol on Windows; elsewhere, the usual visible name.
+    let app = if cfg!(windows) {
+        ".jalantol"
+    } else {
+        "jalantol"
+    };
     Ok(base
-        .join(".jalantol")
+        .join(app)
         .join("logs")
-        .join(format!("{file}.log")))
+        .join(format!("{}.log", file_stem(task))))
 }
 
-fn windows_only() -> Result<()> {
-    if !cfg!(windows) {
-        bail!(
-            "--schedule uses Windows Task Scheduler. On Linux, run the sync from a systemd timer or cron with --quiet --log FILE"
-        );
+/// How the scheduled sync runs, for the message after scheduling it.
+pub fn how_it_runs() -> &'static str {
+    if cfg!(windows) {
+        "It runs while you are signed in, hidden; runs missed while the PC slept start when it wakes."
+    } else if cfg!(target_os = "macos") {
+        "It runs while you are logged in; a run missed while the Mac slept starts when it wakes."
+    } else {
+        "It runs as a systemd user timer, also after a reboot, and while you are logged out when linger is on."
     }
-    Ok(())
+}
+
+/// The name people see and search for: the Task Scheduler task on Windows,
+/// the timer or launchd label elsewhere.
+pub fn shown_name(task: &str) -> String {
+    if cfg!(windows) {
+        task.to_owned()
+    } else if cfg!(target_os = "macos") {
+        unix::label(task)
+    } else {
+        format!("{}.timer", unix::unit(task))
+    }
+}
+
+/// Registers (or replaces) the scheduled sync. Says when it first runs.
+pub fn register(task_name: &str, task: &Task) -> Result<String> {
+    if cfg!(windows) {
+        windows_register(task_name, task)?;
+        Ok(format!("first run at {}", &task.start[11..16]))
+    } else {
+        unix::register(task_name, task)
+    }
+}
+
+pub fn unregister(task_name: &str) -> Result<()> {
+    if cfg!(windows) {
+        windows_unregister(task_name)
+    } else {
+        unix::unregister(task_name)
+    }
+}
+
+/// Next and last run, as the scheduler sees them.
+pub fn describe(task_name: &str) -> Result<String> {
+    if cfg!(windows) {
+        windows_describe(task_name)
+    } else {
+        unix::describe(task_name)
+    }
 }
 
 fn schtasks(args: &[&str]) -> Result<String> {
@@ -189,9 +290,7 @@ fn schtasks(args: &[&str]) -> Result<String> {
     Ok(text)
 }
 
-/// Registers (or replaces) the task.
-pub fn register(task_name: &str, task: &Task) -> Result<()> {
-    windows_only()?;
+fn windows_register(task_name: &str, task: &Task) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("task.xml");
     // Task Scheduler reads the XML as UTF-16, as its declaration says.
@@ -212,16 +311,29 @@ pub fn register(task_name: &str, task: &Task) -> Result<()> {
     Ok(())
 }
 
-pub fn unregister(task_name: &str) -> Result<()> {
-    windows_only()?;
+fn windows_unregister(task_name: &str) -> Result<()> {
     schtasks(&["/Delete", "/TN", task_name, "/F"])
         .with_context(|| format!("remove the scheduled task {task_name}"))?;
+    remove_empty_folder();
     Ok(())
 }
 
-/// The fields of `schtasks /Query /V` people need: next run, last run, result.
-pub fn describe(task_name: &str) -> Result<String> {
-    windows_only()?;
+/// Task Scheduler keeps an empty Jalantol folder after its last task goes;
+/// schtasks cannot remove folders, the Task Scheduler COM API can.
+fn remove_empty_folder() {
+    let script = "$s = New-Object -ComObject Schedule.Service; $s.Connect(); \
+        $f = $s.GetFolder('\\Jalantol'); \
+        if ($f.GetTasks(1).Count -eq 0 -and $f.GetFolders(0).Count -eq 0) \
+        { $s.GetFolder('\\').DeleteFolder('Jalantol', 0) }";
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// The fields of `schtasks /Query /V` people need: next run, last run, state.
+fn windows_describe(task_name: &str) -> Result<String> {
     let text = schtasks(&["/Query", "/TN", task_name, "/V", "/FO", "LIST"])
         .with_context(|| format!("no scheduled task {task_name}"))?;
     // "Last Result" is the hidden console's, always 0: the log has the sync's.
@@ -233,6 +345,252 @@ pub fn describe(task_name: &str) -> Result<String> {
         .collect();
     ensure!(!lines.is_empty(), "unexpected schtasks output");
     Ok(lines.join("\n"))
+}
+
+/// systemd user timers (Linux) and launchd agents (macOS).
+mod unix {
+    use super::*;
+    use crate::service::word;
+
+    /// `jalantol-sync-spark-to-data-0a1b2c`: lowercase, safe in unit names.
+    pub fn unit(task: &str) -> String {
+        let mut out = String::from("jalantol-");
+        for c in file_stem(task).to_lowercase().chars() {
+            let c = if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            };
+            if !(c == '-' && out.ends_with('-')) {
+                out.push(c);
+            }
+        }
+        out.trim_end_matches('-').to_owned()
+    }
+
+    /// `org.jalantol.sync-spark-to-data-0a1b2c`.
+    pub fn label(task: &str) -> String {
+        format!("org.jalantol.{}", &unit(task)["jalantol-".len()..])
+    }
+
+    pub fn service_unit(task: &Task) -> String {
+        let mut exec = vec![word(&task.exe.to_string_lossy())];
+        exec.extend(task.sync_args().iter().map(|a| word(a)));
+        format!(
+            "# Written by `jalantol sync --schedule`. Change it with that command.\n\
+             [Unit]\n\
+             Description=Jalantol sync from {host} into {folder}\n\
+             After=network-online.target\n\
+             \n\
+             [Service]\n\
+             Type=oneshot\n\
+             ExecStart={exec}\n\
+             # --max-time stops a run after 12 hours; the next one continues.\n\
+             TimeoutStartSec=13h\n\
+             Nice=10\n\
+             {hardening}",
+            host = task.host.replace('%', "%%"),
+            folder = task.folder.display().to_string().replace('%', "%%"),
+            exec = exec.join(" "),
+            hardening = crate::service::HARDENING,
+        )
+    }
+
+    pub fn timer_unit(task: &Task) -> String {
+        format!(
+            "# Written by `jalantol sync --schedule`. Change it with that command.\n\
+             [Unit]\n\
+             Description=Jalantol sync from {host} every {minutes} min\n\
+             \n\
+             [Timer]\n\
+             # A minute after it is enabled or the machine starts, then every interval\n\
+             # after the last run began. A run never overlaps the one before.\n\
+             OnActiveSec=1min\n\
+             OnUnitActiveSec={seconds}s\n\
+             AccuracySec=1min\n\
+             \n\
+             [Install]\n\
+             WantedBy=timers.target\n",
+            host = task.host.replace('%', "%%"),
+            minutes = task.every.as_secs() / 60,
+            seconds = task.every.as_secs(),
+        )
+    }
+
+    pub fn plist(label: &str, task: &Task) -> String {
+        let mut words = vec![task.exe.to_string_lossy().into_owned()];
+        words.extend(task.sync_args());
+        let args: String = words
+            .iter()
+            .map(|w| format!("    <string>{}</string>\n", xml(w)))
+            .collect();
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `jalantol sync --schedule`. Change it with that command. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+{args}  </array>
+  <key>StartInterval</key>
+  <integer>{seconds}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
+"#,
+            label = xml(label),
+            seconds = task.every.as_secs(),
+        )
+    }
+
+    fn run(program: &str, args: &[&str]) -> Result<String> {
+        let out = Command::new(program)
+            .args(args)
+            .output()
+            .with_context(|| format!("run {program}"))?;
+        ensure!(
+            out.status.success(),
+            "`{program} {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn systemd_dir() -> Result<PathBuf> {
+        Ok(dirs::config_dir()
+            .context("no home folder to keep the timer in")?
+            .join("systemd/user"))
+    }
+
+    fn plist_path(label: &str) -> Result<PathBuf> {
+        Ok(dirs::home_dir()
+            .context("no home folder")?
+            .join("Library/LaunchAgents")
+            .join(format!("{label}.plist")))
+    }
+
+    #[cfg(unix)]
+    fn domain() -> String {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        format!("gui/{}", unsafe { libc::getuid() })
+    }
+    #[cfg(not(unix))]
+    fn domain() -> String {
+        unreachable!("launchd runs only on macOS")
+    }
+
+    pub fn register(task_name: &str, task: &Task) -> Result<String> {
+        if cfg!(target_os = "macos") {
+            let label = label(task_name);
+            let path = plist_path(&label)?;
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            // Replacing a loaded agent: unload the old one first.
+            let _ = run("launchctl", &["bootout", &format!("{}/{label}", domain())]);
+            std::fs::write(&path, plist(&label, task))?;
+            run(
+                "launchctl",
+                &["bootstrap", &domain(), &path.to_string_lossy()],
+            )?;
+            return Ok("first run now".into());
+        }
+        let unit = unit(task_name);
+        let dir = systemd_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(format!("{unit}.service")), service_unit(task))?;
+        std::fs::write(dir.join(format!("{unit}.timer")), timer_unit(task))?;
+        run("systemctl", &["--user", "daemon-reload"])?;
+        run("systemctl", &["--user", "enable", &format!("{unit}.timer")])?;
+        // Restart, so a changed interval counts from now.
+        run(
+            "systemctl",
+            &["--user", "restart", &format!("{unit}.timer")],
+        )?;
+        let user = std::env::var("USER").unwrap_or_default();
+        if run("loginctl", &["enable-linger", &user]).is_err() {
+            eprintln!(
+                "It runs only while you are logged in. To run it after you log out too: sudo loginctl enable-linger {user}"
+            );
+        }
+        Ok("first run in a minute".into())
+    }
+
+    pub fn unregister(task_name: &str) -> Result<()> {
+        if cfg!(target_os = "macos") {
+            let label = label(task_name);
+            let path = plist_path(&label)?;
+            ensure!(path.exists(), "no scheduled sync {label}");
+            let _ = run("launchctl", &["bootout", &format!("{}/{label}", domain())]);
+            std::fs::remove_file(&path)?;
+            return Ok(());
+        }
+        let unit = unit(task_name);
+        let dir = systemd_dir()?;
+        let timer = dir.join(format!("{unit}.timer"));
+        ensure!(timer.exists(), "no scheduled sync {unit}.timer");
+        let _ = run(
+            "systemctl",
+            &["--user", "disable", "--now", &format!("{unit}.timer")],
+        );
+        let _ = run("systemctl", &["--user", "stop", &format!("{unit}.service")]);
+        std::fs::remove_file(&timer)?;
+        let _ = std::fs::remove_file(dir.join(format!("{unit}.service")));
+        run("systemctl", &["--user", "daemon-reload"])?;
+        Ok(())
+    }
+
+    pub fn describe(task_name: &str) -> Result<String> {
+        if cfg!(target_os = "macos") {
+            let label = label(task_name);
+            let text = run("launchctl", &["print", &format!("{}/{label}", domain())])
+                .with_context(|| format!("no scheduled sync {label}"))?;
+            let wanted = ["state =", "runs =", "run interval =", "last exit code ="];
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| wanted.iter().any(|w| l.starts_with(w)))
+                .collect();
+            return Ok(lines.join("\n"));
+        }
+        let unit = unit(task_name);
+        ensure!(
+            systemd_dir()?.join(format!("{unit}.timer")).exists(),
+            "no scheduled sync {unit}.timer"
+        );
+        let text = run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                &format!("{unit}.timer"),
+                "-p",
+                "ActiveState",
+                "-p",
+                "NextElapseUSecRealtime",
+                "-p",
+                "LastTriggerUSec",
+            ],
+        )?;
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}=")))
+                .filter(|v| !v.is_empty() && *v != "n/a")
+                .unwrap_or("none")
+                .to_owned()
+        };
+        Ok(format!(
+            "State: {}\nNext run: {}\nLast run: {}",
+            field("ActiveState"),
+            field("NextElapseUSecRealtime"),
+            field("LastTriggerUSec")
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -281,13 +639,74 @@ mod tests {
             assert!(xml.contains(part), "{part}\n{xml}");
         }
         assert_eq!(
-            name("100.64.0.10:7434", Path::new("D:\\Dari Spark")),
+            legacy_name("100.64.0.10:7434", Path::new("D:\\Dari Spark")),
             "Jalantol\\Sync 100.64.0.10-7434 to Dari Spark"
+        );
+        let one = name("spark", Path::new("D:\\A\\Data"));
+        let other = name("spark", Path::new("E:\\B\\Data"));
+        assert!(one.starts_with("Jalantol\\Sync spark to Data ("), "{one}");
+        assert_ne!(one, other);
+        assert!(
+            name("spark", Path::new("/home/nama/Data"))
+                .starts_with("Jalantol\\Sync spark to Data (")
+        );
+        #[cfg(windows)]
+        {
+            let tag = |n: &str| n[n.len() - 8..].to_owned();
+            assert_eq!(tag(&one), tag(&name("spark", Path::new("d:\\a\\data"))));
+        }
+        assert_ne!(log_path(&one).unwrap(), log_path(&other).unwrap());
+        assert!(
+            log_path("Jalantol\\Sync spark to Data (0a1b2c)")
+                .unwrap()
+                .ends_with("Sync-spark-to-Data-0a1b2c.log")
         );
         assert!(
             log_path("Jalantol\\Sync spark to Dari Spark")
                 .unwrap()
                 .ends_with("Sync-spark-to-Dari-Spark.log")
         );
+    }
+
+    #[test]
+    fn timers_and_agents_run_the_same_logged_sync() {
+        let task = Task {
+            exe: Path::new("/usr/local/bin/jalantol"),
+            host: "spark",
+            folder: Path::new("/home/nama/dari spark"),
+            flags: &["--replace"],
+            every: Duration::from_secs(3600),
+            log: Path::new("/home/nama/.local/share/jalantol/logs/x.log"),
+            start: "2026-12-25T10:00:00",
+        };
+        let name = "Jalantol\\Sync 100.64.0.10-7434 to Dari Spark (0a1b2c)";
+        assert_eq!(
+            unix::unit(name),
+            "jalantol-sync-100.64.0.10-7434-to-dari-spark-0a1b2c"
+        );
+        assert_eq!(
+            unix::label(name),
+            "org.jalantol.sync-100.64.0.10-7434-to-dari-spark-0a1b2c"
+        );
+        let service = unix::service_unit(&task);
+        for part in [
+            "Type=oneshot\n",
+            "ExecStart=/usr/local/bin/jalantol sync spark \"/home/nama/dari spark\" --replace --quiet --log /home/nama/.local/share/jalantol/logs/x.log --max-time 43200s\n",
+            "TimeoutStartSec=13h\n",
+            "NoNewPrivileges=yes\n",
+        ] {
+            assert!(service.contains(part), "{part}\n{service}");
+        }
+        let timer = unix::timer_unit(&task);
+        assert!(timer.contains("OnUnitActiveSec=3600s\n"), "{timer}");
+        assert!(timer.contains("WantedBy=timers.target\n"), "{timer}");
+        let plist = unix::plist("org.jalantol.x", &task);
+        for part in [
+            "<string>org.jalantol.x</string>",
+            "    <string>/usr/local/bin/jalantol</string>\n    <string>sync</string>\n    <string>spark</string>\n    <string>/home/nama/dari spark</string>\n",
+            "<integer>3600</integer>",
+        ] {
+            assert!(plist.contains(part), "{part}\n{plist}");
+        }
     }
 }

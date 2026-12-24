@@ -2,7 +2,7 @@
 title: "Panduan Install Jalantol di DGX Spark (Ubuntu ARM64), dari Unduh sampai Aplikasi Desktop"
 date: 2026-12-24 23:20
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.1 (rilis) dan 0.8.2 (source)
+version: Jalantol 0.8.1 (rilis) dan 0.8.2 (source); bagian 🆕 untuk 0.8.3 dan 0.8.4
 tags: [tutorial, dgx-spark, linux, ubuntu, arm64, instalasi, tailscale, google-drive]
 ---
 
@@ -208,6 +208,18 @@ Untuk Spark yang jarang disentuh, jalankan share sebagai *systemd user service* 
 ```bash
 jalantol service install ~/hasil-training
 ```
+
+Pasang dulu Jalantol ke `/usr/local/bin` (Jalur A langkah terakhir, atau `sudo install target/release/jalantol /usr/local/bin/jalantol` untuk Jalur B), lalu jalankan `service install` dari situ. Service menjalankan file `jalantol` yang kamu pakai saat memasangnya; kalau file itu ada di folder unduhan dan nanti terhapus, share-nya ikut berhenti. Mulai 0.8.4 Jalantol memperingatkan hal ini.
+
+🆕 **Spark yang menarik data dari PC** (0.8.4): Spark juga bisa menjadi pihak yang sync. Simpan key share di PC sekali, lalu jadwalkan:
+
+```bash
+jalantol key save 100.64.0.11                 # Spark tanpa keyring: key disimpan di ~/.config/jalantol/keys, hanya bisa dibaca akunmu
+jalantol sync 100.64.0.11 ~/datasets --replace --schedule 1h
+jalantol sync 100.64.0.11 ~/datasets --schedule-status
+```
+
+`--schedule` di Linux memasang *systemd user timer*, yang tetap berjalan setelah reboot dan saat kamu logout (selama linger aktif).
 
 Dengan 0.8.1 atau 0.8.2, buat sendiri:
 

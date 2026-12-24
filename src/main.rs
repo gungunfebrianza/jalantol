@@ -116,14 +116,15 @@ enum Action {
         /// Stop a run that takes longer, e.g. 12h; the next run continues it.
         #[arg(long, value_name = "TIME", value_parser = runlog::duration, conflicts_with = "every")]
         max_time: Option<std::time::Duration>,
-        /// Windows: run this sync from Task Scheduler every TIME (e.g. 1h, 30m), hidden and logged.
+        /// Run this sync every TIME (e.g. 1h, 30m), hidden and logged: from Task
+        /// Scheduler on Windows, a systemd user timer on Linux, launchd on macOS.
         #[arg(long, value_name = "TIME", value_parser = runlog::duration,
               conflicts_with_all = ["every", "dry_run", "log", "max_time", "unschedule"])]
         schedule: Option<std::time::Duration>,
-        /// Windows: remove the scheduled task for this HOST and FOLDER.
+        /// Remove the scheduled sync for this HOST and FOLDER.
         #[arg(long, conflicts_with_all = ["every", "dry_run", "schedule_status"])]
         unschedule: bool,
-        /// Windows: show the scheduled task's next run and last result.
+        /// Show the scheduled sync's next run and last result.
         #[arg(long, conflicts_with_all = ["every", "dry_run", "schedule"])]
         schedule_status: bool,
     },
@@ -154,6 +155,10 @@ enum ServiceAction {
         name: String,
         #[arg(long, default_value_t = 7433)]
         port: u16,
+        /// Listen on this Tailscale or loopback address instead of this
+        /// machine's Tailscale address.
+        #[arg(long)]
+        bind: Option<Ipv4Addr>,
         /// Allow authenticated uploads and explicit replacements.
         #[arg(long)]
         write: bool,
@@ -296,7 +301,9 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     };
-    let code = if client::unauthorized(&e) {
+    let code = if e.is::<runlog::TimedOut>() {
+        runlog::exit::TIMED_OUT
+    } else if client::unauthorized(&e) {
         runlog::exit::UNAUTHORIZED
     } else if client::unreachable_error(&e) {
         runlog::exit::UNREACHABLE
@@ -334,9 +341,10 @@ fn run(action: Action) -> Result<()> {
                 folder,
                 name,
                 port,
+                bind,
                 write,
                 new_key,
-            } => service::install(&folder, &name, write, port, new_key),
+            } => service::install(&folder, &name, write, port, bind, new_key),
             ServiceAction::Status { name, show_key } => service::status(&name, show_key),
             ServiceAction::Uninstall { name, keep_key } => service::uninstall(&name, keep_key),
         },
@@ -447,8 +455,12 @@ fn run(action: Action) -> Result<()> {
         } => {
             if schedule_status {
                 let folder = PathBuf::from(server::shown(&std::path::absolute(&folder)?));
-                let name = schedule::name(&host, &folder);
-                println!("{name}\n{}", schedule::describe(&name)?);
+                let name = schedule::existing(&host, &folder);
+                println!(
+                    "{}\n{}",
+                    schedule::shown_name(&name),
+                    schedule::describe(&name)?
+                );
                 let log = schedule::log_path(&name)?;
                 match runlog::last_outcome(&log) {
                     Some(last) => println!("Last sync: {last}"),
@@ -488,7 +500,11 @@ fn run(action: Action) -> Result<()> {
                 if runlog::stamped() {
                     eprintln!("[{}] Sync started", runlog::now());
                 }
-                match peer.sync(&folder, push, replace, dry_run, two_way) {
+                let result = peer.sync(&folder, push, replace, dry_run, two_way);
+                if runlog::stopping() {
+                    return Err(runlog::TimedOut.into());
+                }
+                match result {
                     Ok(()) => failures = 0,
                     Err(e) if every.is_none() => return Err(e),
                     // Retrying with a key the host refuses cannot succeed.
@@ -526,26 +542,27 @@ fn key_command(action: KeyAction) -> Result<()> {
                 match client::Peer::with_key(&host, key.clone())?.check() {
                     Ok(()) => {}
                     Err(e) if client::unauthorized(&e) => {
-                        anyhow::bail!("{addr} refused this key; copy the current one from the host")
+                        return Err(e.context(format!(
+                            "{addr} refused this key; copy the current one from the host"
+                        )));
                     }
                     Err(e) => anyhow::bail!(
                         "could not check the key ({e:#}). Add --offline to store it without checking"
                     ),
                 }
             }
-            keystore::save(&addr, &key)?;
+            let place = keystore::save(&addr, &key)?;
             println!(
-                "Stored the key for {addr} in {} (fingerprint {}).",
-                keystore::place(),
+                "Stored the key for {addr} in {place} (fingerprint {}).",
                 keystore::fingerprint(&key)
             );
             println!("ls, get, send and sync use it when JALANTOL_TOKEN is not set.");
         }
-        KeyAction::Status { .. } => match keystore::lookup(&addr) {
-            Some(key) => println!(
+        KeyAction::Status { .. } => match keystore::find(&addr) {
+            Some(stored) => println!(
                 "A key for {addr} is stored in {} (fingerprint {}).",
-                keystore::place(),
-                keystore::fingerprint(&key)
+                stored.place,
+                keystore::fingerprint(&stored.key)
             ),
             None => println!("No key is stored for {addr}."),
         },
@@ -560,7 +577,7 @@ fn key_command(action: KeyAction) -> Result<()> {
     Ok(())
 }
 
-/// Registers or removes a Task Scheduler task that runs this sync.
+/// Registers or removes the scheduled job that runs this sync.
 fn schedule_sync(
     host: &str,
     folder: &std::path::Path,
@@ -571,8 +588,12 @@ fn schedule_sync(
     let shown = PathBuf::from(server::shown(&folder));
     let name = schedule::name(host, &shown);
     let Some(every) = every else {
+        let name = schedule::existing(host, &shown);
         schedule::unregister(&name)?;
-        println!("Removed the scheduled task {name}. Synced files were not touched.");
+        println!(
+            "Removed the scheduled sync {}. Synced files were not touched.",
+            schedule::shown_name(&name)
+        );
         return Ok(());
     };
     ensure!(
@@ -598,15 +619,25 @@ fn schedule_sync(
         log: &log,
         start: &start,
     };
-    schedule::register(&name, &task)?;
+    let first = schedule::register(&name, &task)?;
+    // A task from 0.8.3 for this sync has the name without the path's hash.
+    let legacy = schedule::legacy_name(host, &shown);
+    if cfg!(windows)
+        && schedule::existing(host, &shown) == name
+        && schedule::describe(&legacy).is_ok()
+    {
+        schedule::unregister(&legacy)?;
+        println!("Replaced the task 0.8.3 made for this sync: {legacy}");
+    }
     println!(
-        "Scheduled {name}: every {} min, first run at {}.",
+        "Scheduled {}: every {} min, {first}.",
+        schedule::shown_name(&name),
         every.as_secs() / 60,
-        &start[11..16]
     );
-    println!(
-        "It runs while you are signed in, hidden; runs missed while the PC slept start when it wakes."
-    );
+    println!("{}", schedule::how_it_runs());
+    if !cfg!(windows) && service::fragile_exe(&exe) {
+        eprintln!("{}", service::fragile_warning(&exe, "the scheduled sync"));
+    }
     println!("Log: {}", log.display());
     println!(
         "Check it: jalantol sync {host} {} --schedule-status",

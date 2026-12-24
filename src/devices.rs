@@ -102,7 +102,11 @@ pub fn resolve(host: &str) -> Result<SocketAddrV4> {
     );
     let ip = match name.parse::<Ipv4Addr>() {
         Ok(ip) => ip,
-        Err(_) => lookup(name, &discover()?)?,
+        // Tailscale down on this machine: as unreachable as a sleeping host.
+        Err(_) => lookup(
+            name,
+            &discover().map_err(|e| crate::client::unreachable_because(format!("{e:#}")))?,
+        )?,
     };
     crate::check_ip(ip)?;
     Ok(SocketAddrV4::new(ip, port))

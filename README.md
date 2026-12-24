@@ -101,14 +101,15 @@ flowchart LR
 
 The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuard tunnels, behind an access key. Nothing is uploaded to a third party unless you turn on Drive backups.
 
-### What's new in 0.8.3
+### What's new in 0.8.4
 
-- **Shares that run on their own:** `jalantol service install FOLDER` turns a Linux share into a systemd service with a fixed key that survives reboots, and keys no longer end up in service logs.
-- **Syncs that run on their own:** `jalantol key save HOST` keeps a share's key in the OS credential store, and `sync --schedule 1h` sets up a hidden, logged Windows Task Scheduler task.
-- **Scheduler-friendly syncs:** `--quiet`, `--log`, `--max-time`, distinct exit codes, and a retry within 30 seconds after a host reboots.
-- **The desktop app can keep a share's key** across restarts, and runs on DGX Spark.
+- **`sync --schedule` everywhere:** a systemd user timer on Linux and a launchd agent on macOS, next to Task Scheduler on Windows. A DGX Spark can now pull from a PC every hour on its own.
+- **Keys on headless Linux:** without a keyring, `jalantol key save` keeps the key in a file only your account can read.
+- **Safer unattended runs:** two scheduled syncs into folders with the same name no longer replace each other, `--max-time` lets the file in progress finish and saves the sync state, a device name that cannot be looked up counts as unreachable (exit code 2), and a desktop share that keeps its key never moves off port 7433.
+- **Services:** `service install --bind IP`, systemd hardening, and a warning when the service would run a copy of Jalantol from Downloads.
+- **No real keys or addresses in the repository:** the secret check now also catches Tailscale addresses, Google tokens and Tailscale auth keys.
 
-0.8.2 made recovery provable: Test restore, keys in the vault, recovery kits kept on Drive and restores without a kit.
+0.8.3 made shares and syncs run on their own: `jalantol service install`, `jalantol key save`, `sync --schedule` on Windows, `--quiet`, `--log`, `--max-time` and distinct exit codes.
 
 See the [changelog](CHANGELOG.md) for every release.
 
@@ -286,7 +287,7 @@ The server also reads `JALANTOL_TOKEN`. Leave it unset on the host to generate a
 <details>
 <summary><strong>Store a share's key on this computer</strong></summary>
 
-From 0.8.3, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint; `jalantol key forget HOST` removes it. A headless Linux machine usually has no keyring: use `JALANTOL_TOKEN` there.
+From 0.8.3, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint and where it is stored; `jalantol key forget HOST` removes it. From 0.8.4, a Linux machine without a keyring (a DGX Spark, a server) keeps the key in `~/.config/jalantol/keys/`, readable by your account only.
 
 ```sh
 jalantol key save "$PC"
@@ -306,10 +307,11 @@ jalantol service status                          # running? folder, key fingerpr
 jalantol service status --show-key               # the key itself
 jalantol service install ~/hasil-training --new-key   # replace the key
 jalantol service install ~/datasets --name datasets --port 7434 --write
+jalantol service install ~/datasets --bind 127.0.0.1   # 0.8.4: loopback only, e.g. behind SSH
 jalantol service uninstall
 ```
 
-The key lives in `~/.config/jalantol/NAME.env`, readable by you only. A share started with `JALANTOL_TOKEN` prints only the key's fingerprint, so the systemd journal never holds the key.
+The key lives in `~/.config/jalantol/NAME.env`, readable by you only. A share started with `JALANTOL_TOKEN` prints only the key's fingerprint, so the systemd journal never holds the key. The service runs the `jalantol` you ran `service install` with: install it to `/usr/local/bin` first, so deleting a download does not break the share (0.8.4 warns otherwise). From 0.8.4 the unit also refuses privilege gain (`NoNewPrivileges` and related settings); options that need user namespaces are left out, because Ubuntu 24.04 restricts those for user services.
 
 <details>
 <summary>The same by hand, or with 0.8.2 and earlier</summary>
@@ -365,13 +367,21 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 | Send results to a writable share on port 7434 | `jalantol sync "$PC:7434" ~/results --push` |
 | Preview changes in both directions | `jalantol sync "$PC" ~/Studio --two-way --dry-run` |
 | Exchange edits every five minutes | `jalantol sync "$PC" ~/Studio --two-way --every 300` |
-| Windows: sync every hour from Task Scheduler | `jalantol sync PC D:\Datasets --replace --schedule 1h` |
+| Sync every hour on its own, hidden and logged | `jalantol sync PC D:\Datasets --replace --schedule 1h` |
 
 `--replace` overwrites differing destination files even if they are newer. With `--every`, each run starts with a timestamp and ends with the time of the next one. A large sync reports progress every few seconds, and every sync ends with how much it transferred, how long it took and the speed. A download that continues from a `.part` file says `RESUME`. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it tries again after 30 seconds and waits twice as long each time, up to 15 minutes or the interval if that is longer. A refused key stops it. Only one sync can use a folder at a time: a second one exits with an error.
 
-For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that hangs; the next one continues it. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`.
+For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.4 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`.
 
-On Windows, `--schedule 1h` (or `30m`, `1d`) registers a Task Scheduler task under **Jalantol** that runs this sync hidden while you are signed in, starts runs missed while the PC slept, never overlaps runs, and logs to `%LOCALAPPDATA%\.jalantol\logs`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result; `--unschedule` removes the task.
+`--schedule 1h` (or `30m`, `1d`) runs this sync on its own, one run at a time, with `--quiet --log --max-time 12h`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result, read from the log; `--unschedule` removes the job.
+
+| System | What `--schedule` sets up | Log |
+| --- | --- | --- |
+| Windows 10 1809 or later | A hidden Task Scheduler task under **Jalantol**, while you are signed in; runs missed while the PC slept start when it wakes. Its **Last Run Result** is always `0`: use `--schedule-status` | `%LOCALAPPDATA%\.jalantol\logs` |
+| Linux | A systemd user timer, `jalantol-sync-….timer`; it starts again after a reboot, and runs while you are logged out when linger is on | `~/.local/share/jalantol/logs` |
+| macOS (0.8.4) | A launchd agent in `~/Library/LaunchAgents`, while you are logged in | `~/Library/Application Support/jalantol/logs` |
+
+The job's name ends with a short code from the whole folder path, so `D:\A\Data` and `E:\B\Data` get separate jobs and logs (0.8.4; jobs from 0.8.3 are found and replaced). In Windows PowerShell 5.1, read the log with `Get-Content -Encoding utf8 LOG`, so file names with accents show correctly.
 
 ### When both machines edit a file
 

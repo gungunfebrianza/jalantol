@@ -168,11 +168,40 @@ pub mod exit {
     pub const TIMED_OUT: u8 = 4;
 }
 
-/// Ends the process once `limit` has passed. Downloads in progress keep their
-/// `.part` file and continue on the next run.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+static LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// True once `--max-time` has passed: transfers finish the file in progress
+/// and take no new one.
+pub fn stopping() -> bool {
+    STOPPING.load(Ordering::Relaxed)
+}
+
+/// A run that `--max-time` ended.
+#[derive(Debug)]
+pub struct TimedOut;
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stopped after --max-time {} s; the next sync continues where this one stopped",
+            LIMIT.load(Ordering::Relaxed)
+        )
+    }
+}
+impl std::error::Error for TimedOut {}
+
+/// After `limit`, asks transfers to stop between files, so the run ends with
+/// its hash cache and sync state saved. A transfer or listing that is still
+/// stuck after a grace period ends the process; downloads keep their `.part`
+/// file and continue on the next run.
 pub fn limit(limit: Duration) {
+    LIMIT.store(limit.as_secs(), Ordering::Relaxed);
+    let grace = (limit / 4).clamp(Duration::from_secs(1), Duration::from_secs(60));
     std::thread::spawn(move || {
         std::thread::sleep(limit);
+        STOPPING.store(true, Ordering::Relaxed);
+        std::thread::sleep(grace);
         eprintln!(
             "[{}] Stopped after --max-time {} s; the next sync continues where this one stopped",
             now(),

@@ -83,6 +83,11 @@ impl fmt::Display for Unreachable {
 }
 impl std::error::Error for Unreachable {}
 
+/// An error that means "cannot reach the host now", e.g. Tailscale is down.
+pub fn unreachable_because(message: String) -> anyhow::Error {
+    anyhow::Error::new(Unreachable(message))
+}
+
 /// True when the host was asleep, restarting or offline: worth trying later.
 pub fn unreachable_error(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Unreachable>())
@@ -1096,7 +1101,10 @@ impl Peer {
                 std::thread::scope(|scope| {
                     for _ in 0..workers.min(jobs.len()) {
                         scope.spawn(|| {
-                            while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            // After --max-time, finish the file in progress and stop.
+                            while !crate::runlog::stopping()
+                                && let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                            {
                                 match self.transfer(root, job, cache) {
                                     Ok(()) => done(job),
                                     Err(e) => {

@@ -51,6 +51,10 @@ jobs:
           binary=$(cargo +stable test --locked --features tray --no-run --message-format=json | jq -r 'select(.target.name=="jalantol" and .profile.test and .executable != null) | .executable' | head -1)
           node scripts/drive-ui.cjs "$binary"
       - run: cargo +stable build --locked --release ${{ !matrix.headless && matrix.flags || '' }}
+      # service install, a restart, SIGTERM, key save and a --schedule timer,
+      # with the runner's real systemd user manager.
+      - if: runner.os == 'Linux'
+        run: scripts/linux-e2e.sh target/release/jalantol
       - name: Build Jalantol desktop and place it beside the agent
         shell: bash
         run: |

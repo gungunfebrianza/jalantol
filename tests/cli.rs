@@ -138,7 +138,10 @@ fn max_time_stops_a_run_with_its_own_exit_code() {
     assert_eq!(out.status.code(), Some(4), "{out:?}");
     assert!(began.elapsed().as_secs() < 30);
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("Stopped after --max-time 2 s"), "{text}");
+    assert!(
+        text.to_lowercase().contains("stopped after --max-time 2 s"),
+        "{text}"
+    );
 }
 
 #[cfg(unix)]
