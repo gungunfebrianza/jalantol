@@ -70,8 +70,10 @@ for(const [name,id] of [["backup","backupKey"],["recovery","recoveryKey"]])
     let done;
     try{done=await invoke("store_key",{name,value,replace:false});}
     catch(e){
-      if(!String(e).includes("--replace"))throw e;
-      if(!confirm("A different backup key is already stored. Backups made with it still need it to restore. Store the new key anyway?"))return;
+      // A different stored key, or not the key this computer's backups use.
+      const why=String(e);
+      if(!why.includes("--replace"))throw e;
+      if(!confirm(why.replace(/\.? ?(Add --replace|Check it in your password manager, or add --replace).*$/,".")+"\n\nStore this key anyway?"))return;
       done=await invoke("store_key",{name,value,replace:true});
     }
     el(id).value="";
@@ -84,6 +86,27 @@ el("chooseKit").onclick=()=>task("",async()=>{
   const path=await invoke("pick",{client:false,purpose:"kit"});
   if(path){kitPath=path;el("kit").value=path;}
 });
+// Kits the lost computer kept on Drive ("Keep a recovery kit on Drive").
+async function fetchKit(device){
+  kitPath=await invoke("fetch_drive_kit",{device});
+  el("kit").value=kitPath;
+  el("kitResult").textContent="Downloaded the newest kit of "+device+" from Drive. Select Show snapshots.";
+}
+el("driveKit").onclick=()=>task("Looking for recovery kits on Drive…",async()=>{
+  const kits=await invoke("drive_kits");
+  const list=el("kitDevice");
+  if(!kits.length){list.hidden=true;throw Error("No recovery kits on Drive. Turn on \"Keep a recovery kit on Drive\" in the dashboard, or choose a .jtkit file.");}
+  list.replaceChildren(...kits.map(k=>{
+    const o=document.createElement("option");
+    o.value=k.device;
+    o.textContent=k.device+" · "+new Date(k.at).toLocaleString();
+    return o;
+  }));
+  list.hidden=kits.length<2;
+  if(kits.length===1)await fetchKit(kits[0].device);
+  else el("kitResult").textContent="Choose the computer to restore from.";
+});
+el("kitDevice").onchange=()=>task("Downloading the recovery kit…",()=>fetchKit(el("kitDevice").value));
 el("chooseKitInto").onclick=()=>task("",async()=>{
   const path=await invoke("pick",{client:false,purpose:"kit_out"});
   if(path)el("kitInto").value=path;
@@ -105,11 +128,27 @@ el("readKit").onclick=()=>task("Opening the recovery kit…",async()=>{
 el("runKit").onclick=()=>task("Restoring and verifying every file. Large snapshots can take a while…",async()=>{
   const snapshot=+el("kitSnapshot").value;
   if(!kitPath||!snapshot||!el("kitInto").value)throw Error("Open a kit, choose a snapshot and a folder first.");
-  const r=await invoke("restore_from_kit",{kit:kitPath,into:el("kitInto").value,snapshot,
-    recovery:el("kitRecovery").value,backup:el("kitBackup").value});
-  el("kitBackup").value="";
-  el("kitResult").textContent=r.summary+" · "+r.folder;
+  // Progress and a way out while it runs: everything else stays disabled.
+  const stop=el("cancelKit");
+  stop.hidden=false;stop.disabled=false;
+  const timer=setInterval(async()=>{
+    el("kitProgress").textContent=await invoke("restore_progress").catch(()=>"");
+  },1000);
+  try{
+    const r=await invoke("restore_from_kit",{kit:kitPath,into:el("kitInto").value,snapshot,
+      recovery:el("kitRecovery").value,backup:el("kitBackup").value});
+    el("kitResult").textContent=r.summary+" · "+r.folder;
+  }finally{
+    clearInterval(timer);
+    stop.hidden=true;
+    el("kitProgress").textContent="";
+    el("kitBackup").value="";
+  }
 });
+el("cancelKit").onclick=async()=>{
+  el("cancelKit").disabled=true;
+  await invoke("cancel_restore").catch(e=>{el("message").textContent=String(e);});
+};
 el("sign").onclick=el("change").onclick=()=>task("Select your Desktop OAuth client…",async()=>login(await invoke("pick",{client:true})));
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(({payload})=>{
   el("drop").classList.toggle("active",payload.type==="over"||payload.type==="enter");

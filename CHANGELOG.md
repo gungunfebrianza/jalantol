@@ -3,7 +3,7 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
-## Unreleased
+## 0.8.2
 
 ### Test restore from the dashboard
 
@@ -13,7 +13,7 @@ Release notes for each tagged version. Older releases are described on the
   Before, only the optional monthly check could record a proven restore.
   Paired devices need restore permission to run it.
 - The dashboard waits for the result and says "Test restore passed" with the
-  file, or why it failed.
+  file, or why it failed. A slow one keeps being watched for half an hour.
 - A successful folder or file restore to the same device also counts as a
   proven restore.
 - When monthly test restores are off, **Backup health** offers to turn them
@@ -34,6 +34,10 @@ Release notes for each tagged version. Older releases are described on the
   **Connection diagnostics → Show vault recovery code** and
   `jalantol drive unlock --show-recovery-code` show it again after a local
   sign-in check.
+- Each device remembers the fingerprint of its backup key. `keys status`
+  lists which devices' backups use the current key, and `keys set backup`
+  refuses a key that is not the one this computer's backups were made with,
+  unless `--replace`.
 
 ### Recovery kits
 
@@ -47,7 +51,18 @@ Release notes for each tagged version. Older releases are described on the
 - `jalantol drive restore-kit KIT DIR --path Kerja/report.docx` restores one
   file: its newest version, or the one in `--snapshot`.
 - The desktop app restores a snapshot from a kit under **Restore from a
-  recovery kit (new computer)**, into a new `Restored snapshot N` folder.
+  recovery kit (new computer)**, into a new `Restored snapshot N` folder. It
+  shows progress and can stop a running restore; files already verified stay.
+- **Keep a recovery kit on Drive** (Backup health, or Upload settings) exports
+  a kit after new snapshots, at most hourly, and copies it to
+  `Jalantol/Recovery kits/DEVICE` on Drive, keeping the newest two. It is
+  encrypted with the recovery key, which stays off Drive. Turning it on asks
+  for a local sign-in.
+- `jalantol drive fetch-kit` lists the devices with a kit on Drive, and
+  `fetch-kit --device NAME FILE` downloads the newest one, checked against
+  the SHA-256 recorded at upload. The desktop wizard's **Find on Drive** does
+  the same.
+- Two exports within the same second no longer collide.
 
 ### Restore without a catalog or kit
 
@@ -55,8 +70,24 @@ Release notes for each tagged version. Older releases are described on the
   every file a device uploaded, straight from Google Drive, and verifies each
   one. `--dest` limits it to one destination folder. It reports the older
   versions left on Drive and lists any file that failed its check.
-- New unencrypted uploads record their SHA-256 on the Drive object, so a file
-  changed on Drive after upload is detected even without the catalog.
+- `--list` shows what would come back without downloading. `--before
+  2026-12-20` restores the files as they were before that day, for example
+  before ransomware. `--resume` continues an interrupted restore into the
+  same folder. Four files download at once.
+- Every new upload records the path it was made for, so an object renamed or
+  moved in Drive is reported instead of restored under the wrong name. New
+  unencrypted uploads also record their SHA-256, so a file changed on Drive
+  after upload is detected even without the catalog.
+- A path that reuses another path's object (content reuse, or a repaired
+  version) leaves a zero-byte `.jtref` marker in its own folder. Before, such
+  paths were missing from `restore-drive` without a word.
+
+### Desktop app
+
+- Every helper the app runs claims the single helper slot, so a key check or
+  kit summary can no longer replace a running restore's process.
+- Helper output beyond 1 MiB is drained instead of left in the pipe, which
+  could stall a helper until its time limit.
 
 ### Clearer restore folders
 

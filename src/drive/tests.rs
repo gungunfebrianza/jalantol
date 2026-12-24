@@ -116,6 +116,7 @@ async fn simulate(
             s.id += 1;
         }
         s.record(&key, &m);
+        s.tags.insert(key.clone(), m["appProperties"].clone());
         s.files.insert(key.clone(), vec![]);
         s.finished.insert(key.clone(), true);
         return metadata(&s, &key);
@@ -260,7 +261,7 @@ fn metadata(s: &Store, id: &str) -> Response {
         .meta
         .get(id)
         .map_or(json!(["folder"]), |m| m["parents"].clone());
-    Json(json!({"id":id,"appProperties":s.tags.get(id),"parents":parents,"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
+    Json(json!({"id":id,"appProperties":s.tags.get(id),"parents":parents,"trashed":s.trashed.iter().any(|t| t == id),"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
 }
 fn account() -> Value {
     json!({"user":{"permissionId":"abc","emailAddress":"drive-test@example.invalid"},"storageQuota":{"limit":"20000000000000","usage":"6420000000000","usageInDrive":"6210000000000"}})
@@ -985,7 +986,9 @@ fn verified_reuse_preserves_each_recovery_path() -> Result<()> {
         let mut out = Vec::new();
         alias.read_back(&h, &mut out)?;
         assert_eq!(out, b"hello");
-        assert_eq!(data.lock().unwrap().id, 1);
+        // The original object, plus a zero-byte marker for `drive restore-drive`.
+        assert_eq!(data.lock().unwrap().id, 2);
+        assert!(data.lock().unwrap().files[&alias.marker].is_empty());
         assert_eq!(h.inventory(0)?["items"].as_array().unwrap().len(), 2);
         assert_eq!(h.inventory(1)?["items"][0]["alias"], true);
         data.lock().unwrap().corrupt = true;
@@ -1111,6 +1114,14 @@ fn test_restore_records_proof_on_demand() -> Result<()> {
     Ok(())
 }
 
+fn pick<'a>(device: &'a str, dest: Option<&'a str>) -> rescue::Pick<'a> {
+    rescue::Pick {
+        device,
+        dest,
+        before: None,
+    }
+}
+
 #[test]
 fn restore_drive_without_catalog_or_kit() -> Result<()> {
     for encrypted in [true, false] {
@@ -1127,8 +1138,10 @@ fn restore_drive_without_catalog_or_kit() -> Result<()> {
         fs::write(h.root.join("notes.txt"), b"second")?;
         h.scan("", "archive", "once", true, "")?;
         while h.work()? {}
+        let key = h.backup.as_deref();
+        let studio = pick("studio", None);
         let out = tmp.path().join(format!("rescued-{encrypted}"));
-        let report = rescue::restore_drive(&h.google, "studio", None, &out, h.backup.as_deref())?;
+        let report = rescue::restore_drive(&h.google, &studio, &out, false, key)?;
         assert!(
             report.contains("3 of 3 files") && report.contains("1 older versions"),
             "{report}"
@@ -1139,33 +1152,50 @@ fn restore_drive_without_catalog_or_kit() -> Result<()> {
             transfer::CHUNK as usize + 99
         );
         assert_eq!(fs::read(out.join("archive/empty.txt"))?, b"");
-        // A destination folder alone, and nothing is ever written twice.
+        // The list shows the same files without downloading.
+        let list = rescue::list(&h.google, &studio)?;
+        assert!(
+            list.contains("archive/Kerja/report.docx") && list.contains("3 files"),
+            "{list}"
+        );
+        // A destination folder alone.
         let only = tmp.path().join(format!("only-{encrypted}"));
         rescue::restore_drive(
             &h.google,
-            "studio",
-            Some("archive"),
+            &pick("studio", Some("archive")),
             &only,
-            h.backup.as_deref(),
+            false,
+            key,
         )?;
         assert!(only.join("archive/notes.txt").is_file());
+        // Nothing is written twice, unless an interrupted restore continues.
+        let again = rescue::restore_drive(&h.google, &studio, &out, false, key);
+        assert!(again.unwrap_err().to_string().contains("--resume"));
+        fs::remove_file(out.join("archive/notes.txt"))?;
+        let resumed = rescue::restore_drive(&h.google, &studio, &out, true, key)?;
+        assert!(resumed.contains("2 were already there"), "{resumed}");
+        assert_eq!(fs::read(out.join("archive/notes.txt"))?, b"second");
         assert!(
-            rescue::restore_drive(&h.google, "studio", None, &out, h.backup.as_deref()).is_err()
-        );
-        assert!(
-            rescue::restore_drive(&h.google, "other", None, &tmp.path().join("x"), None).is_err()
+            rescue::restore_drive(
+                &h.google,
+                &pick("other", None),
+                &tmp.path().join("x"),
+                false,
+                None
+            )
+            .is_err()
         );
         if encrypted {
             let wrong = rescue::restore_drive(
                 &h.google,
-                "studio",
-                None,
+                &studio,
                 &tmp.path().join("wrong"),
+                false,
                 Some(&[1; 32]),
             );
             assert!(wrong.unwrap_err().to_string().contains("wrong backup key"));
             assert!(
-                rescue::restore_drive(&h.google, "studio", None, &tmp.path().join("nokey"), None)
+                rescue::restore_drive(&h.google, &studio, &tmp.path().join("nokey"), false, None)
                     .is_err()
             );
         } else {
@@ -1178,10 +1208,183 @@ fn restore_drive_without_catalog_or_kit() -> Result<()> {
             let id = h.version(job)?.remote;
             data.lock().unwrap().files.get_mut(&id).unwrap()[0] ^= 1;
             let bad =
-                rescue::restore_drive(&h.google, "studio", None, &tmp.path().join("bad"), None);
+                rescue::restore_drive(&h.google, &studio, &tmp.path().join("bad"), false, None);
             assert!(bad.unwrap_err().to_string().contains("Failed"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn restore_drive_follows_reuse_dates_and_renames() -> Result<()> {
+    for encrypted in [false, true] {
+        let (tmp, h, data) = fixture(encrypted);
+        let key = h.backup.as_deref();
+        h.set(
+            "prefs",
+            &serde_json::to_string(&Prefs {
+                dedup: true,
+                ..Default::default()
+            })?,
+        )?;
+        fs::write(h.root.join("one.txt"), "hello")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        // Same content at a second path: no new object, only a marker.
+        fs::write(h.root.join("two.txt"), "hello")?;
+        let plan = h.scan("", "archive", "once", false, "")?;
+        assert_eq!(plan["reused"], 1, "{plan}");
+        h.scan("", "archive", "once", true, plan["token"].as_str().unwrap())?;
+        while h.work()? {}
+        let marker = h.version(2)?.marker;
+        assert!(!marker.is_empty());
+        let out = tmp.path().join(format!("reuse-{encrypted}"));
+        let report = rescue::restore_drive(&h.google, &pick("studio", None), &out, false, key)?;
+        assert!(report.contains("2 of 2 files"), "{report}");
+        assert_eq!(fs::read(out.join("archive/two.txt"))?, b"hello");
+        // A retry of the same upload never leaves a second marker.
+        let markers = || {
+            data.lock()
+                .unwrap()
+                .meta
+                .values()
+                .filter(|m| m["appProperties"]["jalantol"] == "ref-v1")
+                .count()
+        };
+        assert_eq!(markers(), 1);
+
+        // Files as they were before a change.
+        h.set("prefs", "{}")?;
+        let cutoff = data
+            .lock()
+            .unwrap()
+            .meta
+            .values()
+            .filter_map(|m| m["createdTime"].as_str().map(String::from))
+            .max()
+            .unwrap();
+        fs::write(h.root.join("one.txt"), "changed")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        let mut before = pick("studio", None);
+        before.before = Some(rescue::parse_before(&format!(
+            "{}Z",
+            cutoff.trim_end_matches('Z').to_owned() + "1"
+        ))?);
+        let old = tmp.path().join(format!("before-{encrypted}"));
+        let report = rescue::restore_drive(&h.google, &before, &old, false, key)?;
+        assert!(report.contains("versions uploaded from"), "{report}");
+        assert_eq!(fs::read(old.join("archive/one.txt"))?, b"hello");
+        let now = tmp.path().join(format!("now-{encrypted}"));
+        rescue::restore_drive(&h.google, &pick("studio", None), &now, false, key)?;
+        assert_eq!(fs::read(now.join("archive/one.txt"))?, b"changed");
+
+        // An object renamed in Drive is reported, never restored under its new name.
+        let newest = h.version(3)?.remote;
+        {
+            let mut s = data.lock().unwrap();
+            let m = s.meta.get_mut(&newest).unwrap();
+            m["name"] = json!(if encrypted {
+                "three.txt.jtenc"
+            } else {
+                "three.txt"
+            });
+        }
+        let renamed = rescue::restore_drive(
+            &h.google,
+            &pick("studio", None),
+            &tmp.path().join(format!("renamed-{encrypted}")),
+            false,
+            key,
+        );
+        let text = renamed.unwrap_err().to_string();
+        assert!(
+            text.contains("archive/three.txt: renamed or moved"),
+            "{text}"
+        );
+        assert!(
+            rescue::list(&h.google, &pick("studio", None))?.contains("(renamed or moved in Drive)")
+        );
+    }
+    assert!(rescue::parse_before("2026-12-20").is_ok());
+    assert!(rescue::parse_before("2026-12-20T08:00:00+07:00").is_ok());
+    assert!(rescue::parse_before("yesterday").is_err());
+    Ok(())
+}
+
+#[test]
+fn recovery_kits_are_kept_on_drive() -> Result<()> {
+    let (tmp, h, data) = fixture(true);
+    let key = [3u8; 32];
+    assert!(!h.kit_due()?);
+    fs::write(h.root.join("a.txt"), "one")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert!(h.kit_due()?);
+    h.kit_to_drive(&key)?;
+    assert!(!h.kit_due()?);
+    let status: Value = serde_json::from_str(&h.config("kit")?.unwrap())?;
+    assert!(status["drive"].is_i64(), "{status}");
+    let kits = rescue::kits(&h.google)?;
+    assert_eq!(kits.len(), 1);
+    assert_eq!(kits[0]["device"], "studio");
+    let local = h.restore.join(status["file"].as_str().unwrap());
+    let fetched = tmp.path().join("fetched.jtkit");
+    rescue::fetch_kit(&h.google, "studio", &fetched)?;
+    assert_eq!(fs::read(&fetched)?, fs::read(&local)?);
+    assert!(catalog::kit_summary(&fetched, &key)?["snapshots"][0]["files"] == 1);
+    assert!(rescue::fetch_kit(&h.google, "studio", &fetched).is_err());
+    assert!(rescue::fetch_kit(&h.google, "laptop", &tmp.path().join("x")).is_err());
+    // A kit exported by hand reaches Drive on the next pass.
+    h.kit(&key)?;
+    assert!(h.kit_due()?);
+    h.kit_to_drive(&key)?;
+    // Only the newest two stay: the two whose objects retention keeps.
+    for n in 0..2 {
+        fs::write(h.root.join(format!("more{n}.txt")), "x")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        h.kit_to_drive(&key)?;
+    }
+    let live = data
+        .lock()
+        .map(|s| {
+            s.meta
+                .iter()
+                .filter(|(id, m)| {
+                    m["appProperties"]["jalantol"] == "kit-v1" && !s.trashed.contains(id)
+                })
+                .count()
+        })
+        .unwrap();
+    assert_eq!(live, 2);
+    // A tampered kit on Drive is refused.
+    let newest = rescue::kits(&h.google)?;
+    let id = data
+        .lock()
+        .unwrap()
+        .meta
+        .iter()
+        .find(|(_, m)| m["name"] == newest[0]["name"])
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    data.lock().unwrap().files.get_mut(&id).unwrap()[10] ^= 1;
+    let err = rescue::fetch_kit(&h.google, "studio", &tmp.path().join("bad.jtkit"));
+    assert!(err.unwrap_err().to_string().contains("differs"));
+    Ok(())
+}
+
+#[test]
+fn devices_remember_their_backup_key_fingerprint() -> Result<()> {
+    let (_tmp, h, _data) = fixture(true);
+    let id = fs::read_to_string(h.dir.join("backup-key-id"))?;
+    assert_eq!(id, transfer::fingerprint(h.backup.as_deref().unwrap()));
+    let base = tempfile::tempdir()?;
+    fs::create_dir(base.path().join("studio"))?;
+    fs::write(base.path().join("studio/backup-key-id"), &id)?;
+    fs::create_dir(base.path().join("plain"))?;
+    fs::write(base.path().join("plain/backup-key-id"), "")?;
+    assert_eq!(super::device_keys(base.path()), vec![("studio".into(), id)]);
     Ok(())
 }
 

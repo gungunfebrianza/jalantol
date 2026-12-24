@@ -697,6 +697,10 @@ struct Supervisor {
     /// A sign-in or unlock helper in progress; it blocks other helpers and starts.
     busy: Option<&'static str>,
     helper: Option<Child>,
+    /// The last progress line a long helper printed, such as a restore's.
+    progress: String,
+    /// The person stopped the running restore.
+    cancelled: bool,
     quitting: bool,
     log: Log,
     share: Option<Sharing>,
@@ -810,26 +814,45 @@ fn run_capture(
         let _ = pipe.write_all(text.as_bytes());
         let _ = pipe.write_all(b"\n");
     }
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
+    // Keeps the first MiB of each stream and drains the rest, so a chatty
+    // helper never blocks on a full pipe. Each stderr line becomes progress.
+    let read = |pipe: Option<Box<dyn Read + Send>>, progress: Option<Shared>| {
         thread::spawn(move || {
-            let mut text = String::new();
-            if let Some(p) = pipe {
-                let _ = p.take(1 << 20).read_to_string(&mut text);
+            let mut kept = Vec::new();
+            let Some(pipe) = pipe else {
+                return String::new();
+            };
+            let mut lines = std::io::BufReader::new(pipe);
+            let mut line = Vec::new();
+            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                if let Some(state) = &progress {
+                    let text = String::from_utf8_lossy(&line).trim().to_owned();
+                    if !text.is_empty() {
+                        state.lock().unwrap().progress = text;
+                    }
+                }
+                if kept.len() < 1 << 20 {
+                    kept.extend_from_slice(&line[..line.len().min((1 << 20) - kept.len())]);
+                }
+                line.clear();
             }
-            text
+            String::from_utf8_lossy(&kept).into_owned()
         })
     };
+    state.lock().unwrap().progress.clear();
     let out = read(
         child
             .stdout
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        None,
     );
     let err = read(
         child
             .stderr
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        Some(state.clone()),
     );
     let status = wait_helper(state, child, limit)?;
     Ok(Output {
@@ -1185,9 +1208,12 @@ fn key_name(name: &str) -> Result<&'static str> {
 #[tauri::command]
 async fn keys_status(state: tauri::State<'_, Shared>) -> Result<String> {
     let shared = state.inner().clone();
+    // Every helper claims the one helper slot, so none can replace another's.
+    let busy = claim(&shared, "key check", false)?;
     let mut cmd = agent()?;
     cmd.args(["keys", "status"]);
     let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         run_capture(&shared, cmd, None, Duration::from_secs(120))
     })
     .await
@@ -1312,10 +1338,12 @@ async fn kit_summary(
         return Err("Choose a recovery kit file.".into());
     }
     let shared = state.inner().clone();
+    let busy = claim(&shared, "kit check", false)?;
     let mut cmd = agent()?;
     cmd.arg("unpack").arg(&kit).args(["--summary", "--json"]);
     with_keys(&mut cmd, &recovery, "");
     let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
         run_capture(&shared, cmd, None, Duration::from_secs(600))
     })
     .await
@@ -1354,6 +1382,7 @@ async fn restore_from_kit(
         .ok_or("Too many restored folders here")?;
     let shared = state.inner().clone();
     let busy = claim(&shared, "restore", false)?;
+    shared.lock().unwrap().cancelled = false;
     let mut cmd = agent()?;
     cmd.arg("restore-kit")
         .arg(&kit)
@@ -1367,11 +1396,95 @@ async fn restore_from_kit(
     })
     .await
     .map_err(error)??;
+    if std::mem::take(&mut state.lock().unwrap().cancelled) {
+        if output.exists() {
+            reveal(&output);
+        }
+        return Err(format!(
+            "Restore stopped. Files restored so far are in {}.",
+            output.display()
+        ));
+    }
     if !o.ok {
         return Err(o.failure("Restore failed. Check the keys and the Google account."));
     }
     reveal(&output);
     Ok(json!({"folder":output,"summary":o.out.trim()}))
+}
+/// The last progress line of the running restore, or nothing.
+#[tauri::command]
+fn restore_progress(state: tauri::State<'_, Shared>) -> String {
+    let s = state.lock().unwrap();
+    if s.busy == Some("restore") {
+        s.progress.clone()
+    } else {
+        String::new()
+    }
+}
+/// Stops the running restore. Files already verified stay where they are.
+#[tauri::command]
+fn cancel_restore(state: tauri::State<'_, Shared>) -> Result<()> {
+    let mut s = state.lock().unwrap();
+    if s.busy != Some("restore") {
+        return Err("No restore is running.".into());
+    }
+    s.cancelled = true;
+    if let Some(child) = s.helper.as_mut() {
+        let _ = child.kill();
+    }
+    Ok(())
+}
+/// Devices whose newest recovery kit is kept on Drive.
+#[tauri::command]
+async fn drive_kits(state: tauri::State<'_, Shared>) -> Result<Value> {
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "kit search", false)?;
+    let mut cmd = agent()?;
+    cmd.args(["fetch-kit", "--json"]);
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, None, Duration::from_secs(300))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Could not look for kits. Connect Google Drive in step 1 first."));
+    }
+    serde_json::from_str(o.out.trim()).map_err(|_| "Unexpected kit list".into())
+}
+/// Downloads a device's newest kit from Drive next to Jalantol's own data,
+/// and returns where it is, for the restore form.
+#[tauri::command]
+async fn fetch_drive_kit(state: tauri::State<'_, Shared>, device: String) -> Result<String> {
+    if device.is_empty()
+        || device.len() > 50
+        || !device
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid device name".into());
+    }
+    let folder = base()?.join("kits");
+    std::fs::create_dir_all(&folder).map_err(error)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(error)?
+        .as_secs();
+    let output = folder.join(format!("jalantol-{device}-from-drive-{stamp}.jtkit"));
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "kit download", false)?;
+    let mut cmd = agent()?;
+    cmd.args(["fetch-kit", "--device", &device]).arg(&output);
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, None, Duration::from_secs(3600))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Could not download the recovery kit."));
+    }
+    Ok(output.display().to_string())
 }
 /// Opens a folder in the file manager, best effort.
 fn reveal(folder: &Path) {
@@ -1734,6 +1847,10 @@ fn main() {
             save_kit,
             kit_summary,
             restore_from_kit,
+            restore_progress,
+            cancel_restore,
+            drive_kits,
+            fetch_drive_kit,
             start_drive,
             drive_request,
             unlock,

@@ -429,6 +429,27 @@ impl Hub {
         tx.execute("DELETE FROM damage WHERE remote=?1 AND NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(data,'$.remote')=?1)",[&previous])?;
         tx.commit()?;
         drop(db);
+        // The path now shares the replacement's object: leave a marker so
+        // `drive restore-drive` still finds it. Best effort, after the commit
+        // and outside the catalog lock; the catalog and kits are what
+        // restores rely on.
+        if j.marker.is_empty() {
+            j.marker = self.google.id()?;
+            self.db()
+                .execute("INSERT OR IGNORE INTO managed VALUES(?)", [&j.marker])?;
+            match j.create_marker(self) {
+                Ok(()) => {
+                    self.db().execute(
+                        "UPDATE jobs SET data=json_set(data,'$.marker',?) WHERE id=?",
+                        params![j.marker, old],
+                    )?;
+                }
+                Err(e) => self.log(
+                    "repair",
+                    &format!("No restore marker for {}: {e:#}", j.path),
+                ),
+            }
+        }
         self.log(
             "healed",
             &format!("Recovered version {old} from verified content. Refresh your recovery kit."),
@@ -503,6 +524,7 @@ impl Hub {
             j.session.clear();
             j.reservation = None;
             j.original_name = None;
+            j.marker.clear();
             j.done = 0;
             j.retries = 0;
             j.created = now();

@@ -412,12 +412,19 @@ impl Hub {
     }
     pub fn kit(&self, key: &[u8; 32]) -> Result<PathBuf> {
         let tag = hex::encode(auth::random::<16>()?);
-        // A readable local date, plus seconds so two exports never collide.
-        let out = self.restore.join(format!(
-            "jalantol-{}-{}.jtkit",
-            self.device,
-            chrono::Local::now().format("%Y-%m-%d-%H%M%S")
-        ));
+        // A readable local date to the second, and a counter for a second
+        // export within the same second.
+        let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
+        let out = (1..)
+            .map(|n| {
+                self.restore.join(if n == 1 {
+                    format!("jalantol-{}-{stamp}.jtkit", self.device)
+                } else {
+                    format!("jalantol-{}-{stamp}-{n}.jtkit", self.device)
+                })
+            })
+            .find(|p| !p.exists())
+            .context("no kit name left")?;
         let mut tmp = files::stage(&out)?;
         let newest: i64;
         tmp.write_all(b"JTK1")?;
@@ -769,6 +776,8 @@ pub fn restore_kit(
     fs::create_dir(output)?;
     let root = output.canonicalize()?;
     space(&root, total)?;
+    // A progress line on stderr every few seconds: the desktop app shows it.
+    let (mut done, mut bytes, mut shown) = (0u64, 0u64, std::time::Instant::now());
     while let Some(r) = rows.next()? {
         let j: Job = serde_json::from_str(&r.get::<_, String>(0)?)?;
         let path = files::resolve(&root, &j.path)?;
@@ -780,6 +789,16 @@ pub fn restore_kit(
         j.download(google, backup, &mut tmp)?;
         files::resolve(&root, &j.path)?;
         files::commit(tmp, &path, None)?;
+        done += 1;
+        bytes += j.size;
+        if shown.elapsed() >= std::time::Duration::from_secs(2) || done == n {
+            shown = std::time::Instant::now();
+            eprintln!(
+                "Restored {done} of {n} files ({} of {})",
+                crate::client::size(bytes),
+                crate::client::size(total)
+            );
+        }
     }
     println!("Restored and verified {n} files");
     Ok(())

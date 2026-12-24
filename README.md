@@ -101,12 +101,15 @@ flowchart LR
 
 The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuard tunnels, behind an access key. Nothing is uploaded to a third party unless you turn on Drive backups.
 
-### What's new in 0.8.1
+### What's new in 0.8.2
 
-- **Downloads for every platform:** Windows x64, macOS (Apple silicon), Linux x64 and Linux ARM64 for DGX Spark, each with a SHA-256 file.
-- **A hidden key prompt**, so the access key never shows on screen.
-- **A sync that says how it's going:** progress on big transfers, a closing line with size, time and speed, `RESUME` when it continues a partial download, and timestamps on every `--every` run.
-- **Clearer errors:** "nothing is listening" versus "cannot reach the host", and an `--every` loop that stops with advice when the host restarted with a new key.
+- **Backups you can prove:** a **Test restore** button with a pass or fail answer, freshness of your recovery kit at a glance, and a one-click monthly check.
+- **Keys without environment variables:** `drive keys set` seals the backup and recovery keys in the OS vault, and the desktop app shows the vault recovery code.
+- **A recovery kit that keeps itself current on Drive**, fetched on a new computer with `drive fetch-kit` or the desktop app's **Find on Drive**.
+- **Recovery without a kit:** `drive restore-drive` brings back the newest copy of every file, or the files as they were before a date.
+- **A restore wizard in the desktop app**, with progress and a Stop button.
+
+0.8.1 brought downloads for every platform, a hidden key prompt and sync progress.
 
 See the [changelog](CHANGELOG.md) for every release.
 
@@ -150,7 +153,7 @@ Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choo
 
 ## Google Drive
 
-**[Jalantol 0.8.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.8.0)** adds folder sharing from the desktop app, a stricter catalog check and safer shares; 0.7.0 added the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.0/Jalantol-0.8.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-080) before replacing an existing installation: 0.8.0 upgrades the catalog in place. See the [changelog](CHANGELOG.md).
+**Jalantol 0.8.2** makes recovery provable: test restores, keys in the vault, recovery kits kept on Drive and restores that need no kit; 0.8.0 added folder sharing from the desktop app. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/latest), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-080) before replacing an existing installation: 0.8.0 upgrades the catalog in place. See the [changelog](CHANGELOG.md).
 
 Open **Recovery → Test restore** to restore one small file end to end, or **Verify contents** to check a batch of downloads. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 
@@ -183,7 +186,8 @@ The agent protects its own catalog:
 - **Catalog backups.** After each new complete snapshot, it keeps up to three verified, encrypted copies (`catalog.bak-0.jtdb` to `catalog.bak-2.jtdb`) in the agent's data folder. It makes at most one copy an hour.
 - **Recovery code.** When the local vault key is first created, the agent prints it as a recovery code, and the desktop app shows it after the first Google connection. Store that code offline. `jalantol drive unlock --show-recovery-code` shows it again after a local sign-in check.
 - **Keys without environment variables.** `jalantol drive keys set backup` and `set recovery` seal the keys with the same vault, so scheduled and sign-in launches can encrypt and export kits. Keep a copy in your password manager.
-- **Recovery without a kit.** `jalantol drive restore-drive --device NAME DIR` restores and verifies the newest copy of every file a device uploaded, straight from Drive.
+- **Recovery without a kit.** `jalantol drive restore-drive --device NAME DIR` restores and verifies the newest copy of every file a device uploaded, straight from Drive. Add `--before DATE` for the files as they were before then, `--list` to look first, `--resume` to continue.
+- **Kits on Drive.** With **Keep a recovery kit on Drive** on, each device keeps its newest two kits in `Jalantol/Recovery kits`, encrypted with the recovery key. `jalantol drive fetch-kit` gets one on a new computer.
 - **Upgrades.** Older catalogs are upgraded in place in one transaction. A catalog from a newer release is refused.
 - **Upload faults.** Temporary Drive errors back off for up to 30 minutes. One that keeps failing for a day, over 24 attempts, while other uploads still verify goes to review with its last error. If Drive holds a copy with the wrong checksum, the agent discards that copy and uploads the file again, up to three times.
 - **Resumable encryption.** Encrypted blocks use a nonce derived from the block's content, its Drive file and its position, so an interrupted upload resumes without downloading what Drive already holds. Two blocks look identical only when they are the same bytes at the same position of the same Drive file.

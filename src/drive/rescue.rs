@@ -1,20 +1,33 @@
 //! Restoring straight from Google Drive when neither the catalog nor a recovery
-//! kit is left. Every object Jalantol uploads carries its kind and plaintext
-//! length, and encrypted frames are bound to the object's Drive ID, so each
-//! file can be checked without the catalog: encrypted ones by their
-//! authenticated frames, plain ones by Drive's SHA-256.
+//! kit is left. Every object Jalantol uploads carries its kind, plaintext
+//! length and the path it was uploaded for, and encrypted frames are bound to
+//! the object's Drive ID, so each file can be checked without the catalog:
+//! encrypted ones by their authenticated frames, plain ones by SHA-256. A path
+//! that reused another path's object has a small `.jtref` marker instead.
 use super::{
     transfer::{CHUNK, OVERHEAD},
     *,
 };
 use crate::files;
+use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 const FOLDER: &str = "application/vnd.google-apps.folder";
+/// Where agents keep copies of their recovery kits, beside the device folders.
+/// Device names never contain spaces, so this cannot be a device's folder.
+pub const KITS: &str = "Jalantol/Recovery kits";
+/// Downloads at once. Each holds at most one 8 MiB frame in memory.
+const WORKERS: usize = 4;
 
+#[derive(Clone)]
 struct Found {
-    id: String,
+    /// The object whose bytes are this file: a `.jtref` marker names another.
+    object: String,
     rel: String,
     encrypted: bool,
     /// Plaintext bytes, as recorded at upload.
@@ -25,7 +38,41 @@ struct Found {
     checksum: Option<String>,
     /// The plaintext SHA-256 recorded at upload (plain files since 0.8.2).
     original: Option<String>,
-    created: String,
+    created: DateTime<Utc>,
+    /// Drive name or folder no longer match the path recorded at upload.
+    moved: bool,
+}
+
+/// What a device left on Drive, newest version per path.
+struct Inventory {
+    top: String,
+    newest: BTreeMap<String, Found>,
+    older: u64,
+    later: u64,
+    other: u64,
+}
+
+/// Which versions to look at.
+pub struct Pick<'a> {
+    pub device: &'a str,
+    pub dest: Option<&'a str>,
+    /// Only versions uploaded before this time.
+    pub before: Option<DateTime<Utc>>,
+}
+
+/// `--before`: a day (local midnight) or an RFC 3339 time.
+pub fn parse_before(text: &str) -> Result<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc3339(text) {
+        return Ok(t.with_timezone(&Utc));
+    }
+    let day = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .context("give a date like 2026-12-20, or a time like 2026-12-20T08:00:00+07:00")?;
+    let midnight = day.and_hms_opt(0, 0, 0).context("bad date")?;
+    Ok(midnight
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .context("that local time does not exist")?
+        .with_timezone(&Utc))
 }
 
 /// Drive bytes for `length` plaintext bytes, as uploads lay them out.
@@ -41,16 +88,21 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
 }
 
-pub fn restore_drive(
-    google: &google::Google,
-    device: &str,
-    dest: Option<&str>,
-    output: &Path,
-    backup: Option<&[u8; 32]>,
-) -> Result<String> {
-    ensure!(!output.try_exists()?, "choose a new output folder");
-    let mut top = format!("Jalantol/{device}");
-    if let Some(d) = dest {
+fn kind(props: &Value) -> Option<bool> {
+    match props["jalantol"].as_str() {
+        Some("plain-v1") => Some(false),
+        Some("encrypted-v1" | "encrypted-v2") => Some(true),
+        _ => None,
+    }
+}
+
+fn number(v: &Value) -> Option<u64> {
+    v.as_str().and_then(|n| n.parse().ok())
+}
+
+fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
+    let mut top = format!("Jalantol/{}", pick.device);
+    if let Some(d) = pick.dest {
         ensure!(
             plain_name(d),
             "give one destination folder name, e.g. Archive"
@@ -60,15 +112,22 @@ pub fn restore_drive(
     let start = google
         .find_folder(&top)?
         .with_context(|| format!("no {top} folder made by Jalantol in this Drive account"))?;
-    let mut newest: BTreeMap<String, Found> = BTreeMap::new();
-    let (mut older, mut other) = (0u64, 0u64);
-    let mut stack = vec![(start, dest.unwrap_or_default().to_owned())];
+    let mut inv = Inventory {
+        top,
+        newest: BTreeMap::new(),
+        older: 0,
+        later: 0,
+        other: 0,
+    };
+    // Objects named by `.jtref` markers, looked up once each.
+    let mut targets: BTreeMap<String, Option<Value>> = BTreeMap::new();
+    let mut stack = vec![(start, pick.dest.unwrap_or_default().to_owned())];
     while let Some((folder, prefix)) = stack.pop() {
         for item in google.children(&folder)? {
             let name = item["name"].as_str().unwrap_or_default();
             let id = item["id"].as_str().unwrap_or_default();
             if !plain_name(name) || !google::valid_id(id) {
-                other += 1;
+                inv.other += 1;
                 continue;
             }
             let rel = if prefix.is_empty() {
@@ -81,110 +140,271 @@ pub fn restore_drive(
                 continue;
             }
             let props = &item["appProperties"];
-            let encrypted = match props["jalantol"].as_str() {
-                Some("plain-v1") => false,
-                Some("encrypted-v1" | "encrypted-v2") => true,
-                _ => {
-                    other += 1;
+            let created = item["createdTime"]
+                .as_str()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&Utc));
+            let Some(created) = created else {
+                inv.other += 1;
+                continue;
+            };
+            let found = if props["jalantol"] == "ref-v1" {
+                let (Some(rel), Some(target), Some(length)) = (
+                    rel.strip_suffix(".jtref"),
+                    props["target"].as_str().filter(|t| google::valid_id(t)),
+                    number(&props["length"]),
+                ) else {
+                    inv.other += 1;
+                    continue;
+                };
+                if !targets.contains_key(target) {
+                    targets.insert(target.to_owned(), google.meta(target)?);
+                }
+                // A shared object since moved to the Trash: that version is gone.
+                let Some(meta) = targets[target].as_ref().filter(|m| m["trashed"] != true) else {
+                    inv.other += 1;
+                    continue;
+                };
+                let (Some(encrypted), Some(size)) =
+                    (kind(&meta["appProperties"]), number(&meta["size"]))
+                else {
+                    inv.other += 1;
+                    continue;
+                };
+                if number(&meta["appProperties"]["length"]) != Some(length) {
+                    inv.other += 1;
                     continue;
                 }
-            };
-            let rel = if encrypted {
-                match rel.strip_suffix(".jtenc") {
-                    Some(r) => r.to_owned(),
-                    None => {
-                        other += 1;
-                        continue;
-                    }
+                Found {
+                    object: target.to_owned(),
+                    rel: rel.to_owned(),
+                    encrypted,
+                    length,
+                    size,
+                    checksum: meta["sha256Checksum"].as_str().map(String::from),
+                    original: meta["appProperties"]["sha256"].as_str().map(String::from),
+                    created,
+                    moved: false,
                 }
             } else {
-                rel
+                let Some(encrypted) = kind(props) else {
+                    inv.other += 1;
+                    continue;
+                };
+                let rel = if encrypted {
+                    match rel.strip_suffix(".jtenc") {
+                        Some(r) => r.to_owned(),
+                        None => {
+                            inv.other += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    rel
+                };
+                let (Some(length), Some(size)) = (number(&props["length"]), number(&item["size"]))
+                else {
+                    inv.other += 1;
+                    continue;
+                };
+                Found {
+                    object: id.to_owned(),
+                    rel,
+                    encrypted,
+                    length,
+                    size,
+                    checksum: item["sha256Checksum"].as_str().map(String::from),
+                    original: props["sha256"].as_str().map(String::from),
+                    created,
+                    moved: false,
+                }
             };
-            let (Some(length), Some(size)) = (
-                props["length"].as_str().and_then(|n| n.parse().ok()),
-                item["size"].as_str().and_then(|n| n.parse().ok()),
-            ) else {
-                other += 1;
-                continue;
-            };
-            if files::validate(&rel).is_err() {
-                other += 1;
+            let mut found = found;
+            if files::validate(&found.rel).is_err() {
+                inv.other += 1;
                 continue;
             }
-            let found = Found {
-                id: id.to_owned(),
-                rel: rel.clone(),
-                encrypted,
-                length,
-                size,
-                checksum: item["sha256Checksum"].as_str().map(String::from),
-                original: props["sha256"].as_str().map(String::from),
-                created: item["createdTime"].as_str().unwrap_or_default().to_owned(),
-            };
+            // Uploads since 0.8.2 record their path. Objects without it predate that.
+            if let Some(tag) = props["path"].as_str() {
+                found.moved = tag != hex::encode(Sha256::digest(&found.rel));
+            }
+            if pick.before.is_some_and(|b| found.created >= b) {
+                inv.later += 1;
+                continue;
+            }
             // Each new version is a new object beside the old ones: keep the newest.
-            match newest.get(&rel) {
-                Some(f) if (&f.created, &f.id) >= (&found.created, &found.id) => older += 1,
+            match inv.newest.get(&found.rel) {
+                Some(f) if (f.created, &f.object) >= (found.created, &found.object) => {
+                    inv.older += 1
+                }
                 Some(_) => {
-                    older += 1;
-                    newest.insert(rel, found);
+                    inv.older += 1;
+                    inv.newest.insert(found.rel.clone(), found);
                 }
                 None => {
-                    newest.insert(rel, found);
+                    inv.newest.insert(found.rel.clone(), found);
                 }
             }
         }
     }
-    ensure!(!newest.is_empty(), "no Jalantol backups found under {top}");
-    let key = if newest.values().any(|f| f.encrypted) {
+    Ok(inv)
+}
+
+fn date(t: &DateTime<Utc>) -> String {
+    t.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// `--list`: what a restore would bring back, without downloading anything.
+pub fn list(google: &google::Google, pick: &Pick) -> Result<String> {
+    let inv = scan(google, pick)?;
+    ensure!(
+        !inv.newest.is_empty(),
+        "no Jalantol backups found under {}",
+        inv.top
+    );
+    let mut out = String::from("Uploaded          Encrypted        Size  Path\n");
+    for f in inv.newest.values() {
+        out.push_str(&format!(
+            "{}  {:<9}  {:>10}  {}{}\n",
+            date(&f.created),
+            if f.encrypted { "yes" } else { "no" },
+            crate::client::size(f.length),
+            f.rel,
+            if f.moved {
+                "  (renamed or moved in Drive)"
+            } else {
+                ""
+            }
+        ));
+    }
+    out.push_str(&format!(
+        "{} files, {}",
+        inv.newest.len(),
+        crate::client::size(inv.newest.values().map(|f| f.length).sum())
+    ));
+    out.push_str(&notes(&inv, pick));
+    Ok(out)
+}
+
+fn notes(inv: &Inventory, pick: &Pick) -> String {
+    let mut out = String::new();
+    if inv.older > 0 {
+        out.push_str(&format!(
+            "\n{} older versions left on Drive: a recovery kit restores those",
+            inv.older
+        ));
+    }
+    if let Some(b) = pick.before.filter(|_| inv.later > 0) {
+        out.push_str(&format!(
+            "\n{} versions uploaded from {} on left out",
+            inv.later,
+            date(&b)
+        ));
+    }
+    if inv.other > 0 {
+        out.push_str(&format!("\n{} other items skipped", inv.other));
+    }
+    out
+}
+
+pub fn restore_drive(
+    google: &google::Google,
+    pick: &Pick,
+    output: &Path,
+    resume: bool,
+    backup: Option<&[u8; 32]>,
+) -> Result<String> {
+    if output.try_exists()? {
+        ensure!(
+            resume,
+            "choose a new output folder, or add --resume to continue an earlier restore into it"
+        );
+        ensure!(output.is_dir(), "{} is not a folder", output.display());
+    }
+    let inv = scan(google, pick)?;
+    ensure!(
+        !inv.newest.is_empty(),
+        "no Jalantol backups found under {}",
+        inv.top
+    );
+    let key = if inv.newest.values().any(|f| f.encrypted && !f.moved) {
         Some(backup.context(
             "these backups are encrypted: set JALANTOL_BACKUP_KEY or run jalantol drive keys set backup",
         )?)
     } else {
         None
     };
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    fs::create_dir(output)?;
+    fs::create_dir_all(output)?;
     let root = output.canonicalize()?;
-    catalog::space(&root, newest.values().map(|f| f.length).sum())?;
-    let total = newest.len();
-    let mut failed = vec![];
-    for (n, f) in newest.values().enumerate() {
-        let result = (|| -> Result<()> {
-            let path = files::resolve(&root, &f.rel)?;
-            let mut tmp = files::stage(&path)?;
-            ensure!(
-                tmp.path().canonicalize()?.starts_with(&root),
-                "unsafe restore folder"
-            );
-            fetch(google, f, key, &mut tmp)?;
-            files::commit(tmp, &path, None)
-        })();
-        if let Err(e) = result {
-            failed.push(format!("{}: {e:#}", f.rel));
-        }
-        if (n + 1) % 100 == 0 {
-            eprintln!("{} of {total} files checked", n + 1);
+    // Files are committed only once they are verified, so one already in
+    // place with the recorded length came from an earlier, interrupted run.
+    let mut todo = vec![];
+    let mut there = 0usize;
+    for f in inv.newest.values() {
+        let path = files::resolve(&root, &f.rel)?;
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && m.len() == f.length => there += 1,
+            _ => todo.push(f.clone()),
         }
     }
+    catalog::space(&root, todo.iter().map(|f| f.length).sum())?;
+    let total = inv.newest.len();
+    let failed = std::sync::Mutex::new(vec![]);
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..WORKERS.min(todo.len()) {
+            s.spawn(|| {
+                while let Some(f) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Err(e) = restore_one(google, &root, f, key) {
+                        failed.lock().unwrap().push(format!("{}: {e:#}", f.rel));
+                    }
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % 100 == 0 {
+                        eprintln!("{} of {} files checked", n + there, total);
+                    }
+                }
+            });
+        }
+    });
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
     let mut report = format!(
         "Restored and verified {} of {total} files into {}",
         total - failed.len(),
         crate::server::shown(&root)
     );
-    if older > 0 {
+    if there > 0 {
         report.push_str(&format!(
-            "\n{older} older versions left on Drive: a recovery kit restores those"
+            " ({there} were already there from an earlier run)"
         ));
     }
-    if other > 0 {
-        report.push_str(&format!("\n{other} other items skipped"));
-    }
+    report.push_str(&notes(&inv, pick));
     if !failed.is_empty() {
         bail!("{report}\nFailed:\n  {}", failed.join("\n  "));
     }
     Ok(report)
+}
+
+fn restore_one(
+    google: &google::Google,
+    root: &Path,
+    f: &Found,
+    key: Option<&[u8; 32]>,
+) -> Result<()> {
+    ensure!(
+        !f.moved,
+        "renamed or moved in Drive after upload; a recovery kit restores it by its recorded path"
+    );
+    let path = files::resolve(root, &f.rel)?;
+    let mut tmp = files::stage(&path)?;
+    ensure!(
+        tmp.path().canonicalize()?.starts_with(root),
+        "unsafe restore folder"
+    );
+    fetch(google, f, key, &mut tmp)?;
+    files::commit(tmp, &path, None)
 }
 
 /// Downloads one object and checks it without the catalog.
@@ -209,16 +429,19 @@ fn fetch(
     while first < frames {
         let last = (first + 16).min(frames);
         let mut stream =
-            google.download_range(&f.id, first * CHUNK, (last * CHUNK).min(f.size), f.size)?;
+            google.download_range(&f.object, first * CHUNK, (last * CHUNK).min(f.size), f.size)?;
         for i in first..last {
             buf.resize((f.size - i * CHUNK).min(CHUNK) as usize, 0);
             stream.read_exact(&mut buf)?;
             hash.update(&buf);
             if f.encrypted {
                 let key = key.context("backup key required")?;
-                let plain =
-                    auth::unseal(key, &buf, &format!("jalantol-v1/{}/{i}/{}", f.id, f.length))
-                        .context("wrong backup key, or the object was changed")?;
+                let plain = auth::unseal(
+                    key,
+                    &buf,
+                    &format!("jalantol-v1/{}/{i}/{}", f.object, f.length),
+                )
+                .context("wrong backup key, or the object was changed")?;
                 written += plain.len() as u64;
                 out.write_all(&plain)?;
             } else {
@@ -250,4 +473,216 @@ fn fetch(
         );
     }
     Ok(())
+}
+
+/// The newest recovery kit each device keeps on Drive.
+pub fn kits(google: &google::Google) -> Result<Vec<Value>> {
+    let Some(folder) = google.find_folder(KITS)? else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![];
+    for device in google.children(&folder)? {
+        let (Some(name), Some(id)) = (device["name"].as_str(), device["id"].as_str()) else {
+            continue;
+        };
+        if device["mimeType"] != FOLDER || validate_device(name).is_err() || !google::valid_id(id) {
+            continue;
+        }
+        if let Some(kit) = newest_kit(google, id)? {
+            out.push(json!({"device":name,"name":kit["name"],"at":kit["createdTime"],"size":kit["size"]}));
+        }
+    }
+    Ok(out)
+}
+
+fn kit_objects(google: &google::Google, folder: &str) -> Result<Vec<Value>> {
+    let mut kits: Vec<Value> = google
+        .children(folder)?
+        .into_iter()
+        .filter(|k| {
+            k["appProperties"]["jalantol"] == "kit-v1"
+                && k["name"].as_str().is_some_and(|n| n.ends_with(".jtkit"))
+                && k["id"].as_str().is_some_and(google::valid_id)
+        })
+        .collect();
+    // Newest first.
+    kits.sort_by(|a, b| {
+        (b["createdTime"].as_str(), b["id"].as_str())
+            .cmp(&(a["createdTime"].as_str(), a["id"].as_str()))
+    });
+    Ok(kits)
+}
+
+fn newest_kit(google: &google::Google, folder: &str) -> Result<Option<Value>> {
+    Ok(kit_objects(google, folder)?.into_iter().next())
+}
+
+/// `drive fetch-kit`: downloads a device's newest kit from Drive to `output`,
+/// checked against the SHA-256 recorded when it was uploaded.
+pub fn fetch_kit(google: &google::Google, device: &str, output: &Path) -> Result<String> {
+    validate_device(device)?;
+    ensure!(!output.try_exists()?, "choose a new file name for the kit");
+    let folder = google
+        .find_folder(&format!("{KITS}/{device}"))?
+        .with_context(|| format!("no recovery kit of {device} on Drive. Turn on \"Keep a recovery kit on Drive\" on that device"))?;
+    let kit = newest_kit(google, &folder)?
+        .with_context(|| format!("no recovery kit of {device} on Drive"))?;
+    let id = kit["id"].as_str().unwrap_or_default();
+    let size = number(&kit["size"]).context("kit size unknown")?;
+    let want = kit["appProperties"]["sha256"]
+        .as_str()
+        .context("kit checksum missing")?;
+    let mut tmp = files::stage(output)?;
+    let mut hash = Sha256::new();
+    let mut start = 0;
+    while start < size {
+        let end = (start + 16 * CHUNK).min(size);
+        let mut stream = google.download_range(id, start, end, size)?;
+        let mut buf = vec![0; (end - start) as usize];
+        stream.read_exact(&mut buf)?;
+        hash.update(&buf);
+        tmp.write_all(&buf)?;
+        start = end;
+    }
+    ensure!(
+        hex::encode(hash.finalize()) == want,
+        "the kit on Drive differs from the one uploaded"
+    );
+    files::commit(tmp, output, None)?;
+    Ok(format!(
+        "Saved {} ({}, uploaded {}) as {}",
+        kit["name"].as_str().unwrap_or_default(),
+        crate::client::size(size),
+        kit["createdTime"].as_str().unwrap_or_default(),
+        output.display()
+    ))
+}
+
+impl Hub {
+    /// Copies an exported kit to `Jalantol/Recovery kits/<device>` and keeps the
+    /// newest two there: the two kits whose objects retention keeps pinned.
+    pub(super) fn upload_kit(&self, file: &Path) -> Result<()> {
+        // Hashed first, then sent in frames: a large catalog never sits in memory.
+        let mut source = fs::File::open(file)?;
+        let mut hash = Sha256::new();
+        let total = std::io::copy(&mut source, &mut hash)?;
+        let name = file
+            .file_name()
+            .context("kit name")?
+            .to_string_lossy()
+            .into_owned();
+        let folder = self.google.folder(&format!("{KITS}/{}", self.device))?;
+        let body = json!({"id":self.google.id()?,"name":name,"parents":[folder],
+            "mimeType":"application/octet-stream","appProperties":{"catalog":self.catalog_tag()?,
+            "jalantol":"kit-v1","sha256":hex::encode(hash.finalize())}});
+        let read = |source: &mut fs::File, from: u64, len: u64| -> Result<Vec<u8>> {
+            use std::io::{Seek, SeekFrom};
+            source.seek(SeekFrom::Start(from))?;
+            let mut buf = vec![0; len as usize];
+            source.read_exact(&mut buf)?;
+            Ok(buf)
+        };
+        let m = if total <= transfer::SMALL {
+            self.google
+                .upload_small(&body, read(&mut source, 0, total)?)?
+        } else {
+            let session = self.google.begin(&body, total)?;
+            let mut offset = 0;
+            loop {
+                let end = (offset + CHUNK).min(total);
+                match self.google.put(
+                    &session,
+                    offset,
+                    total,
+                    read(&mut source, offset, end - offset)?,
+                )? {
+                    google::Ack::Complete(m) => break m,
+                    google::Ack::Offset(o) if o > offset => offset = o,
+                    google::Ack::Offset(_) => bail!("Drive did not accept the kit"),
+                    google::Ack::Expired => bail!("kit upload expired"),
+                }
+            }
+        };
+        ensure!(
+            number(&m["size"]) == Some(total),
+            "Drive did not store the whole kit"
+        );
+        for old in kit_objects(&self.google, &folder)?.iter().skip(2) {
+            if old["appProperties"]["catalog"] == self.catalog_tag()?.as_str() {
+                self.google
+                    .move_to_trash(old["id"].as_str().unwrap_or_default())?;
+            }
+        }
+        let mut kit: Value = serde_json::from_str(&self.config("kit")?.unwrap_or_default())
+            .unwrap_or_else(|_| json!({}));
+        if kit["file"] == name.as_str() {
+            kit["drive"] = json!(now());
+            self.set("kit", &kit.to_string())?;
+        }
+        self.log("recovery", "Recovery kit copied to Drive");
+        Ok(())
+    }
+
+    /// Runs `work` on its own thread unless a kit job is already running.
+    pub(super) fn kit_in_background(self: &Arc<Self>, work: fn(&Hub) -> Result<()>) {
+        use std::sync::atomic::Ordering::{AcqRel, Release};
+        if self.runtime.kit_active.swap(true, AcqRel) {
+            return;
+        }
+        let h = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = work(&h) {
+                h.log("recovery kit failed", &format!("{e:#}"));
+            }
+            h.runtime.kit_active.store(false, Release);
+        });
+    }
+
+    /// An automatic kit is due when a snapshot is newer than the last kit,
+    /// and the last one is at least an hour old.
+    pub(super) fn kit_due(&self) -> Result<bool> {
+        let kit: Value = serde_json::from_str(&self.config("kit")?.unwrap_or_default())
+            .unwrap_or_else(|_| json!({}));
+        let newest: i64 =
+            self.db()
+                .query_row("SELECT coalesce(max(id),0) FROM ready_snapshots", [], |r| {
+                    r.get(0)
+                })?;
+        let covered = kit["snapshot"].as_i64().unwrap_or(0) >= newest;
+        let copied = kit["drive"].as_i64().is_some();
+        let hour = kit["at"].as_i64().unwrap_or(0) <= now() - 3600;
+        Ok(newest > 0 && if covered { !copied } else { hour })
+    }
+
+    /// Exports a kit and copies it to Drive, with the recovery key this device has.
+    pub(super) fn auto_kit(&self) -> Result<()> {
+        let base = self.dir.parent().context("Missing data folder")?;
+        let key = auth::key_or_stored(base, "JALANTOL_RECOVERY_KEY", || Ok(self.vault.clone()))?
+            .context("Keeping a recovery kit on Drive needs the recovery key: run jalantol drive keys set recovery")?;
+        self.kit_to_drive(&key)
+    }
+
+    /// Copies the current kit to Drive, exporting a new one first if a newer
+    /// snapshot is not in it yet.
+    pub(super) fn kit_to_drive(&self, key: &[u8; 32]) -> Result<()> {
+        let kit: Value = serde_json::from_str(&self.config("kit")?.unwrap_or_default())
+            .unwrap_or_else(|_| json!({}));
+        let newest: i64 =
+            self.db()
+                .query_row("SELECT coalesce(max(id),0) FROM ready_snapshots", [], |r| {
+                    r.get(0)
+                })?;
+        // The last kit is current but never reached Drive: copy that one.
+        if let Some(file) = kit["file"]
+            .as_str()
+            .filter(|_| kit["snapshot"].as_i64() >= Some(newest))
+        {
+            let path = self.restore.join(file);
+            if path.is_file() {
+                return self.upload_kit(&path);
+            }
+        }
+        let file = self.kit(key)?;
+        self.upload_kit(&file)
+    }
 }

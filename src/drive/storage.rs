@@ -134,6 +134,7 @@ impl Hub {
         let mut copy = j.clone();
         copy.remote = c.remote;
         copy.original_name = Some(c.name);
+        copy.marker.clear();
         copy.parent = c.parent;
         copy.checksum = c.checksum;
         if self

@@ -90,7 +90,9 @@ impl Google {
             ids: Mutex::default(),
         })
     }
-    #[cfg(test)]
+    /// A client for a local fake Drive: unit tests, and end-to-end tests of
+    /// debug builds. Release builds never contain it.
+    #[cfg(any(test, debug_assertions))]
     pub fn fake(base: String) -> Self {
         Self {
             http: auth::http().unwrap(),

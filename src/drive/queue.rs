@@ -980,6 +980,7 @@ impl Hub {
             let _ = h.runtime.bridge.scheduler.set(thread::current());
             let mut refresh = 0;
             let mut next_audit = 0;
+            let mut next_kit = 0;
             let mut next_review = 0;
             let mut maintenance = 0;
             loop {
@@ -1066,6 +1067,10 @@ impl Hub {
                                 h.set("sample", &month)?;
                             }
                         }
+                    }
+                    if p.autokit && next_kit <= now() && h.kit_due()? {
+                        next_kit = now() + 600;
+                        h.kit_in_background(Hub::auto_kit);
                     }
                     h.schedules()
                 })();

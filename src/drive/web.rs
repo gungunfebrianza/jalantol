@@ -133,7 +133,7 @@ impl Hub {
                     [k["snapshot"].as_i64().unwrap_or(0)],
                     |r| r.get(0),
                 )?;
-                json!({"at":k["at"],"file":k["file"],"newer":newer})
+                json!({"at":k["at"],"file":k["file"],"newer":newer,"drive":k["drive"]})
             }
             None => {
                 json!({"at":null,"file":null,"newer":db.query_row("SELECT count(*) FROM ready_snapshots",[],|r|r.get::<_,i64>(0))?})
@@ -369,6 +369,8 @@ impl Hub {
                 let previous = self.prefs()?;
                 if (p.heal && !previous.heal)
                     || (p.dedup && !previous.dedup)
+                    // Turning it on authorizes every future kit export.
+                    || (p.autokit && !previous.autokit)
                     || p.idle_minutes > previous.idle_minutes
                 {
                     self.step_up("settings")?;

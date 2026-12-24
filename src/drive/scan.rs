@@ -450,6 +450,7 @@ impl Hub {
                                 done: 0,
                                 checksum: String::new(),
                                 original_name: None,
+                                marker: String::new(),
                                 reservation: None,
                                 retries: 0,
                                 retry_since: 0,

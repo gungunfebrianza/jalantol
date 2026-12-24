@@ -177,9 +177,11 @@ There is no password reset for encrypted files. Test recovery before a large tra
 
 **Recovery → Test restore** restores one small verified file end to end and reports the result; a successful folder or file restore to the same device also counts. **Backup health** shows the last proven restore, whether monthly test restores are on, and how old the latest recovery kit is.
 
-For a portable catalog, generate a fresh key with `drive keygen`, keep a copy safely and store it with `drive keys set recovery` on the source (or set `JALANTOL_RECOVERY_KEY` and restart the agent). Choose **Recovery → Export recovery kit**. The kit is written to the restore folder as `jalantol-DEVICE-YYYY-MM-DD-HHMMSS.jtkit`; **Download a copy** saves it elsewhere from the browser or the desktop app. Copy it to independent storage. **Backup health** turns the kit line yellow when newer snapshots are missing from it; export again then. The kit contains version metadata and Drive IDs. It omits file contents, OAuth credentials, active sessions and secret keys.
+For a portable catalog, generate a fresh key with `drive keygen`, keep a copy safely and store it with `drive keys set recovery` on the source (or set `JALANTOL_RECOVERY_KEY` and restart the agent). Choose **Recovery → Export recovery kit**. The kit is written to the restore folder as `jalantol-DEVICE-YYYY-MM-DD-HHMMSS.jtkit`; **Download a copy** saves it elsewhere from the browser or the desktop app. Copy it to independent storage. **Backup health** turns the kit line yellow when newer snapshots are missing from it; export again then.
 
-On a replacement machine sign into the same Google account and OAuth application. Supply the recovery key and, for encrypted content, the original backup key, stored or in the environment. Choose a new destination. The desktop app offers the same restore under **Restore from a recovery kit (new computer)**: choose the kit, list its snapshots, pick one and a folder. The example numbers below must match your kit.
+Turn on **Keep a recovery kit on Drive** (in Backup health or Upload settings) to have the agent export a kit after new snapshots, at most once an hour, and copy it to `My Drive / Jalantol / Recovery kits / DEVICE`. The newest two stay there; older ones go to the Drive Trash. The kit is encrypted with the recovery key, so keep that key off Drive and off the computer. Turning it on asks for a local sign-in, like a manual export. On a new computer, `./jalantol drive fetch-kit` lists the devices with a kit on Drive and `./jalantol drive fetch-kit --device studio ./studio.jtkit` downloads the newest one, checked against the SHA-256 recorded at upload. The desktop wizard's **Find on Drive** does the same. The kit contains version metadata and Drive IDs. It omits file contents, OAuth credentials, active sessions and secret keys.
+
+On a replacement machine sign into the same Google account and OAuth application. Supply the recovery key and, for encrypted content, the original backup key, stored or in the environment. Choose a new destination. The desktop app offers the same restore under **Restore from a recovery kit (new computer)**: choose the kit (or **Find on Drive**), list its snapshots, pick one and a folder. It shows progress, and **Stop restore** ends it; files already verified stay in the new folder. The example numbers below must match your kit.
 
 ```sh
 # Lists the kit's snapshots offline; add --json for scripts.
@@ -192,12 +194,19 @@ On a replacement machine sign into the same Google account and OAuth application
 ./jalantol drive unpack archive.jtkit inventory.jsonl
 ```
 
-Without a kit, sign in and restore the newest copy of every file a device uploaded straight from Drive. It needs no catalog, verifies every file and reports how many older versions it left behind; only a kit restores those.
+Without a kit, sign in and restore the newest copy of every file a device uploaded straight from Drive. It needs no catalog, verifies every file and reports how many older versions it left behind; a kit restores any snapshot, `--before` the files as they were before a time.
 
 ```sh
+./jalantol drive restore-drive --device studio --list
 ./jalantol drive restore-drive --device studio ./recovered-latest
 ./jalantol drive restore-drive --device studio --dest Archive ./recovered-archive
+# The files as they were before a day (local midnight) or an RFC 3339 time.
+./jalantol drive restore-drive --device studio --before 2026-12-20 ./before-the-20th
+# After an interruption, continue into the same folder.
+./jalantol drive restore-drive --device studio --resume ./recovered-latest
 ```
+
+Every upload records the path it was made for, so an object renamed or moved in the Drive website is listed as failed rather than restored under its new name. A path that reuses another path's object leaves a zero-byte `.jtref` marker in its own folder; keep those markers. Objects uploaded before 0.8.2 carry no path record and are restored by their current name.
 
 The vault recovery code reopens the local catalog and Google sign-in if the OS keyring is reset. The desktop app shows it after the first Google connection; `./jalantol drive unlock --show-recovery-code` (or **Connection diagnostics → Show vault recovery code**) shows it again after a local sign-in check.
 

@@ -39,3 +39,6 @@ details{margin-top:var(--space-4)}summary{cursor:pointer;font-weight:600}
 #kitResult:empty{display:none}
 #keyStatus{white-space:pre-line}
 #vault button{background:var(--card);border-color:var(--line)}
+#kitProgress:empty{display:none}
+#kitDevice{width:100%}
+#cancelKit{background:var(--card);border-color:var(--line);justify-self:start}

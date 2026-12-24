@@ -743,7 +743,8 @@ function settings() {
     adaptive: "Adapt transfer speed, buffering and concurrency to resource pressure",
     heal: "Automatically repair damaged backups from verified content. May download or upload entire files.",
     monthly: "Verify a random backup each month",
-    dedup: "Reuse verified content across paired devices. Duplicate paths share one Drive object and require the catalog for restore.",
+    autokit: "Keep a recovery kit on Drive, encrypted with the recovery key, after new snapshots",
+    dedup: "Reuse verified content across paired devices. Duplicate paths share one Drive object; a small marker keeps each path restorable.",
   };
   modal(
     "Upload settings",

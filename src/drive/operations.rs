@@ -82,6 +82,10 @@ impl Hub {
                 })?
                 .context("Set JALANTOL_RECOVERY_KEY on the source and restart the agent, or run jalantol drive keys set recovery there")?;
                 let file = self.kit(&key)?;
+                if self.prefs()?.autokit {
+                    // The copy on Drive follows; the kit on disk is ready now.
+                    self.kit_in_background(Hub::auto_kit);
+                }
                 return Ok(json!({"file":file.file_name().unwrap().to_string_lossy(),
                     "path":crate::server::shown(&file)}));
             }
@@ -148,6 +152,7 @@ impl Hub {
                 );
                 j.remote.clear();
                 j.original_name = None;
+                j.marker.clear();
                 j.parent.clear();
                 j.checksum.clear();
                 j.retries = 0;

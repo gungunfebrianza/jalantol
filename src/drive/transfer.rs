@@ -70,6 +70,11 @@ pub struct Job {
     pub checksum: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_name: Option<String>,
+    /// For a path that reuses another path's object: the small `.jtref`
+    /// object left in this path's own folder, so `drive restore-drive` finds
+    /// the path without the catalog.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub marker: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation: Option<(String, u64, u64)>,
     pub retries: u32,
@@ -96,6 +101,13 @@ pub struct Job {
 }
 pub fn fingerprint(key: &[u8; 32]) -> String {
     hex::encode(Sha256::digest(key))[..24].into()
+}
+/// Recorded on every object as `path`: which path in the device folder it was
+/// uploaded for (`dest/path`). Only Jalantol can change its own app
+/// properties, so `drive restore-drive` notices an object renamed or moved in
+/// Drive instead of restoring it under the wrong name.
+pub fn path_tag(dest: &str, path: &str) -> String {
+    hex::encode(Sha256::digest(format!("{dest}/{path}")))
 }
 impl Job {
     fn payload(&self) -> u64 {
@@ -409,6 +421,46 @@ impl Job {
             }
         }
     }
+    /// The Drive folder this path's objects go in, and the file's own name.
+    fn folder(&self, h: &Hub) -> (String, String) {
+        let (sub, name) = self.path.rsplit_once('/').unwrap_or(("", &self.path));
+        let mut folder = format!("Jalantol/{}/{}", h.device, self.dest);
+        if !sub.is_empty() {
+            folder.push('/');
+            folder.push_str(sub)
+        }
+        (folder, name.to_owned())
+    }
+    /// A reused object lives in another path's folder (perhaps another
+    /// device's), so without the catalog nothing would show this path on Drive.
+    /// A zero-byte `.jtref` object in its own folder names the shared object.
+    /// Its ID is reserved and saved first, so a retry never makes a second one.
+    fn leave_marker(&mut self, h: &Hub, id: i64) -> Result<()> {
+        if self.marker.is_empty() {
+            self.marker = h.google.id()?;
+            h.db()
+                .execute("INSERT OR IGNORE INTO managed VALUES(?)", [&self.marker])?;
+            self.checkpoint(h, id)?;
+        } else if h.google.meta(&self.marker)?.is_some() {
+            return Ok(());
+        }
+        self.create_marker(h)
+    }
+    /// Creates the `.jtref` object with the ID already in `marker`.
+    pub(super) fn create_marker(&self, h: &Hub) -> Result<()> {
+        let (folder, name) = self.folder(h);
+        let parent = h.google.folder(&folder)?;
+        let body = json!({"id":self.marker,"name":format!("{name}.jtref"),"parents":[parent],
+            "mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,
+            "jalantol":"ref-v1","target":self.remote,"length":self.size.to_string(),
+            "path":path_tag(&self.dest, &self.path)}});
+        match h.google.create_empty(&body) {
+            Ok(_) => Ok(()),
+            // An earlier attempt with this ID already landed.
+            Err(e) if e.to_string().contains("409") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
     pub fn upload(&mut self, h: &Hub, id: i64) -> Result<()> {
         if self.encrypted {
             self.secret(h)?;
@@ -433,14 +485,10 @@ impl Job {
                 hex::encode(hash.finalize()) == self.hash,
                 "Source changed. Rescan"
             );
+            self.leave_marker(h, id)?;
             return self.finish(h, id, meta, None);
         }
-        let (sub, name) = self.path.rsplit_once('/').unwrap_or(("", &self.path));
-        let mut folder = format!("Jalantol/{}/{}", h.device, self.dest);
-        if !sub.is_empty() {
-            folder.push('/');
-            folder.push_str(sub)
-        }
+        let (folder, name) = self.folder(h);
         if self.remote.is_empty() {
             self.parent = h.google.folder(&folder)?;
             self.remote = h.google.id()?;
@@ -454,15 +502,15 @@ impl Job {
         let name = if self.encrypted {
             format!("{name}.jtenc")
         } else {
-            name.into()
+            name
         };
         let kind = match (self.encrypted, self.format) {
             (false, _) => "plain-v1",
             (true, 2..) => "encrypted-v2",
             (true, _) => "encrypted-v1",
         };
-        let mut props =
-            json!({"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string()});
+        let mut props = json!({"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string(),
+            "path":path_tag(&self.dest, &self.path)});
         if !self.encrypted {
             // Lets `drive restore-drive` check a plain file without the catalog:
             // Drive's own checksum describes whatever is stored now.

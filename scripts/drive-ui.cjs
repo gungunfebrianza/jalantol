@@ -93,6 +93,10 @@ const { createInterface } = require("node:readline");
         await page.getByText(/Recovery kit: .* up to date/).first().waitFor();
         await click("[data-do=monthly]");
         await page.getByText(/Monthly test restore on/).first().waitFor();
+        // The agent copies the current kit to Drive on its next pass.
+        await click("[data-do=autokit]");
+        await page.getByText(/Recovery kit kept on Drive/).first().waitFor();
+        await page.getByText(/copy on Drive/).first().waitFor({ timeout: 90000 });
       }
       if (view === "Storage") {
         for(const action of ["retention","cleanup"]){
@@ -195,7 +199,7 @@ const { createInterface } = require("node:readline");
       if (!/^((setup|share)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|storage\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
-    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false;
+    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null;
     const paths=["/source","/restore","/shared"];
     await desktop.exposeFunction("invoke",async (cmd,args={})=>{
       switch(cmd) {
@@ -216,9 +220,18 @@ const { createInterface } = require("node:readline");
           return {device:"studio",exported:1798119907,versions:14,flagged:0,snapshots:[
             {snapshot:2,at:1798119900,dest:"Archive",source:"",files:13,bytes:2e7},
             {snapshot:1,at:1798119800,dest:"Archive",source:"",files:11,bytes:1.9e7}]};
+        case "drive_kits": return [{device:"studio",at:"2026-12-24T10:00:00Z"},{device:"laptop",at:"2026-12-23T10:00:00Z"}];
+        case "fetch_drive_kit": assert.equal(args.device,"laptop"); return "/kits/jalantol-laptop-from-drive-1.jtkit";
+        case "restore_progress": return restores===1?"Restored 3 of 11 files (1.2 MB of 19.6 MB)":"";
+        case "cancel_restore": assert(stopRestore); stopRestore(); return;
         case "restore_from_kit":
           assert.deepEqual(args,{kit:"/lost-laptop.jtkit",into:"/recovered",snapshot:1,recovery:"",backup:""});
-          return {folder:"/recovered/Restored snapshot 1",summary:"Restored and verified 11 files"};
+          // The first run is stopped from the form; the second finishes.
+          if(++restores===1){
+            await new Promise(r=>{stopRestore=r;});
+            throw Error("Restore stopped. Files restored so far are in /recovered/Restored snapshot 1.");
+          }
+          return {folder:"/recovered/Restored snapshot 1 (2)",summary:"Restored and verified 11 files"};
         case "start_drive":
           assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[]});
           port=7543;return;
@@ -271,11 +284,23 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.inputValue("#backupKey"), "");
     // A recovery kit restores a chosen snapshot into a new folder.
     await desktop.evaluate(() => (document.querySelector("#fromKit").open = true));
+    // Kits kept on Drive: with two computers, the person picks one.
+    await desktop.click("#driveKit");
+    await desktop.waitForSelector("#kitDevice:not([hidden])");
+    await desktop.selectOption("#kitDevice", "laptop");
+    await desktop.getByText(/Downloaded the newest kit of laptop/).waitFor();
+    assert.equal(await desktop.inputValue("#kit"), "/kits/jalantol-laptop-from-drive-1.jtkit");
     await desktop.click("#chooseKit");
     await desktop.click("#readKit");
     await desktop.waitForSelector("#kitSnapshot:enabled");
     await desktop.selectOption("#kitSnapshot", "1");
     await desktop.click("#chooseKitInto");
+    // A running restore shows progress and can be stopped.
+    await desktop.click("#runKit");
+    await desktop.getByText(/Restored 3 of 11 files/).waitFor();
+    await desktop.click("#cancelKit");
+    await desktop.getByText(/Restore stopped/).waitFor();
+    await desktop.waitForSelector("#cancelKit[hidden]", { state: "attached" });
     await desktop.click("#runKit");
     await desktop.getByText(/Restored and verified 11 files/).waitFor();
     await desktop.evaluate(() => (document.querySelector("#setup details").open = false));

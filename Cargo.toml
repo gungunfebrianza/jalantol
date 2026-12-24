@@ -1,6 +1,6 @@
 [package]
 name = "jalantol"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 description = "Private folder sharing, two-way sync and Google Drive backups"
 

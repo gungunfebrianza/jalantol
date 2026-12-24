@@ -148,7 +148,31 @@ pub enum Action {
         /// Only this destination folder, e.g. Archive.
         #[arg(long)]
         dest: Option<String>,
-        output: PathBuf,
+        /// Only versions uploaded before this day (local midnight) or RFC 3339
+        /// time, e.g. 2026-12-20: the files as they were before then.
+        #[arg(long)]
+        before: Option<String>,
+        /// Continue an earlier, interrupted restore into the same folder.
+        #[arg(long, conflicts_with = "list")]
+        resume: bool,
+        /// Show what would be restored without downloading anything.
+        #[arg(long)]
+        list: bool,
+        /// A new folder to restore into.
+        #[arg(required_unless_present = "list")]
+        output: Option<PathBuf>,
+    },
+    /// Download a device's newest recovery kit from Google Drive, kept there by
+    /// "Keep a recovery kit on Drive". Without --device, list the devices.
+    FetchKit {
+        /// The device name the kit was made on.
+        #[arg(long, requires = "output")]
+        device: Option<String>,
+        /// With no device: print JSON instead of a list.
+        #[arg(long, conflicts_with = "device")]
+        json: bool,
+        /// Where to save the kit: a new file.
+        output: Option<PathBuf>,
     },
     /// Make an optional uncompressed archive of an approved small-file tree.
     Bundle {
@@ -233,6 +257,30 @@ fn now() -> i64 {
 fn day() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
+/// Beside each device catalog: the fingerprint of its backup key, empty
+/// when its backups are not encrypted.
+const KEY_ID: &str = "backup-key-id";
+
+/// Devices on this computer whose encrypted backups were made with a key,
+/// and that key's fingerprint.
+fn device_keys(base: &std::path::Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_owned();
+            validate_device(&name).ok()?;
+            let id = fs::read_to_string(e.path().join(KEY_ID)).ok()?;
+            let id = id.trim();
+            (id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| (name, id.to_owned()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// A key the command cannot work without: from the environment, or stored on
 /// this computer by `drive keys set`.
 fn needed(base: &std::path::Path, env: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
@@ -269,6 +317,22 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
                     .map(|k| format!(" · fingerprint {}", &transfer::fingerprint(&k)[..12]))
                     .unwrap_or_default();
                 println!("{name}: {from}{print}");
+                if env == "JALANTOL_BACKUP_KEY" {
+                    let current = auth::key_or_stored(base, env, || auth::vault(false))
+                        .ok()
+                        .flatten()
+                        .map(|k| transfer::fingerprint(&k));
+                    for (device, id) in device_keys(base) {
+                        if current.as_deref() == Some(id.as_str()) {
+                            println!("  {device}: backups use this key");
+                        } else {
+                            println!(
+                                "  {device}: backups use another key (fingerprint {})",
+                                &id[..12]
+                            );
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -291,6 +355,22 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
                     "a different backup key is already stored. Backups made with it need it to restore. Add --replace to store the new key anyway"
                 );
             }
+            if matches!(key, KeyName::Backup) && !replace {
+                // A mistyped key would make the next encrypted backup fail with
+                // a catalog mismatch: say so now, while the right key is at hand.
+                let print = transfer::fingerprint(&new);
+                let other: Vec<String> = device_keys(base)
+                    .into_iter()
+                    .filter(|(_, id)| *id != print)
+                    .map(|(device, id)| format!("{device} (fingerprint {})", &id[..12]))
+                    .collect();
+                ensure!(
+                    other.is_empty(),
+                    "this is not the key the backups of {} were made with (this key: fingerprint {}). Check it in your password manager, or add --replace to store it anyway",
+                    other.join(", "),
+                    &print[..12]
+                );
+            }
             auth::store_key(base, &vault, key.env(), &new)?;
             println!(
                 "{} stored on this computer (fingerprint {}). Keep a copy in your password manager too.",
@@ -302,11 +382,33 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
     }
 }
 
+/// The saved Google sign-in and the vault key, for commands that read Drive.
+fn signed_in(base: &std::path::Path) -> Result<(google::Google, zeroize::Zeroizing<[u8; 32]>)> {
+    let vault = auth::vault(false)?;
+    // Debug builds only: the end-to-end tests point commands at a local fake.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("JALANTOL_TEST_GOOGLE") {
+        return Ok((google::Google::fake(url), vault));
+    }
+    Ok((
+        google::Google::new(auth::Credentials::load(base, &vault)?)?,
+        vault,
+    ))
+}
+
 fn data_path() -> Result<PathBuf> {
-    let p = dirs::data_local_dir()
-        .context("no local app data folder")?
-        .join(".jalantol")
-        .join("Drive");
+    // Debug builds only, so tests never touch the real data folder.
+    #[cfg(debug_assertions)]
+    let test = std::env::var_os("JALANTOL_TEST_DATA").map(PathBuf::from);
+    #[cfg(not(debug_assertions))]
+    let test: Option<PathBuf> = None;
+    let p = match test {
+        Some(p) => p,
+        None => dirs::data_local_dir()
+            .context("no local app data folder")?
+            .join(".jalantol")
+            .join("Drive"),
+    };
     fs::create_dir_all(&p)?;
     #[cfg(unix)]
     {
@@ -335,6 +437,8 @@ struct Prefs {
     quiet: bool,
     metered: bool,
     monthly: bool,
+    /// Export a recovery kit after new snapshots and keep a copy on Drive.
+    autokit: bool,
     notify: bool,
     dedup: bool,
     archive_days: u64,
@@ -372,6 +476,7 @@ impl Default for Prefs {
             quiet: false,
             metered: true,
             monthly: false,
+            autokit: false,
             notify: true,
             dedup: false,
             archive_days: 90,
@@ -450,6 +555,8 @@ struct Runtime {
     /// Background maintenance that must never overlap with itself.
     housekeeping_active: std::sync::atomic::AtomicBool,
     retention_active: std::sync::atomic::AtomicBool,
+    /// An automatic recovery kit is being exported or copied to Drive.
+    kit_active: std::sync::atomic::AtomicBool,
     /// A full catalog check is running: one at a time, never twice in a row.
     full_check: std::sync::atomic::AtomicBool,
     /// Set on shutdown: workers stop claiming jobs.
@@ -534,7 +641,8 @@ impl Hub {
         } else {
             None
         };
-        let identity = serde_json::to_string(&(self.identify(), &self.root, &self.device, key_id))?;
+        let identity =
+            serde_json::to_string(&(self.identify(), &self.root, &self.device, &key_id))?;
         db.execute(
             "INSERT OR IGNORE INTO meta VALUES ('identity',?)",
             [&identity],
@@ -545,6 +653,9 @@ impl Hub {
             identity == saved,
             "catalog mismatch. Keep the same account, source, encryption mode and backup key or choose a new device name"
         );
+        // Not secret: lets `drive keys` say whether a key is the one this
+        // device's backups were made with, without opening the catalog.
+        let _ = fs::write(self.dir.join(KEY_ID), key_id.as_deref().unwrap_or_default());
         db.execute(
             "UPDATE jobs SET state='queued',gen=gen+1 WHERE state='uploading'",
             [],
@@ -773,8 +884,7 @@ pub fn run(action: Action) -> Result<()> {
             path,
             version,
         } => {
-            let vault = auth::vault(false)?;
-            let google = google::Google::new(auth::Credentials::load(&base, &vault)?)?;
+            let (google, vault) = signed_in(&base)?;
             let open = || Ok(vault.clone());
             return catalog::restore_kit(
                 &input,
@@ -793,20 +903,56 @@ pub fn run(action: Action) -> Result<()> {
         Action::RestoreDrive {
             device,
             dest,
+            before,
+            resume,
+            list,
             output,
         } => {
             validate_device(&device)?;
-            let vault = auth::vault(false)?;
-            let google = google::Google::new(auth::Credentials::load(&base, &vault)?)?;
+            let (google, vault) = signed_in(&base)?;
+            let pick = rescue::Pick {
+                device: &device,
+                dest: dest.as_deref(),
+                before: before.as_deref().map(rescue::parse_before).transpose()?,
+            };
+            let Some(output) = output.filter(|_| !list) else {
+                println!("{}", rescue::list(&google, &pick)?);
+                return Ok(());
+            };
             let backup = auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?;
-            let report = rescue::restore_drive(
-                &google,
-                &device,
-                dest.as_deref(),
-                &output,
-                backup.as_deref(),
-            )?;
+            let report = rescue::restore_drive(&google, &pick, &output, resume, backup.as_deref())?;
             println!("{report}");
+            return Ok(());
+        }
+        Action::FetchKit {
+            device,
+            json,
+            output,
+        } => {
+            let (google, _) = signed_in(&base)?;
+            match (device, output) {
+                (Some(device), Some(output)) => {
+                    println!("{}", rescue::fetch_kit(&google, &device, &output)?)
+                }
+                (None, _) => {
+                    let kits = rescue::kits(&google)?;
+                    if json {
+                        println!("{}", Value::from(kits));
+                    } else if kits.is_empty() {
+                        println!("No recovery kits on Drive yet.");
+                    } else {
+                        for k in kits {
+                            println!(
+                                "{}: {} ({})",
+                                k["device"].as_str().unwrap_or_default(),
+                                k["name"].as_str().unwrap_or_default(),
+                                k["at"].as_str().unwrap_or_default()
+                            );
+                        }
+                    }
+                }
+                (Some(_), None) => bail!("give a file name for the kit"),
+            }
             return Ok(());
         }
         Action::Trigger { device, schedule } => {

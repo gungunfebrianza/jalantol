@@ -40,14 +40,16 @@
 <div id="running" hidden><h2>Drive agent</h2><p id="agentStatus"></p><button class="primary" id="open">Open dashboard →</button>
 <label class="check"><input type="checkbox" id="launch">Launch Jalantol when I sign in</label></div>
 <details id="fromKit"><summary>Restore from a recovery kit (new computer)</summary>
-<p>Recover files from a <code>.jtkit</code> file on this computer, for example after a laptop was lost. Connect the same Google account in step 1 first.</p>
-<label for="kit">Recovery kit</label><div class="path"><input id="kit" readonly placeholder="Choose a .jtkit file"><button id="chooseKit">Browse</button></div>
+<p>Recover files from a <code>.jtkit</code> file, for example after a laptop was lost. Connect the same Google account in step 1 first. If the lost computer kept its kit on Drive, select Find on Drive.</p>
+<label for="kit">Recovery kit</label><div class="path"><input id="kit" readonly placeholder="Choose a .jtkit file"><button id="chooseKit">Browse</button><button id="driveKit">Find on Drive</button></div>
+<select id="kitDevice" hidden aria-label="Kits on Drive"></select>
 <label for="kitRecovery">Recovery key</label><input id="kitRecovery" type="password" autocomplete="off" spellcheck="false" placeholder="Leave empty to use the stored recovery key">
 <button id="readKit">Show snapshots</button>
 <label for="kitSnapshot">Snapshot</label><select id="kitSnapshot" disabled><option value="">Open the kit first</option></select>
 <label for="kitBackup">Backup key</label><input id="kitBackup" type="password" autocomplete="off" spellcheck="false" placeholder="For encrypted backups · empty uses the stored key">
 <label for="kitInto">Restore into</label><div class="path"><input id="kitInto" readonly placeholder="Choose a folder; a new one is made inside"><button id="chooseKitInto">Browse</button></div>
 <button class="primary" id="runKit" disabled>Restore snapshot</button>
+<small id="kitProgress" aria-live="polite"></small><button id="cancelKit" hidden>Stop restore</button>
 <small id="kitResult" aria-live="polite"></small></details>
 <p id="message" role="alert"></p></section></main>
 <script src="setup.js"></script></body></html>

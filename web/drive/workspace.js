@@ -390,7 +390,9 @@ function workspace(list) {
       online.reduce((n,d)=>n+(d.info.verified||0),0)+' verified / '+issues+' flagged versions</strong></div><div class="st-stats">'+health+'</div><small>'+
       (prefs().monthly?"Monthly test restore on / ":"")+(devices.length-online.length)+" offline / "+(prefs().scrub_files?prefs().scrub_files+" objects per daily check":"Scheduled scrubbing off")+
       ' / '+(prefs().heal?"Automatic repair on":"Manual repair")+'</small>'+
-      (prefs().monthly?"":'<small>A monthly test restore keeps this proof fresh without you remembering.</small><div class="tools">'+button("monthly","Turn on monthly test restore")+"</div>")+"</section>");
+      (prefs().autokit?"<small>Recovery kit kept on Drive after new snapshots</small>":"")+
+      (prefs().monthly?"":'<small>A monthly test restore keeps this proof fresh without you remembering.</small><div class="tools">'+button("monthly","Turn on monthly test restore")+"</div>")+
+      (prefs().autokit?"":'<small>Keep a recovery kit on Drive: exported after new snapshots, at most hourly, and encrypted with the recovery key. A new computer gets it with jalantol drive fetch-kit.</small><div class="tools">'+button("autokit","Keep a recovery kit on Drive")+"</div>")+"</section>");
   }
   if(tab==="Devices")parts.push(entry("Peer authentication",overview.tls?"Mutual TLS / certificate SHA-256 "+overview.tls:"Pairing keys / mutual TLS not configured"));
   if (["Overview", "Devices", "Recovery"].includes(tab)) {
@@ -570,20 +572,23 @@ function kitAge(d) {
     later = n === 1 ? "1 newer snapshot is not in it" : n + " newer snapshots are not in it";
   const text = !k.at
     ? "No recovery kit exported yet · select Export recovery kit"
-    : "Recovery kit: " + ago(k.at) + (n ? " · " + later : " · up to date");
+    : "Recovery kit: " + ago(k.at) + (n ? " · " + later : " · up to date") + (k.drive ? " · copy on Drive " + ago(k.drive) : "");
   return '<small class="' + (!k.at || n ? "warn" : "") + '" title="' + esc(k.file || "") + '">' + esc(text) + "</small>";
 }
 // Waits for the test restore just started on `device` and says how it went.
 async function awaitProof(device, since) {
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
+  // Every 2 s for two minutes, then every 10 s for up to half an hour: a
+  // large file over a slow link still gets its answer.
+  for (let i = 0; i < 230; i++) {
+    await new Promise((r) => setTimeout(r, i < 60 ? 2000 : 10000));
     await refresh().catch(() => {});
     const x = devices.find((x) => x.device === device),
       p = x?.proven ?? x?.info?.proven;
     if (p?.at >= since && p.test !== false)
       return notify(p.ok ? "Test restore passed · " + p.path : "Test restore failed · " + (p.detail || "see Activity log"));
+    if (i === 59) notify("Test restore still running · the result appears here when it finishes");
   }
-  notify("Test restore still running · Check Activity log");
+  notify("No test restore result after 30 minutes · Check Activity log");
 }
 // Saves a copy of a recovery kit this computer exported, outside this machine.
 async function downloadKit(file) {
@@ -977,6 +982,10 @@ $("main").addEventListener(
     if (op === "source") $("new").click();
     if (op === "monthly") {
       if (await saveSettings({ monthly: true })) notify("Monthly test restore on · one random small file each month");
+      return refresh();
+    }
+    if (op === "autokit") {
+      if (await saveSettings({ autokit: true })) notify("Recovery kit on Drive on · a kit follows each new snapshot");
       return refresh();
     }
     if (op === "layout") {
