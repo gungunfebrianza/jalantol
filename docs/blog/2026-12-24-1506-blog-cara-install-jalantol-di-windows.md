@@ -425,6 +425,41 @@ Kalau di laptop kedua juga terpasang Jalantol, kamu bisa bekerja tanpa browser. 
 
 Terminal akan menanyakan access key. Perhatikan bahwa path di sisi remote memakai **garis miring biasa** (`/`). Secara default `sync` hanya **menambah** file yang belum ada, tidak menimpa, dan **tidak pernah menghapus**. Untuk opsi lain seperti `--replace`, `--push`, `--two-way`, dan `--every`, baca bagian *Folder sync* di README.
 
+### 11.6 Tanpa terminal: share dari aplikasi desktop
+
+> 🆕 Fitur ini ada di rilis **sesudah 0.7.0**. Kalau aplikasi desktop kamu belum punya tab **Share a folder**, pakai cara PowerShell di atas dulu, lalu update nanti (lihat bagian 14).
+
+Belum nyaman dengan PowerShell? Aplikasi desktop `jalantol-desktop.exe` (yang juga dipakai di Bagian C) bisa menjalankan share untukmu. Syaratnya sama: `jalantol.exe` harus ada di folder yang sama dengan `jalantol-desktop.exe`.
+
+1. Buka `jalantol-desktop.exe`, lalu klik tab **Share a folder** di bagian atas.
+2. Klik **Browse** dan pilih folder yang mau dibagikan, misalnya `D:\Berbagi`. Seluruh drive (`D:\`) dan folder data Jalantol sendiri sengaja ditolak.
+3. Centang **Reachable from my Tailscale devices** kalau folder ini mau dibuka dari HP atau laptop lain. Kalau tidak dicentang, share hanya bisa dibuka dari PC ini. Cocok untuk coba-coba.
+4. Centang **Allow uploads and replacements** hanya kalau kamu memang mau menerima file. Ingat, izin tulis berlaku untuk **seluruh folder**.
+5. Klik **Start sharing →**.
+
+<p align="center">
+  <img src="images/2026-12-24-install-jalantol-di-windows/17-desktop-share-pilih-folder.png" width="85%" alt="Halaman Share a folder di aplikasi desktop dengan folder D:\Berbagi dan dua pilihan akses dicentang">
+</p>
+
+*Saat Tailscale dicentang, aplikasi mengingatkan soal firewall Windows.*
+
+Setelah share jalan, kamu langsung melihat **Address** dan **Access key**, lengkap dengan tombol **Copy**. Key disembunyikan dulu. Klik **Show** kalau perlu membacanya. Tombol **Open** membuka share itu di browser PC ini.
+
+<p align="center">
+  <img src="images/2026-12-24-install-jalantol-di-windows/18-desktop-share-berjalan.png" width="85%" alt="Share yang sedang berjalan, dengan alamat contoh 100.64.0.10:7433, access key tersembunyi, dan tombol Stop sharing">
+</p>
+
+*Alamat di gambar hanya contoh. Di PC kamu, alamatnya adalah IP Tailscale milik PC itu sendiri.*
+
+Beberapa hal yang perlu kamu tahu:
+
+- **Firewall Windows.** Saat pertama kali share lewat Tailscale, Windows mungkin bertanya apakah Jalantol boleh memakai jaringan. Pilih **Allow** untuk *private networks*. Kalau terlanjur menolak, perangkat lain tidak bisa connect walau aplikasi menulis "Sharing on Tailscale". Buka *Windows Security → Firewall & network protection → Allow an app through firewall*, lalu izinkan `jalantol.exe`.
+- **PC tidak akan sleep** selama share aktif, jadi share tetap bisa dibuka. Layar tetap boleh mati.
+- **Menutup jendela tidak menghentikan share.** Aplikasi pindah ke tray (ikon dekat jam). Di menu tray ada baris seperti *Stop sharing Berbagi (read + write)*. Klik itu untuk berhenti tanpa membuka jendela.
+- **Key baru setiap kali share dimulai.** Klik **Stop sharing** dan semua orang yang memegang key lama langsung terkunci. Transfer yang sedang berjalan diberi waktu beberapa detik untuk selesai.
+- **Kunci dashboard juga mengunci halaman ini.** Kalau dashboard Drive terkunci karena lama tidak dipakai, halaman share menyembunyikan alamat dan key sampai kamu klik **Unlock** dan masuk dengan Windows Hello. Tombol **Stop sharing** tetap bisa dipakai walau terkunci.
+- Aplikasi mengingat folder dan pilihan terakhirmu, tetapi **tidak pernah menyimpan key**.
+
 ---
 
 ## 12. Bagian C: Backup ke Google Drive dengan aplikasi desktop

@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
@@ -137,6 +137,25 @@ fn base() -> Result<PathBuf> {
 fn settings() -> Result<PathBuf> {
     Ok(base()?.join("desktop.json"))
 }
+/// Replaces a small settings file atomically, so a crash or full disk leaves
+/// either the old file or the new one, never a torn one.
+fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    match written.and_then(|()| std::fs::rename(&temp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
+}
 /// The `jalantol` executable next to the desktop app, with no window.
 fn executable() -> Result<Command> {
     let path = std::env::current_exe()
@@ -259,6 +278,71 @@ mod job {
 #[cfg(not(windows))]
 mod job {
     pub fn assign(_: &std::process::Child) {}
+}
+
+/// Keeps the computer from sleeping while a folder is shared, so the share
+/// stays reachable. Display sleep is still allowed. Released on drop.
+#[cfg(windows)]
+mod awake {
+    use std::{sync::mpsc, thread};
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+    /// The request belongs to one thread, which holds it until the sender drops.
+    pub struct Awake(#[allow(dead_code)] mpsc::Sender<()>);
+    pub fn hold(_pid: u32) -> Option<Awake> {
+        let (tx, rx) = mpsc::channel::<()>();
+        thread::Builder::new()
+            .name("keep-awake".into())
+            .spawn(move || {
+                // SAFETY: plain Win32 calls with constant flags.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+                let _ = rx.recv();
+                // SAFETY: as above; clears this thread's request.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            })
+            .ok()?;
+        Some(Awake(tx))
+    }
+}
+#[cfg(not(windows))]
+mod awake {
+    use std::process::{Child, Command, Stdio};
+    /// An inhibitor process that also ends on its own when the share exits.
+    pub struct Awake(Child);
+    impl Drop for Awake {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    pub fn hold(pid: u32) -> Option<Awake> {
+        let pid = pid.to_string();
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut c = Command::new("caffeinate");
+            c.args(["-i", "-w", &pid]);
+            c
+        } else {
+            let mut c = Command::new("systemd-inhibit");
+            c.args([
+                "--what=sleep:idle",
+                "--who=Jalantol",
+                "--why=Sharing a folder",
+                "--mode=block",
+                "tail",
+                &format!("--pid={pid}"),
+                "-f",
+                "/dev/null",
+            ]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+            .map(Awake)
+    }
 }
 
 /// Calls `f` for every line, lossily decoded and capped in length, until EOF.
@@ -386,6 +470,8 @@ struct Sharing {
     url: String,
     key: String,
     stopped: bool,
+    /// Dropped after `stop`, so the computer may sleep once the share ends.
+    _awake: Option<awake::Awake>,
 }
 impl Sharing {
     /// Closes stdin (the share stops as on Ctrl+C), waits up to `grace`, then kills.
@@ -406,9 +492,31 @@ impl Sharing {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-    fn info(&self) -> Value {
-        json!({"folder":self.options.folder,"write":self.options.write,
-            "tailscale":self.options.tailscale,"url":self.url,"key":self.key})
+    /// What the share page shows. A locked desktop hides the address and key.
+    fn info(&self, locked: bool) -> Value {
+        let mut info = json!({"folder":self.options.folder,"write":self.options.write,
+            "tailscale":self.options.tailscale});
+        if !locked {
+            info["url"] = json!(self.url);
+            info["key"] = json!(self.key);
+        }
+        info
+    }
+    /// The tray item that stops this share.
+    fn label(&self) -> String {
+        let name = self
+            .options
+            .folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.options.folder.display().to_string());
+        let name: String = name.chars().take(40).collect();
+        let access = if self.options.write {
+            "read + write"
+        } else {
+            "read only"
+        };
+        format!("Stop sharing {name} ({access})")
     }
 }
 impl Drop for Sharing {
@@ -438,18 +546,50 @@ impl Banner {
     }
 }
 
+/// The port a share uses when it is free.
+const SHARE_PORT: u16 = 7433;
 fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
+    start_sharing_with(executable, options, log)
+}
+/// Starts `jalantol serve` from `base`, on the usual port when it is free and
+/// on any free port when another program holds it.
+fn start_sharing_with(
+    base: impl Fn() -> Result<Command>,
+    options: ShareOptions,
+    log: &Log,
+) -> Result<Sharing> {
     let folder = options.check()?;
-    // 7433 is the usual port; another share already using it gets a free one.
-    let port = if TcpListener::bind(("0.0.0.0", 7433)).is_ok() {
-        "7433"
-    } else {
-        "0"
-    };
-    let mut cmd = executable()?;
+    // A quick probe; the share itself reports the address it really bound,
+    // and one that turns out to be taken is retried on a free port.
+    if TcpListener::bind(("0.0.0.0", SHARE_PORT)).is_ok() {
+        match serve(base()?, &folder, &options, SHARE_PORT, log) {
+            Err(e) if in_use(&e) => record(log, "share: port 7433 is taken; using a free port"),
+            other => return other,
+        }
+    }
+    serve(base()?, &folder, &options, 0, log)
+}
+/// True for a bind error saying the address is already taken.
+fn in_use(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("already in use")
+        || m.contains("os error 10048")
+        || m.contains("os error 98)")
+        || m.contains("os error 48)")
+}
+fn serve(
+    mut cmd: Command,
+    folder: &Path,
+    options: &ShareOptions,
+    port: u16,
+    log: &Log,
+) -> Result<Sharing> {
+    let options = options.clone();
     cmd.arg("serve")
-        .arg(&folder)
-        .args(["--port", port, "--desktop-child"])
+        .arg(folder)
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--desktop-child")
         // A fresh random key for every share, never one from the environment.
         .env_remove("JALANTOL_TOKEN")
         .stdin(Stdio::piped())
@@ -466,6 +606,7 @@ fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or("Share output unavailable")?;
     let stderr = child.stderr.take().ok_or("Share output unavailable")?;
+    let _awake = awake::hold(child.id());
     let mut sharing = Sharing {
         child,
         stdin,
@@ -473,6 +614,7 @@ fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
         url: String::new(),
         key: String::new(),
         stopped: false,
+        _awake,
     };
     let detail = Arc::new(Mutex::new(String::new()));
     {
@@ -544,6 +686,32 @@ struct Supervisor {
     /// Why the last share stopped on its own, shown until the next start.
     share_notice: String,
     share_starting: bool,
+}
+
+impl Supervisor {
+    /// Locks after the dashboard's inactivity limit, then reports the lock.
+    /// The limit is unknown (0) until the dashboard has read its preferences.
+    fn lock_now(&mut self) -> bool {
+        if self.idle_seconds > 0
+            && self
+                .last_input
+                .is_some_and(|t| t.elapsed().as_secs() >= self.idle_seconds)
+        {
+            self.locked = true;
+        }
+        self.locked
+    }
+    /// Notices a share that stopped on its own.
+    fn reap_share(&mut self) {
+        if self
+            .share
+            .as_mut()
+            .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
+        {
+            self.share.take();
+            self.share_notice = "The share stopped. See diagnostics, then start it again.".into();
+        }
+    }
 }
 
 /// Clears the busy flag when the guarded operation ends, however it ends.
@@ -734,9 +902,7 @@ fn launch(state: &Shared, config: Config, manual: bool) -> Result<()> {
                 s.last_input = Some(Instant::now());
                 s.idle_seconds = 900;
             }
-            if manual
-                && std::fs::write(settings()?, serde_json::to_vec(&config).map_err(error)?).is_err()
-            {
+            if manual && save(&settings()?, &serde_json::to_vec(&config).map_err(error)?).is_err() {
                 s.notice = "Running. Could not save folder preferences.".into();
             }
             Ok(())
@@ -822,8 +988,17 @@ fn startup(app: tauri::AppHandle, enable: bool) -> Result<()> {
     .map_err(error)
 }
 #[tauri::command]
-async fn pick(app: tauri::AppHandle, client: bool) -> Option<PathBuf> {
-    let dialog = app.dialog().file();
+async fn pick(app: tauri::AppHandle, client: bool, purpose: Option<String>) -> Option<PathBuf> {
+    let mut dialog = app.dialog().file();
+    if let Some(title) = match purpose.as_deref() {
+        Some("share") => Some("Choose the folder to share"),
+        Some("source") => Some("Choose the folder to back up"),
+        Some("restore") => Some("Choose where restored files go"),
+        _ if client => Some("Choose your Desktop OAuth client JSON"),
+        _ => None,
+    } {
+        dialog = dialog.set_title(title);
+    }
     let p = if client {
         dialog
             .add_filter("Google Desktop OAuth", &["json"])
@@ -882,16 +1057,11 @@ async fn drive_request(state: tauri::State<'_, Shared>, body: Value) -> Result<V
     let op = body["op"].as_str().ok_or("Invalid request")?.to_owned();
     let (port, owner) = {
         let mut s = state.lock().unwrap();
-        if s.last_input
-            .is_some_and(|t| t.elapsed().as_secs() >= s.idle_seconds)
-        {
-            s.locked = true;
-        }
         if op == "lock" {
             s.locked = true;
             return Ok(json!({}));
         }
-        if s.locked {
+        if s.lock_now() {
             return Err("Desktop locked".into());
         }
         if op == "activity" {
@@ -954,19 +1124,15 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
 
 /// The running share, after noticing if it stopped on its own.
 fn share_state(s: &mut Supervisor) -> Value {
-    if s.share
-        .as_mut()
-        .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
-    {
-        s.share.take();
-        s.share_notice = "The share stopped. See diagnostics, then start it again.".into();
-    }
+    s.reap_share();
+    let locked = s.lock_now();
     let saved = share_settings()
         .ok()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|v| serde_json::from_slice::<ShareOptions>(&v).ok());
-    json!({"running":s.share.as_ref().map(Sharing::info),"starting":s.share_starting,
-        "notice":s.share_notice,"saved":saved,"available":executable().is_ok()})
+    json!({"running":s.share.as_ref().map(|r| r.info(locked)),"starting":s.share_starting,
+        "notice":s.share_notice,"saved":if locked { None } else { saved },"locked":locked,
+        "windows":cfg!(windows),"available":executable().is_ok()})
 }
 #[tauri::command]
 fn share_status(state: tauri::State<Shared>) -> Value {
@@ -980,6 +1146,9 @@ async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> 
             let mut s = shared.lock().unwrap();
             if s.quitting {
                 return Err("Jalantol is closing.".into());
+            }
+            if s.lock_now() {
+                return Err("Jalantol is locked. Unlock it to share a folder.".into());
             }
             if s.share.is_some() || s.share_starting {
                 return Err("Stop the current share first.".into());
@@ -995,20 +1164,28 @@ async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> 
         if s.quitting {
             return Err("Jalantol is closing.".into());
         }
-        let info = sharing.info();
+        let info = sharing.info(false);
         s.share = Some(sharing);
+        s.last_input = s.last_input.map(|_| Instant::now());
         drop(s);
         // Remembered for next time; the key never is.
         if let Ok(path) = share_settings() {
-            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| {
-                std::fs::write(&path, serde_json::to_vec(&options).unwrap_or_default())
-            });
+            let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
         }
         Ok(info)
     })
     .await
     .map_err(error)?
 }
+/// Input on the share page keeps the desktop unlocked, as on the dashboard.
+#[tauri::command]
+fn share_activity(state: tauri::State<Shared>) {
+    let mut s = state.lock().unwrap();
+    if !s.lock_now() && s.last_input.is_some() {
+        s.last_input = Some(Instant::now());
+    }
+}
+/// Stopping is always allowed, even while locked: it only takes access away.
 #[tauri::command]
 async fn stop_share(state: tauri::State<'_, Shared>) -> Result<()> {
     let sharing = state.lock().unwrap().share.take();
@@ -1021,13 +1198,16 @@ async fn stop_share(state: tauri::State<'_, Shared>) -> Result<()> {
 /// one from the page.
 #[tauri::command]
 fn open_share(state: tauri::State<Shared>) -> Result<()> {
-    let url = state
-        .lock()
-        .unwrap()
-        .share
-        .as_ref()
-        .map(|s| s.url.clone())
-        .ok_or("No folder is shared.")?;
+    let url = {
+        let mut s = state.lock().unwrap();
+        if s.lock_now() {
+            return Err("Jalantol is locked. Unlock it first.".into());
+        }
+        s.share
+            .as_ref()
+            .map(|r| r.url.clone())
+            .ok_or("No folder is shared.")?
+    };
     if !url.starts_with("http://") || url.contains(['"', ' ', '&', '^', '|', '<', '>']) {
         return Err("Unexpected share address.".into());
     }
@@ -1065,7 +1245,25 @@ fn hidden(handle: &tauri::AppHandle) -> bool {
         .is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
 }
 
-fn monitor(app: tauri::AppHandle, state: Shared, label: MenuItem<tauri::Wry>) {
+/// Shows the running share in the tray, where it stays visible with the
+/// window closed, and offers to stop it.
+fn share_item(item: &MenuItem<tauri::Wry>, s: &Supervisor) {
+    let (text, enabled) = match &s.share {
+        Some(r) => (r.label(), true),
+        None if s.share_starting => ("Starting share…".into(), false),
+        None => ("Not sharing a folder".into(), false),
+    };
+    if item.text().ok().as_deref() != Some(text.as_str()) {
+        let _ = item.set_text(text);
+    }
+    let _ = item.set_enabled(enabled);
+}
+fn monitor(
+    app: tauri::AppHandle,
+    state: Shared,
+    label: MenuItem<tauri::Wry>,
+    share: MenuItem<tauri::Wry>,
+) {
     let mut probed: Option<Instant> = None;
     loop {
         thread::sleep(POLL);
@@ -1074,6 +1272,8 @@ fn monitor(app: tauri::AppHandle, state: Shared, label: MenuItem<tauri::Wry>) {
             if s.quitting {
                 return;
             }
+            s.reap_share();
+            share_item(&share, &s);
             if s.running
                 .as_mut()
                 .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
@@ -1146,12 +1346,14 @@ fn shutdown(state: &Shared) {
         s.quitting = true;
         (s.running.take(), s.helper.take(), s.share.take())
     };
-    drop(share);
+    // The share and the agent each get their grace period at the same time.
+    let share = thread::spawn(move || drop(share));
     if let Some(mut child) = helper {
         let _ = child.kill();
         let _ = child.wait();
     }
     drop(running);
+    let _ = share.join();
 }
 
 fn main() {
@@ -1185,6 +1387,7 @@ fn main() {
             start_drive,
             drive_request,
             unlock,
+            share_activity,
             share_status,
             start_share,
             stop_share,
@@ -1194,8 +1397,10 @@ fn main() {
             let show_item = MenuItem::with_id(app, "show", "Open Jalantol", true, None::<&str>)?;
             let progress =
                 MenuItem::with_id(app, "progress", "Checking connection…", false, None::<&str>)?;
+            let sharing =
+                MenuItem::with_id(app, "share", "Not sharing a folder", false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit and stop agent", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &progress, &quit])?;
+            let menu = Menu::with_items(app, &[&show_item, &progress, &sharing, &quit])?;
             let tray = TrayIconBuilder::new()
                 .icon(tauri::image::Image::from_bytes(include_bytes!(
                     "../icons/icon.png"
@@ -1204,6 +1409,15 @@ fn main() {
                 .tooltip("Jalantol Drive")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show(app),
+                    "share" => {
+                        let state = app.state::<Shared>().inner().clone();
+                        // Waiting for open transfers blocks, so not on the UI thread.
+                        thread::spawn(move || {
+                            // Taken first, so the lock is free while it stops.
+                            let share = state.lock().unwrap().share.take();
+                            drop(share);
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -1220,7 +1434,7 @@ fn main() {
                 });
             }
             let handle = app.handle().clone();
-            thread::spawn(move || monitor(handle, shared, progress));
+            thread::spawn(move || monitor(handle, shared, progress, sharing));
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1328,6 +1542,118 @@ mod tests {
         assert!(share(root).check().is_err(), "an entire drive");
         let saved: ShareOptions = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
         assert!(!saved.write && !saved.tailscale);
+    }
+    /// The newest `jalantol` built by this workspace: CI builds release first.
+    fn built_agent() -> Option<PathBuf> {
+        let name = if cfg!(windows) {
+            "jalantol.exe"
+        } else {
+            "jalantol"
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+        ["release", "debug"]
+            .iter()
+            .map(|p| root.join(p).join(name))
+            .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+            .max()
+            .map(|(_, p)| p)
+    }
+    #[test]
+    fn a_desktop_share_starts_locks_and_stops() {
+        let Some(agent) = built_agent() else {
+            eprintln!("skipped: build jalantol first");
+            return;
+        };
+        let folder = std::env::temp_dir().join(format!("jalantol-share-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("hello.txt"), "hello").unwrap();
+        // Holding the usual port proves a taken port falls back to a free one.
+        let held = TcpListener::bind(("127.0.0.1", SHARE_PORT));
+        let log = Log::default();
+        let options = ShareOptions {
+            folder: folder.clone(),
+            write: false,
+            tailscale: false,
+        };
+        let sharing = start_sharing_with(|| Ok(Command::new(&agent)), options, &log)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", log.lock().unwrap()));
+        drop(held);
+        assert!(
+            sharing.url.starts_with("http://127.0.0.1:"),
+            "{}",
+            sharing.url
+        );
+        assert!(!sharing.url.ends_with(":7433/"), "{}", sharing.url);
+        assert_eq!(sharing.key.len(), 48);
+        let list = reqwest::blocking::Client::new()
+            .get(format!("{}list?path=", sharing.url))
+            .bearer_auth(&sharing.key)
+            .send()
+            .unwrap();
+        assert!(list.status().is_success());
+        assert!(list.text().unwrap().contains("hello.txt"));
+        assert!(sharing.label().starts_with("Stop sharing jalantol-share-"));
+        assert!(sharing.label().ends_with("(read only)"));
+        let address = sharing
+            .url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned();
+        let mut s = Supervisor {
+            share: Some(sharing),
+            ..Default::default()
+        };
+        let open = share_state(&mut s);
+        assert_eq!(open["running"]["key"].as_str().map(str::len), Some(48));
+        s.locked = true;
+        let locked = share_state(&mut s);
+        assert_eq!(locked["locked"], true);
+        assert!(locked["running"]["key"].is_null() && locked["running"]["url"].is_null());
+        assert!(locked["saved"].is_null());
+        let start = Instant::now();
+        drop(s.share.take());
+        assert!(
+            start.elapsed() < STOP_GRACE,
+            "the share ignored its closed stdin"
+        );
+        assert!(std::net::TcpStream::connect(&address).is_err());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    #[test]
+    fn lock_waits_for_the_dashboard_limit() {
+        let mut s = Supervisor {
+            last_input: Some(Instant::now() - Duration::from_secs(120)),
+            ..Default::default()
+        };
+        assert!(!s.lock_now(), "no limit read yet");
+        s.idle_seconds = 600;
+        assert!(!s.lock_now());
+        s.idle_seconds = 60;
+        assert!(s.lock_now());
+        s.idle_seconds = 600;
+        assert!(s.lock_now(), "a lock stays until unlocked");
+    }
+    #[test]
+    fn recognises_a_taken_port() {
+        assert!(in_use(
+            "Only one usage of each socket address (protocol/network address/port) is normally permitted. (os error 10048)"
+        ));
+        assert!(in_use("Address already in use (os error 98)"));
+        assert!(in_use("Address already in use (os error 48)"));
+        assert!(!in_use("No Tailscale IPv4 address found"));
+    }
+    #[test]
+    fn settings_are_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("jalantol-save-{}", std::process::id()));
+        let path = dir.join("nested/share.json");
+        save(&path, b"{\"folder\":\"/a\"}").unwrap();
+        save(&path, b"{\"folder\":\"/b\"}").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"folder":"/b"}"#
+        );
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn claims_reject_concurrent_helpers() {

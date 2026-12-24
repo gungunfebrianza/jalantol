@@ -55,7 +55,7 @@ window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(({payload})=>{
   if(!state?.port && payload.type==="drop") task("Checking file…",()=>login(payload.paths[0]));
 });
 for(const k of ["source","restore"]) el(k==="source"?"chooseSource":"chooseRestore").onclick=()=>task("",async()=>{
-  const path=await invoke("pick",{client:false});
+  const path=await invoke("pick",{client:false,purpose:k});
   if(path)el(k).value=path;
 });
 async function start(){

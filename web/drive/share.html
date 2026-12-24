@@ -3,7 +3,7 @@
 <title>Jalantol · Share a folder</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="components.css"><link rel="stylesheet" href="setup.css"><link rel="stylesheet" href="share.css"></head>
 <body>
 <header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#096848"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span>
-<nav aria-label="Desktop sections"><a href="setup.html?from=share">Drive backup</a><a href="share.html" aria-current="page">Share a folder</a></nav>
+<nav aria-label="Desktop sections"><a href="setup.html">Drive backup</a><a href="share.html" aria-current="page">Share a folder</a></nav>
 <span id="status" role="status">Checking this computer…</span></header>
 <main>
 <aside><span class="eyebrow">FOLDER SHARING</span><h1>Open it<br>anywhere.</h1>
@@ -17,6 +17,7 @@
 <h2><b>2</b> Choose access</h2>
 <label class="check"><input type="checkbox" id="tailscale">Reachable from my Tailscale devices</label>
 <small>Off: only this computer can open the share, which is handy for a first try.</small>
+<small id="firewall" hidden>Windows may ask whether Jalantol can use the network. Choose <strong>Allow</strong> for private networks, or your other devices cannot connect.</small>
 <label class="check"><input type="checkbox" id="write">Allow uploads and replacements</label>
 <small id="writeHint">Anyone with the key can add files, and replace files through sync, anywhere in this folder. To only receive files, share a dedicated inbox.</small>
 <button class="primary" id="start" disabled>Start sharing →</button>
@@ -28,7 +29,15 @@
 <label for="url">Address</label><div class="path"><input id="url" readonly><button id="copyUrl">Copy</button><button id="open">Open</button></div>
 <label for="key">Access key</label><div class="path"><input id="key" type="password" readonly autocomplete="off"><button id="reveal" aria-pressed="false">Show</button><button id="copyKey">Copy</button></div>
 <small>Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.</small>
+<small id="firewallRunning" hidden>Another device cannot connect? Check that Windows Firewall allows <code>jalantol.exe</code> on private networks.</small>
+<small>This computer stays awake while the folder is shared. The tray menu shows the share and can stop it when this window is closed.</small>
 <button class="primary danger" id="stop">Stop sharing</button>
+</div>
+<div id="locked" hidden>
+<h2>Jalantol is locked</h2>
+<p id="lockedText">Unlock with this computer's sign-in to share a folder or see the access key.</p>
+<button class="primary" id="unlock">Unlock</button>
+<button class="primary danger" id="lockedStop" hidden>Stop sharing</button>
 </div>
 <p id="message" role="alert"></p></section></main>
 <script src="share.js"></script></body></html>

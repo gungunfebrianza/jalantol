@@ -1,7 +1,7 @@
 "use strict";
 const el = id => document.getElementById(id);
 const invoke = window.__TAURI__.core.invoke;
-let busy = false;
+let busy = false, windows = false, filled = false;
 async function task(text, run) {
   if (busy) return;
   busy = true;
@@ -20,12 +20,30 @@ function ready() {
   el("missing").textContent = el("folder").value ? "" : "To continue: choose a folder.";
 }
 const base = path => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+function firewall() {
+  el("firewall").hidden = !(windows && el("tailscale").checked);
+}
 function show(state) {
   const share = state.running;
+  windows = !!state.windows;
+  el("status").textContent = state.locked ? "Locked" : share ? (share.tailscale ? "Sharing on Tailscale" : "Sharing on this computer")
+    : state.starting ? "Starting…" : "Not sharing";
+  el("locked").hidden = !state.locked;
+  if (state.locked) {
+    // Never keep the key in the page while locked.
+    el("setup").hidden = el("running").hidden = true;
+    el("url").value = el("key").value = "";
+    el("key").type = "password";
+    el("reveal").textContent = "Show";
+    el("lockedStop").hidden = !share;
+    el("lockedText").textContent = share
+      ? `${base(share.folder)} is still shared. Unlock to see its address and key, or stop sharing now.`
+      : "Unlock with this computer's sign-in to share a folder.";
+    return;
+  }
   el("setup").hidden = !!share;
   el("running").hidden = !share;
-  el("status").textContent = share ? (share.tailscale ? "Sharing on Tailscale" : "Sharing on this computer")
-    : state.starting ? "Starting…" : "Not sharing";
+  firewall();
   if (!share) {
     if (state.notice) el("message").textContent = state.notice;
     return;
@@ -34,11 +52,15 @@ function show(state) {
   el("mode").textContent = (share.write ? "Read and write" : "Read only") + " · " + share.folder;
   el("url").value = share.url;
   el("key").value = share.key;
+  el("firewallRunning").hidden = !(windows && share.tailscale);
 }
-async function refresh(initial = false) {
+async function refresh() {
   const state = await invoke("share_status");
   if (!state.available) throw Error("Place the Jalantol agent executable next to the desktop app.");
-  if (initial && state.saved && !state.running) {
+  // Offer the last folder once, as soon as the page is unlocked.
+  if (!filled && !state.locked) filled = true;
+  else state.saved = null;
+  if (state.saved && !state.running) {
     el("folder").value = state.saved.folder;
     el("write").checked = !!state.saved.write;
     el("tailscale").checked = !!state.saved.tailscale;
@@ -58,7 +80,7 @@ async function copy(id) {
   el("message").textContent = (id === "url" ? "Address" : "Access key") + " copied.";
 }
 el("choose").onclick = () => task("", async () => {
-  const path = await invoke("pick", { client: false });
+  const path = await invoke("pick", { client: false, purpose: "share" });
   if (path) el("folder").value = path;
 });
 el("start").onclick = () => task("Starting the share…", async () => {
@@ -66,10 +88,22 @@ el("start").onclick = () => task("Starting the share…", async () => {
   await invoke("start_share", { options });
   await refresh();
 });
-el("stop").onclick = () => task("Letting open transfers finish…", async () => {
+el("stop").onclick = el("lockedStop").onclick = () => task("Letting open transfers finish…", async () => {
   await invoke("stop_share");
   await refresh();
 });
+el("unlock").onclick = () => task("Waiting for this computer's sign-in…", async () => {
+  await invoke("unlock");
+  await refresh();
+});
+el("tailscale").onchange = firewall;
+// Using this page counts as activity for the dashboard's inactivity lock.
+let pinged = 0;
+for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
+  if (Date.now() - pinged < 30000) return;
+  pinged = Date.now();
+  invoke("share_activity").catch(() => {});
+}, { passive: true });
 el("open").onclick = () => task("", () => invoke("open_share"));
 el("copyUrl").onclick = () => copy("url");
 el("copyKey").onclick = () => copy("key");
@@ -81,4 +115,4 @@ el("reveal").onclick = () => {
 };
 // Notice a share that stopped on its own (folder removed, Tailscale down).
 setInterval(() => { if (!busy && !document.hidden) refresh().catch(() => {}); }, 5000);
-task("", () => refresh(true));
+task("", refresh);

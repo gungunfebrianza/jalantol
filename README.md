@@ -52,7 +52,7 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 ### Share from the desktop app
 
-Prefer not to use a terminal? Open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. The app remembers the folder and options, never the key. It refuses an entire drive and Jalantol's own data folder.
+Prefer not to use a terminal? Open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it. The computer stays awake while a folder is shared. When the dashboard locks after inactivity, the share page hides the address and key until you unlock, but **Stop sharing** still works. The app remembers the folder and options, never the key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
 
 ![The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button](docs/screenshots/desktop-share.png)
 
