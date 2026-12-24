@@ -360,6 +360,8 @@ Error: another Jalantol sync is already running for D:\Dari-Spark
 
 Ini sengaja, supaya dua proses tidak saling menimpa file.
 
+> 🆕 Ingin share di Spark tetap hidup setelah reboot, dengan key yang tidak berubah, dan sync di PC yang jalan sendiri lewat Task Scheduler? Lihat [Share DGX Spark yang Selalu Hidup](2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md).
+
 ---
 
 ## 13. Arah sebaliknya: kirim dataset dari Windows ke Spark
