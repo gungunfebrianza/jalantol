@@ -1165,8 +1165,14 @@ impl Anchor {
                 Err(e) => return Err(e.into()),
             }
         }
+        // Makes the new name durable. The share's handle cannot be synced: on
+        // Linux cap-std opens folders with O_PATH, so fsync on it fails with
+        // EBADF. The file is published either way, so a failed sync is not an
+        // upload failure.
         #[cfg(unix)]
-        self.dir.try_clone()?.into_std_file().sync_all()?;
+        if let Err(e) = self.dir.open(".").and_then(|d| d.sync_all()) {
+            eprintln!("Folder sync after publishing {}: {e}", self.name);
+        }
         Ok(())
     }
 
