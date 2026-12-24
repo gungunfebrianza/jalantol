@@ -44,6 +44,8 @@ enum Action {
     /// Store, check or forget the access key for a share on this computer.
     #[command(subcommand)]
     Key(KeyAction),
+    /// List the syncs scheduled on this computer with `sync --schedule`.
+    Schedules,
     /// Run a share as a systemd user service on Linux, with a fixed key.
     #[command(subcommand)]
     Service(ServiceAction),
@@ -143,6 +145,8 @@ enum KeyAction {
     Status { host: String },
     /// Remove the stored key for a share.
     Forget { host: String },
+    /// List the shares with a stored key, where each is kept, and fingerprints.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -265,7 +269,15 @@ fn key(host: &std::net::SocketAddrV4) -> Result<String> {
         Ok(key) => key,
         Err(std::env::VarError::NotPresent) => match keystore::lookup(host) {
             Some(key) => key,
-            None => prompt_key()?,
+            None => {
+                let key = prompt_key()?;
+                // A scheduled run has nobody to type a key: say what fixes it.
+                ensure!(
+                    !key.is_empty() || std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                    "no key is stored for {host} and none was typed or piped: run `jalantol key save {host}`, or set JALANTOL_TOKEN"
+                );
+                key
+            }
         },
         Err(e) => return Err(e.into()),
     };
@@ -292,12 +304,7 @@ async fn stop_signal() {
 fn main() -> ExitCode {
     let Err(e) = run(Cli::parse().action) else {
         if runlog::logging() {
-            eprintln!(
-                "[{}{}{}",
-                runlog::now(),
-                runlog::FINISHED,
-                runlog::outcome(0)
-            );
+            eprintln!("{}", runlog::finished(0, None));
         }
         return ExitCode::SUCCESS;
     };
@@ -319,12 +326,7 @@ fn main() -> ExitCode {
         eprintln!("Error: {e:?}");
     }
     if runlog::logging() {
-        eprintln!(
-            "[{}{}{}",
-            runlog::now(),
-            runlog::FINISHED,
-            runlog::outcome(code)
-        );
+        eprintln!("{}", runlog::finished(code, Some(&format!("{e:#}"))));
     }
     ExitCode::from(code)
 }
@@ -336,6 +338,7 @@ fn run(action: Action) -> Result<()> {
         Action::Drive(action) => drive::run(action),
         Action::Devices => devices::show(),
         Action::Key(action) => key_command(action),
+        Action::Schedules => list_schedules(),
         Action::Service(action) => match action {
             ServiceAction::Install {
                 folder,
@@ -454,7 +457,9 @@ fn run(action: Action) -> Result<()> {
             schedule_status,
         } => {
             if schedule_status {
-                let folder = PathBuf::from(server::shown(&std::path::absolute(&folder)?));
+                let folder = schedule::without_trailing_slash(&PathBuf::from(server::shown(
+                    &std::path::absolute(&folder)?,
+                )));
                 let name = schedule::existing(&host, &folder);
                 println!(
                     "{}\n{}",
@@ -528,8 +533,61 @@ fn run(action: Action) -> Result<()> {
     }
 }
 
+/// `jalantol schedules`: every scheduled sync, with its next and last run.
+fn list_schedules() -> Result<()> {
+    let all = schedule::list();
+    if all.is_empty() {
+        println!(
+            "No syncs are scheduled on this computer. Add one with: jalantol sync HOST FOLDER --schedule 1h"
+        );
+        return Ok(());
+    }
+    for (i, job) in all.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        println!("{}", schedule::shown_name(&job.name));
+        println!(
+            "  {} -> {}, every {} min",
+            job.host,
+            job.folder.display(),
+            job.every / 60
+        );
+        match schedule::describe(&job.name) {
+            Ok(state) => {
+                for line in state.lines() {
+                    println!("  {line}");
+                }
+            }
+            Err(_) => println!("  Missing from the scheduler: set it up again with --schedule"),
+        }
+        match runlog::last_outcome(&job.log) {
+            Some(last) => println!("  Last sync: {last}"),
+            None => println!("  Last sync: none yet"),
+        }
+        println!("  Log: {}", job.log.display());
+    }
+    Ok(())
+}
+
 fn key_command(action: KeyAction) -> Result<()> {
     let (host, addr) = match &action {
+        KeyAction::List => {
+            let all = keystore::list();
+            if all.is_empty() {
+                println!(
+                    "No keys are stored on this computer. Add one with: jalantol key save HOST"
+                );
+            }
+            for (addr, stored) in all {
+                println!(
+                    "{addr}  fingerprint {}  in {}",
+                    keystore::fingerprint(&stored.key),
+                    stored.place
+                );
+            }
+            return Ok(());
+        }
         KeyAction::Save { host, .. } | KeyAction::Status { host } | KeyAction::Forget { host } => {
             (host.clone(), devices::resolve(host)?)
         }
@@ -566,6 +624,7 @@ fn key_command(action: KeyAction) -> Result<()> {
             ),
             None => println!("No key is stored for {addr}."),
         },
+        KeyAction::List => unreachable!("handled above"),
         KeyAction::Forget { .. } => {
             if keystore::forget(&addr)? {
                 println!("Removed the stored key for {addr}.");
@@ -585,7 +644,7 @@ fn schedule_sync(
     every: Option<std::time::Duration>,
 ) -> Result<()> {
     let folder = std::path::absolute(folder)?;
-    let shown = PathBuf::from(server::shown(&folder));
+    let shown = schedule::without_trailing_slash(&PathBuf::from(server::shown(&folder)));
     let name = schedule::name(host, &shown);
     let Some(every) = every else {
         let name = schedule::existing(host, &shown);
@@ -601,10 +660,20 @@ fn schedule_sync(
         "schedule a sync at most once a minute, e.g. --schedule 30m"
     );
     let addr = devices::resolve(host)?;
-    ensure!(
-        keystore::lookup(&addr).is_some(),
-        "store the key for {addr} first, so the task can use it: jalantol key save {host}"
-    );
+    let Some(key) = keystore::lookup(&addr) else {
+        anyhow::bail!(
+            "store the key for {addr} first, so the scheduled sync can use it: jalantol key save {host}"
+        );
+    };
+    // A desktop keyring is locked while you are logged out; the timer is not.
+    #[cfg(target_os = "linux")]
+    if let Some(place) = keystore::save_file(&addr, &key)? {
+        println!(
+            "Also stored the key in {place}, so the timer can read it while you are logged out."
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = key;
     let exe = PathBuf::from(server::shown(&std::env::current_exe()?.canonicalize()?));
     let log = schedule::log_path(&name)?;
     let start = (chrono::Local::now() + chrono::Duration::minutes(1))
@@ -620,14 +689,14 @@ fn schedule_sync(
         start: &start,
     };
     let first = schedule::register(&name, &task)?;
-    // A task from 0.8.3 for this sync has the name without the path's hash.
+    // A task from a 0.8.3 build of main has the name without the path's hash.
     let legacy = schedule::legacy_name(host, &shown);
     if cfg!(windows)
         && schedule::existing(host, &shown) == name
         && schedule::describe(&legacy).is_ok()
     {
         schedule::unregister(&legacy)?;
-        println!("Replaced the task 0.8.3 made for this sync: {legacy}");
+        println!("Replaced the older task for this sync: {legacy}");
     }
     println!(
         "Scheduled {}: every {} min, {first}.",

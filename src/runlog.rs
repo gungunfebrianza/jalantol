@@ -37,12 +37,31 @@ pub fn outcome(code: u8) -> String {
     }
 }
 
-/// The last `Finished` line of a log, without its timestamp brackets.
+/// Separates a run's outcome from its cause on a `Finished` line.
+const BECAUSE: &str = "; because: ";
+
+/// The `[time] Finished: …` line that ends a logged run, with the first line
+/// of the error that ended it, so `--schedule-status` can say what happened.
+pub fn finished(code: u8, cause: Option<&str>) -> String {
+    let mut line = format!("[{}{FINISHED}{}", now(), outcome(code));
+    if let Some(cause) = cause.and_then(|c| c.lines().next()) {
+        let cause: String = cause.chars().take(200).collect();
+        line.push_str(BECAUSE);
+        line.push_str(cause.trim());
+    }
+    line
+}
+
+/// The last `Finished` line of a log: `ok at TIME`, or
+/// `exit code 2 (host unreachable) at TIME: CAUSE`.
 pub fn last_outcome(log: &Path) -> Option<String> {
     let text = fs::read_to_string(log).ok()?;
     let line = text.lines().rev().find(|l| l.contains(FINISHED))?;
     let (at, what) = line.trim_start_matches('[').split_once(FINISHED)?;
-    Some(format!("{what} at {at}"))
+    Some(match what.split_once(BECAUSE) {
+        Some((what, cause)) => format!("{what} at {at}: {cause}"),
+        None => format!("{what} at {at}"),
+    })
 }
 
 /// Leave out one line per file; summaries, skips, conflicts and errors stay.
@@ -202,13 +221,13 @@ pub fn limit(limit: Duration) {
         std::thread::sleep(limit);
         STOPPING.store(true, Ordering::Relaxed);
         std::thread::sleep(grace);
-        eprintln!(
-            "[{}] Stopped after --max-time {} s; the next sync continues where this one stopped",
-            now(),
+        let why = format!(
+            "stopped after --max-time {} s in the middle of a transfer or listing; a download in progress resumes on the next run",
             limit.as_secs()
         );
+        eprintln!("[{}] S{}", now(), &why[1..]);
         if logging() {
-            eprintln!("[{}{FINISHED}{}", now(), outcome(exit::TIMED_OUT));
+            eprintln!("{}", finished(exit::TIMED_OUT, Some(&why)));
         }
         std::process::exit(i32::from(exit::TIMED_OUT));
     });
@@ -246,6 +265,21 @@ mod tests {
         assert_eq!(
             last_outcome(&log).as_deref(),
             Some("exit code 2 (host unreachable) at 2026-12-25 11:00:03")
+        );
+        let line = finished(
+            exit::UNREACHABLE,
+            Some("nothing is listening at 100.64.0.10:7433\nmore"),
+        );
+        assert!(line.ends_with("] Finished: exit code 2 (host unreachable); because: nothing is listening at 100.64.0.10:7433"), "{line}");
+        fs::write(&log, format!("{line}\n")).unwrap();
+        let read = last_outcome(&log).unwrap();
+        assert!(
+            read.starts_with("exit code 2 (host unreachable) at 20"),
+            "{read}"
+        );
+        assert!(
+            read.ends_with(": nothing is listening at 100.64.0.10:7433"),
+            "{read}"
         );
     }
 

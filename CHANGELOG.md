@@ -5,45 +5,8 @@ Release notes for each tagged version. Older releases are described on the
 
 ## 0.8.4
 
-### Fixed
-
-- Two scheduled syncs into folders with the same name (`D:\A\Data` and
-  `E:\B\Data`) replaced each other's task and shared a log. Job names and
-  logs now end with a short hash of the whole path; tasks made by 0.8.3 are
-  still found by `--schedule-status` and `--unschedule`, and replaced by
-  `--schedule`.
-- A desktop share with **Keep the same access key** moved to a random port
-  when 7433 was taken, so syncing computers lost it. It now says the port is
-  in use instead.
-- A device name that cannot be looked up because Tailscale is down on this
-  computer counted as a failure (exit code 1); it is now unreachable (2).
-- `--max-time` ended the process mid-file. Transfers now finish the file in
-  progress and take no new one, so the hash cache and two-way state are
-  saved; a run that is still stuck after a grace period is ended as before.
-- A refused key in `key save` exits with code 3, like other refused keys.
-- The pre-commit hook used the Microsoft Store `python3` placeholder on
-  Windows, which blocked every commit. It now uses the first Python that runs.
-- `--unschedule` leaves no empty **Jalantol** folder in Task Scheduler.
-
-### Added
-
-- `sync --schedule` on Linux (a systemd user timer) and macOS (a launchd
-  agent), with the same `--schedule-status` and `--unschedule`.
-- `key save` on Linux without a Secret Service keeps the key in
-  `~/.config/jalantol/keys/` (folder 700, file 600).
-- `service install --bind IP` listens on one Tailscale or loopback address.
-- Units from `service install` and `--schedule` refuse privilege gain
-  (`NoNewPrivileges`, `RestrictSUIDSGID`, `RestrictRealtime`,
-  `LockPersonality`).
-- `service install` and `--schedule` warn when they would run a copy of
-  Jalantol from Downloads or another folder that tends to be cleaned up.
-- `scripts/check-secrets.py` also refuses real Tailscale addresses, Google
-  OAuth client secrets and tokens, and Tailscale auth keys.
-- CI runs `scripts/linux-e2e.sh` on Ubuntu x86-64 and ARM64: `service
-  install`, a restart, `systemctl stop`, `key save` and a timer-driven sync
-  against the real systemd user manager.
-
-## 0.8.3
+0.8.3 was tagged but never released: its build stopped on a test that only
+failed on Linux. Everything it had is in 0.8.4.
 
 ### Shares that run unattended
 
@@ -51,43 +14,71 @@ Release notes for each tagged version. Older releases are described on the
   on Linux with a fixed key in `~/.config/jalantol/NAME.env` (mode 600): it
   starts at boot, survives logout (linger), and restarts after errors.
   `service status [--show-key]` and `service uninstall` go with it;
-  `--new-key` replaces the key, `--name` allows several shares.
+  `--new-key` replaces the key, `--name` allows several shares and `--bind IP`
+  listens on one Tailscale or loopback address.
+- The unit refuses privilege gain (`NoNewPrivileges`, `RestrictSUIDSGID`,
+  `RestrictRealtime`, `LockPersonality`). Settings that need user namespaces
+  are left out: Ubuntu 24.04 restricts those for user services.
+- `service install` and `--schedule` warn when they would run a copy of
+  Jalantol from Downloads or another folder that tends to be cleaned up.
 - A share started with `JALANTOL_TOKEN` prints the key's fingerprint, not the
-  key, so service logs (the systemd journal) no longer hold it.
+  key, so service logs (the systemd journal) never hold it.
 - `serve` stops cleanly on SIGTERM (`systemctl stop`, shutdown) as on Ctrl+C,
   letting open transfers finish.
 - `serve --tailscale` without a terminal waits up to two minutes for
   Tailscale to connect instead of failing at boot.
 - The desktop app can keep a folder's key across restarts (**Keep the same
-  access key next time**), in the OS credential store.
+  access key next time**), in the OS credential store. Such a share stays on
+  port 7433 and says so when the port is taken, instead of moving.
 
 ### Syncs that run unattended
 
 - `jalantol key save HOST` checks a share's key and stores it in Windows
-  Credential Manager, the macOS Keychain or the Secret Service; `ls`, `get`,
-  `send` and `sync` use it when `JALANTOL_TOKEN` is not set. `key status` and
-  `key forget` go with it.
-- `sync --schedule 1h` registers a hidden Windows Task Scheduler task (runs
-  missed while asleep start on wake, no overlapping runs, a log under
-  `%LOCALAPPDATA%\.jalantol\logs`); `--schedule-status` shows the next run and
-  the last result, `--unschedule` removes it.
+  Credential Manager, the macOS Keychain or the Secret Service, or on Linux
+  without one in `~/.config/jalantol/keys/` (folder 700, file 600). `ls`,
+  `get`, `send` and `sync` use it when `JALANTOL_TOKEN` is not set.
+  `key status`, `key list` and `key forget` go with it.
+- `sync --schedule 1h` runs a sync on its own, one run at a time, hidden and
+  logged: a Task Scheduler task on Windows (runs missed while asleep start on
+  wake), a systemd user timer on Linux, a launchd agent on macOS.
+  `--schedule-status` shows the next run and the last result,
+  `--unschedule` removes the job and its log, and `jalantol schedules` lists
+  every scheduled sync on the computer. Jobs are named after the folder and a
+  short hash of its whole path, so folders with the same name stay separate.
+- On Linux, `--schedule` also keeps the key in the key file, because a
+  desktop keyring is locked while you are logged out.
 - `sync --quiet` prints one summary per run; `--log FILE` appends output with
-  timestamps and a `Finished:` line, trimmed past 1 MiB; `--max-time` stops a
-  run that hangs.
-- Exit codes: 2 when the host is unreachable, 3 when the key is refused, 4
-  after `--max-time`, so a scheduler can tell waiting from fixing.
+  timestamps and a `Finished:` line that names the cause of a failure,
+  trimmed past 1 MiB.
+- `--max-time` stops a run that takes too long: transfers finish the file in
+  progress and take no new one, so the hash cache and two-way state are
+  saved; a run still stuck after a grace period is ended, and a download in
+  progress resumes on the next run.
+- Exit codes: 2 when the host is unreachable (asleep, rebooting, Tailscale
+  down on either side), 3 when the key is refused, 4 after `--max-time`, so a
+  scheduler can tell waiting from fixing.
 - After a failed run, `--every` tries again after 30 s and backs off from
   there, so an hourly sync catches a rebooted host within minutes instead of
   an hour later.
 - A refused key says how to fix it for good: a fixed key on the host and
-  `jalantol key save` on the client.
+  `jalantol key save` on the client. A run with no stored key and nobody to
+  type one says to run `jalantol key save`.
 
 ### Other
 
 - The Linux ARM64 (DGX Spark) download now includes the desktop app. Its
   `jalantol` stays headless, so it still runs on a server without GTK.
-- A check on every push, docs included, refuses real-looking access keys;
-  `git config core.hooksPath .githooks` runs it before each commit.
+- A check on every push, docs included, refuses real-looking access keys,
+  Tailscale addresses, Google OAuth secrets and tokens, and Tailscale auth
+  keys; `git config core.hooksPath .githooks` runs it before each commit.
+- `scripts/check-links.py` refuses Markdown links and images that point at a
+  missing file; it runs on every push and in the pre-commit hook. It found a
+  broken screenshot in the Google Drive guide, now fixed.
+- `docs/blog/CHECKLIST.md`: what to check before publishing a post, since
+  screenshots cannot be scanned for keys or addresses.
+- CI runs `scripts/linux-e2e.sh` (Ubuntu x86-64 and ARM64) and
+  `scripts/macos-e2e.sh` against the real systemd user manager and launchd:
+  service install, restart, `systemctl stop`, `key save` and a scheduled sync.
 
 ## 0.8.2
 

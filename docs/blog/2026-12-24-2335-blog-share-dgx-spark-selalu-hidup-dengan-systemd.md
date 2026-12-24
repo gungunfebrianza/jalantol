@@ -2,7 +2,7 @@
 title: "Share DGX Spark yang Selalu Hidup: systemd, Key Tetap, dan Sync Otomatis dari Windows"
 date: 2026-12-24 23:35
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.3 (langkah manualnya berlaku juga untuk 0.8.1 dan 0.8.2; bagian yang butuh 0.8.3 diberi tanda 🆕)
+version: Jalantol 0.8.4 (langkah manualnya berlaku juga untuk 0.8.1 dan 0.8.2; bagian yang butuh 0.8.4 diberi tanda 🆕)
 tags: [tutorial, dgx-spark, linux, systemd, windows, task-scheduler, sync, tailscale]
 ---
 
@@ -24,9 +24,9 @@ Di artikel ini kita bereskan ketiganya, sehingga hasilnya **berjalan sendiri tan
 - Share memakai **access key tetap** yang disimpan di file yang hanya bisa dibaca akunmu. Reboot tidak lagi mengganti key.
 - Di Windows, **Task Scheduler** menjalankan sync setiap jam. Key-nya disimpan **terenkripsi oleh Windows** untuk akunmu saja, bukan sebagai teks biasa.
 
-Semua output Windows di artikel ini **asli**, hasil menjalankan build Jalantol 0.8.3. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
+Semua output Windows di artikel ini **asli**, hasil menjalankan build Jalantol 0.8.4. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
 
-> 🆕 **Pakai Jalantol 0.8.3?** Semua yang dibahas di sini bisa dilakukan dengan tiga perintah. Lihat [Jalur cepat](#21--jalur-cepat-dengan-jalantol-083). Langkah manual tetap dijelaskan supaya kamu paham apa yang terjadi, dan untuk versi 0.8.1 atau 0.8.2.
+> 🆕 **Pakai Jalantol 0.8.4?** Semua yang dibahas di sini bisa dilakukan dengan tiga perintah. Lihat [Jalur cepat](#21--jalur-cepat-dengan-jalantol-084). Langkah manual tetap dijelaskan supaya kamu paham apa yang terjadi, dan untuk versi 0.8.1 atau 0.8.2.
 
 ---
 
@@ -59,7 +59,7 @@ Untuk share yang memang ingin selalu hidup, perilaku itu malah merepotkan. Lihat
 
 ![Sync --every 10 di PowerShell: putaran pertama berhasil, putaran kedua berhenti dengan 401 Unauthorized: Invalid access key, beserta saran memberi host key tetap lewat jalantol service install dan menyimpannya dengan jalantol key save HOST](images/2026-12-24-share-dgx-spark-selalu-hidup/01-sync-berhenti-kunci-baru.png)
 
-*Putaran pertama berhasil. Di antara putaran pertama dan kedua, share di Spark dimulai ulang dan membuat key baru. Putaran kedua ditolak, dan sync berhenti dengan kode keluar `3`. Pesannya (🆕 0.8.3) langsung menyebut dua obat permanennya, yang kita pasang di artikel ini. Untuk demo ini, jeda sync dipersingkat menjadi 10 detik.*
+*Putaran pertama berhasil. Di antara putaran pertama dan kedua, share di Spark dimulai ulang dan membuat key baru. Putaran kedua ditolak, dan sync berhenti dengan kode keluar `3`. Pesannya (🆕 0.8.4) langsung menyebut dua obat permanennya, yang kita pasang di artikel ini. Untuk demo ini, jeda sync dipersingkat menjadi 10 detik.*
 
 Kenapa sync tidak mencoba lagi saja? Karena mencoba lagi dengan key yang sudah ditolak tidak akan pernah berhasil. Sejak 0.8.1, Jalantol berhenti dan memberi tahu penyebabnya, daripada mengulang tanpa akhir.
 
@@ -84,11 +84,11 @@ systemd --user                                        sync-spark.log  (catatan s
            └──────────── Tailscale (terenkripsi) ─────────┘
 ```
 
-Satu prinsip yang kita pegang: **key tidak pernah ditulis sebagai teks biasa di tempat yang bisa dibaca orang lain.** Di Spark, key ada di file yang hanya bisa dibaca akunmu. Di Windows, key dienkripsi dengan DPAPI, sehingga file `spark-key.xml` tidak berguna di komputer lain atau di akun Windows lain. Dengan 0.8.3, key di Windows disimpan di **Windows Credential Manager**, yang juga memakai DPAPI.
+Satu prinsip yang kita pegang: **key tidak pernah ditulis sebagai teks biasa di tempat yang bisa dibaca orang lain.** Di Spark, key ada di file yang hanya bisa dibaca akunmu. Di Windows, key dienkripsi dengan DPAPI, sehingga file `spark-key.xml` tidak berguna di komputer lain atau di akun Windows lain. Dengan 0.8.4, key di Windows disimpan di **Windows Credential Manager**, yang juga memakai DPAPI.
 
-### 2.1 🆕 Jalur cepat dengan Jalantol 0.8.3
+### 2.1 🆕 Jalur cepat dengan Jalantol 0.8.4
 
-Mulai 0.8.3, Jalantol punya perintah untuk semua langkah di artikel ini.
+Mulai 0.8.4, Jalantol punya perintah untuk semua langkah di artikel ini.
 
 **Di Spark**, satu perintah membuat key tetap, menulis service systemd, menyalakannya, dan mengaktifkan linger:
 
@@ -114,24 +114,26 @@ Key-nya hanya dicetak **sekali**, saat dibuat. Menjalankan `service install` lag
 .\jalantol.exe sync 100.64.0.10 D:\Dari-Spark --replace --schedule 1h
 ```
 
-![key save 100.64.0.10: Access key (input hidden), Stored the key for 100.64.0.10:7433 in Windows Credential Manager (fingerprint 03dcd41308e1); key status menunjukkan key yang sama]({I}05-key-save.png)
+![key save 100.64.0.10: Access key (input hidden), Stored the key for 100.64.0.10:7433 in Windows Credential Manager (fingerprint 03dcd41308e1); key status menunjukkan key yang sama](images/2026-12-24-share-dgx-spark-selalu-hidup/05-key-save.png)
 
 *`key save` meminta key tanpa menampilkannya, mengujinya ke Spark, lalu menyimpannya di Windows Credential Manager. Key yang ditolak Spark tidak disimpan. Sidik jari (`fingerprint`) bisa dicocokkan dengan `jalantol service status` di Spark tanpa memperlihatkan key-nya.*
 
-![sync --schedule 1h: Scheduled Jalantol\Sync 100.64.0.10 to Dari-Spark, every 60 min, It runs while you are signed in, hidden, dan lokasi log]({I}06-schedule.png)
+![sync --schedule 1h: Scheduled Jalantol\Sync 100.64.0.10 to Dari-Spark (93de4f), every 60 min, It runs while you are signed in, hidden, dan lokasi log](images/2026-12-24-share-dgx-spark-selalu-hidup/06-schedule.png)
 
 *`--schedule 1h` mendaftarkan task di Task Scheduler, di folder **Jalantol**. Task-nya berjalan tanpa jendela selama kamu login, tidak pernah tumpang tindih, dan sync yang terlewat karena PC tidur dijalankan begitu PC bangun.*
 
 Untuk memeriksanya kapan saja:
 
-![sync --schedule-status: Next Run Time, Status Ready, Last Run Time, Last sync: ok, dan isi log dengan Sync started, 1 copied, 2031 identical, Finished: ok]({I}07-schedule-status.png)
+![sync --schedule-status: Next Run Time, Status Ready, Last Run Time, Last sync: ok dan lokasi log; jalantol schedules menampilkan sync yang sama beserta jadwal dan hasil terakhirnya](images/2026-12-24-share-dgx-spark-selalu-hidup/07-schedule-status.png)
 
-*`--schedule-status` menampilkan jadwal berikutnya dan hasil sync terakhir. Hasilnya dibaca dari log, karena kolom **Last Run Result** di Task Scheduler selalu `0` untuk task tersembunyi. Log-nya ringkas (`--quiet`): satu ringkasan per putaran, bukan satu baris per file.*
+*`--schedule-status` menampilkan jadwal berikutnya dan hasil sync terakhir. Hasilnya dibaca dari log, karena kolom **Last Run Result** di Task Scheduler selalu `0` untuk task tersembunyi. `jalantol schedules` menampilkan hal yang sama untuk semua sync terjadwal di PC ini. Log-nya ringkas (`--quiet`): satu ringkasan per putaran, bukan satu baris per file; baca dengan `Get-Content -Encoding utf8 FILE-LOG`.*
 
 Beberapa catatan:
 
 - `--schedule` butuh **Windows 10 versi 1809 atau lebih baru**, karena task-nya disembunyikan oleh `conhost.exe --headless`.
-- 🆕 Mulai 0.8.4, nama task dan nama log diakhiri kode pendek dari path folder lengkap, misalnya `Jalantol\Sync 100.64.0.10 to Dari-Spark (4e7a58)`. Jadi `D:\A\Dari-Spark` dan `E:\B\Dari-Spark` mendapat task dan log sendiri-sendiri. Task buatan 0.8.3 tetap dikenali `--schedule-status` dan `--unschedule`, dan diganti otomatis saat kamu menjalankan `--schedule` lagi.
+- Nama task dan nama log diakhiri kode pendek dari path folder lengkap, misalnya `Jalantol\Sync 100.64.0.10 to Dari-Spark (93de4f)`. Jadi `D:\A\Dari-Spark` dan `E:\B\Dari-Spark` mendapat task dan log sendiri-sendiri.
+- Kalau sync gagal, baris `Last sync:` juga menyebut penyebabnya, misalnya `exit code 2 (host unreachable) at …: nothing is listening at 100.64.0.10:7433`.
+- `.\jalantol.exe schedules` menampilkan **semua** sync terjadwal di PC ini sekaligus, dan `.\jalantol.exe key list` semua key yang tersimpan.
 - Di Windows PowerShell 5.1, baca log dengan `Get-Content -Encoding utf8 FILE-LOG`, supaya nama file yang mengandung huruf beraksen tampil benar.
 
 Selesai. Bagian 4 sampai 11 menjelaskan apa yang dilakukan perintah-perintah ini di balik layar, sekaligus cara manualnya untuk Jalantol 0.8.1 dan 0.8.2.
@@ -140,7 +142,7 @@ Selesai. Bagian 4 sampai 11 menjelaskan apa yang dilakukan perintah-perintah ini
 
 ## 3. Yang perlu disiapkan
 
-- **DGX Spark** dengan Jalantol 0.8.1 atau lebih baru (0.8.3 untuk jalur cepat) di `/usr/local/bin/jalantol`. Cara memasangnya ada di [panduan install Jalantol di DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md). Cek dengan `jalantol --version`.
+- **DGX Spark** dengan Jalantol 0.8.1 atau lebih baru (0.8.4 untuk jalur cepat) di `/usr/local/bin/jalantol`. Cara memasangnya ada di [panduan install Jalantol di DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md). Cek dengan `jalantol --version`.
 - **PC Windows** dengan Jalantol versi yang sama di `%LOCALAPPDATA%\Programs\Jalantol`, seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
 - **Tailscale** aktif di kedua perangkat, dalam satu tailnet. Catat alamat Tailscale Spark dengan `tailscale ip -4`. Di artikel ini saya memakai alamat contoh `100.64.0.10`; ganti dengan alamatmu sendiri.
 - **Folder yang dibagikan**, misalnya `~/hasil-training`.
@@ -150,7 +152,7 @@ Selesai. Bagian 4 sampai 11 menjelaskan apa yang dilakukan perintah-perintah ini
 
 ## 4. Langkah 1: Buat access key tetap di Spark
 
-> 🆕 Dengan 0.8.3, `jalantol service install` mengerjakan langkah 1 sampai 4 sekaligus (bagian 2.1). Bacalah bagian ini untuk memahami hasilnya, atau ikuti langkahnya kalau kamu memakai 0.8.1 atau 0.8.2.
+> 🆕 Dengan 0.8.4, `jalantol service install` mengerjakan langkah 1 sampai 4 sekaligus (bagian 2.1). Bacalah bagian ini untuk memahami hasilnya, atau ikuti langkahnya kalau kamu memakai 0.8.1 atau 0.8.2.
 
 Jalantol membaca key dari variabel `JALANTOL_TOKEN`. Kalau variabel itu ada, `serve` memakainya, alih-alih membuat key acak. Kita simpan variabel itu di sebuah file:
 
@@ -224,7 +226,7 @@ Arti setiap baris:
 
 Baris `After=` membantu di sistem yang mendukungnya, tapi jangan diandalkan. User service tidak bisa benar-benar menunggu service sistem seperti `tailscaled`. Yang menjamin share akhirnya jalan adalah `Restart=`.
 
-**Kenapa `KillSignal=SIGINT`?** (Hanya perlu sebelum 0.8.3. Mulai 0.8.3, `serve` menangani `SIGTERM` dari systemd sama seperti Ctrl+C, jadi unit buatan `service install` tidak memerlukannya.) Tanpa baris ini, systemd menghentikan `serve` dengan `SIGTERM`, dan prosesnya langsung mati di tengah transfer. Data tidak rusak, karena file yang belum selesai di PC disimpan sebagai `.part` dan dilanjutkan di sync berikutnya. Tapi dengan `SIGINT`, `serve` berhenti seperti saat kamu menekan Ctrl+C: ia mencetak `Stopping: finishing open transfers…` dan memberi transfer yang sedang jalan waktu hingga 10 detik untuk selesai.
+**Kenapa `KillSignal=SIGINT`?** (Hanya perlu sebelum 0.8.4. Mulai 0.8.4, `serve` menangani `SIGTERM` dari systemd sama seperti Ctrl+C, jadi unit buatan `service install` tidak memerlukannya.) Tanpa baris ini, systemd menghentikan `serve` dengan `SIGTERM`, dan prosesnya langsung mati di tengah transfer. Data tidak rusak, karena file yang belum selesai di PC disimpan sebagai `.part` dan dilanjutkan di sync berikutnya. Tapi dengan `SIGINT`, `serve` berhenti seperti saat kamu menekan Ctrl+C: ia mencetak `Stopping: finishing open transfers…` dan memberi transfer yang sedang jalan waktu hingga 10 detik untuk selesai.
 
 > 💡 **Share yang bisa ditulisi.** Untuk share penerima kiriman dari PC (artikel sebelumnya, bagian 13), buat service kedua, misalnya `jalantol-datasets.service`, dengan `ExecStart=/usr/local/bin/jalantol serve %h/datasets --tailscale --write --port 7434` dan file key-nya sendiri. Satu key per share: key share baca saja tidak boleh bisa dipakai untuk menulis.
 
@@ -258,11 +260,11 @@ Access key: 3f9a1c0e7b2d4a6f8e1b5c9d0a7e3f2b6c4d8e0a1b9f7c5d
 Press Ctrl+C to stop.
 ```
 
-Kalau statusnya `activating (auto-restart)`, berarti `serve` berhenti dan sedang menunggu untuk dicoba lagi. (🆕 Di 0.8.3, saat boot `serve` sendiri menunggu Tailscale sampai 2 menit, dengan pesan `Waiting up to 120 s for Tailscale to connect…`, sebelum menyerah.) Lihat pesan error-nya dengan `journalctl` di atas, lalu cocokkan dengan [tabel troubleshooting](#15-troubleshooting).
+Kalau statusnya `activating (auto-restart)`, berarti `serve` berhenti dan sedang menunggu untuk dicoba lagi. (🆕 Di 0.8.4, saat boot `serve` sendiri menunggu Tailscale sampai 2 menit, dengan pesan `Waiting up to 120 s for Tailscale to connect…`, sebelum menyerah.) Lihat pesan error-nya dengan `journalctl` di atas, lalu cocokkan dengan [tabel troubleshooting](#15-troubleshooting).
 
-🆕 Mulai 0.8.3, share yang key-nya berasal dari `JALANTOL_TOKEN` hanya mencetak sidik jarinya: `Access key: set by JALANTOL_TOKEN (fingerprint 03dcd41308e1)`. Jadi key tidak lagi tersimpan di journal.
+🆕 Mulai 0.8.4, share yang key-nya berasal dari `JALANTOL_TOKEN` hanya mencetak sidik jarinya: `Access key: set by JALANTOL_TOKEN (fingerprint 03dcd41308e1)`. Jadi key tidak lagi tersimpan di journal.
 
-> ⚠️ **Sebelum 0.8.3, key ikut tercatat di journal.** Karena banner dicetak ke output, baris `Access key:` tersimpan di journal systemd. `root` dan anggota grup `adm` atau `systemd-journal` juga bisa membaca journal. Di Spark bersama satu lab, update ke 0.8.3, lalu ganti key-nya (bagian 12), karena key lama sudah ada di journal. Periksa siapa saja anggota grup itu dengan `getent group adm systemd-journal`.
+> ⚠️ **Sebelum 0.8.4, key ikut tercatat di journal.** Karena banner dicetak ke output, baris `Access key:` tersimpan di journal systemd. `root` dan anggota grup `adm` atau `systemd-journal` juga bisa membaca journal. Di Spark bersama satu lab, update ke 0.8.4, lalu ganti key-nya (bagian 12), karena key lama sudah ada di journal. Periksa siapa saja anggota grup itu dengan `getent group adm systemd-journal`.
 
 Untuk menyalin key ke PC nanti, ambil langsung dari file-nya:
 
@@ -318,7 +320,7 @@ Kalau yang muncul `nothing is listening at 100.64.0.10:7433`, tunggu sebentar la
 
 Sync otomatis di PC juga butuh key. Kita tidak mau mengetiknya setiap kali, tapi juga tidak mau menyimpannya sebagai teks biasa.
 
-**🆕 Dengan 0.8.3**, cukup `.\jalantol.exe key save 100.64.0.10` (bagian 2.1). Key masuk ke Windows Credential Manager, dan `ls`, `get`, `send` maupun `sync` memakainya otomatis selama `JALANTOL_TOKEN` tidak diisi. Cek dengan `key status`, hapus dengan `key forget`.
+**🆕 Dengan 0.8.4**, cukup `.\jalantol.exe key save 100.64.0.10` (bagian 2.1). Key masuk ke Windows Credential Manager, dan `ls`, `get`, `send` maupun `sync` memakainya otomatis selama `JALANTOL_TOKEN` tidak diisi. Cek dengan `key status`, hapus dengan `key forget`.
 
 **Dengan 0.8.1 atau 0.8.2**, simpan sendiri memakai **DPAPI**, enkripsi yang terikat ke akun Windows-mu di PC ini.
 
@@ -361,7 +363,7 @@ Bedanya, sekarang key-nya tetap. Spark boleh reboot di tengah jalan, dan sync di
 
 *Di antara putaran pertama dan kedua, share di "Spark" dihentikan. Putaran kedua gagal dengan `nothing is listening`, dan Jalantol mencoba lagi 30 detik kemudian. Begitu share hidup kembali dengan key yang sama, putaran ketiga berhasil seperti biasa. Untuk demo ini, jedanya dipersingkat menjadi 10 detik.*
 
-🆕 Mulai 0.8.3, setelah putaran yang gagal Jalantol mencoba lagi 30 detik kemudian, lalu jedanya berlipat dua setiap kali gagal lagi, paling lama 15 menit atau sepanjang jeda normal kalau itu lebih lama. Jadi sync per jam sudah menyusul beberapa menit setelah Spark selesai reboot. (Di 0.8.1 dan 0.8.2, sync per jam yang gagal baru dicoba lagi satu jam kemudian.)
+🆕 Mulai 0.8.4, setelah putaran yang gagal Jalantol mencoba lagi 30 detik kemudian, lalu jedanya berlipat dua setiap kali gagal lagi, paling lama 15 menit atau sepanjang jeda normal kalau itu lebih lama. Jadi sync per jam sudah menyusul beberapa menit setelah Spark selesai reboot. (Di 0.8.1 dan 0.8.2, sync per jam yang gagal baru dicoba lagi satu jam kemudian.)
 
 Kekurangan cara ini: begitu PC restart atau jendelanya tertutup, sync berhenti. Untuk sync yang benar-benar otomatis, pakai cara berikutnya.
 
@@ -369,7 +371,7 @@ Kekurangan cara ini: begitu PC restart atau jendelanya tertutup, sync berhenti. 
 
 ## 11. Langkah 7b: Cara rapi, Task Scheduler setiap jam
 
-**🆕 Dengan 0.8.3**, pakai `--schedule 1h` (bagian 2.1). Jalantol mendaftarkan task-nya sendiri, tanpa jendela yang berkedip, dengan log ringkas di `%LOCALAPPDATA%\.jalantol\logs`. Periksa dengan `--schedule-status`, hapus dengan `--unschedule`. Setiap putaran dibatasi 12 jam (`--max-time`), dan putaran berikutnya melanjutkan dari situ.
+**🆕 Dengan 0.8.4**, pakai `--schedule 1h` (bagian 2.1). Jalantol mendaftarkan task-nya sendiri, tanpa jendela yang berkedip, dengan log ringkas di `%LOCALAPPDATA%\.jalantol\logs`. Periksa dengan `--schedule-status`, hapus dengan `--unschedule`. Setiap putaran dibatasi 12 jam (`--max-time`), dan putaran berikutnya melanjutkan dari situ.
 
 **Dengan 0.8.1 atau 0.8.2**, atau kalau kamu ingin mengatur sendiri isi script-nya, ikuti langkah di bawah.
 
@@ -411,7 +413,7 @@ Yang dilakukan script ini:
 1. Memangkas log kalau sudah lebih dari 1 MB.
 2. Membuka key dari `spark-key.xml`, hanya di dalam proses ini.
 3. Menjalankan **satu** putaran `sync --replace` (tanpa `--every`, karena pengulangannya diurus Task Scheduler) dan mencatat semua outputnya ke `sync-spark.log`, diapit jam mulai dan jam selesai.
-4. Menghapus key dari environment dan keluar dengan kode hasil sync: `0` berarti berhasil, selain itu berarti gagal. 🆕 Mulai 0.8.3 kodenya juga menyebut penyebabnya: `2` Spark tidak bisa dihubungi, `3` key ditolak, `4` dihentikan `--max-time`.
+4. Menghapus key dari environment dan keluar dengan kode hasil sync: `0` berarti berhasil, selain itu berarti gagal. 🆕 Mulai 0.8.4 kodenya juga menyebut penyebabnya: `2` Spark tidak bisa dihubungi, `3` key ditolak, `4` dihentikan `--max-time`.
 
 `--replace` membuat file yang berubah di Spark, misalnya checkpoint yang ditimpa, ikut diperbarui di PC. File yang kamu hapus di Spark **tidak** dihapus di PC. Jalantol tidak pernah menyebarkan penghapusan.
 
@@ -502,7 +504,7 @@ cut -d= -f2 ~/.config/jalantol/share.env
 
 Sejak `restart`, key lama langsung tidak berlaku.
 
-🆕 Dengan 0.8.3, cukup:
+🆕 Dengan 0.8.4, cukup:
 
 ```bash
 jalantol service install ~/hasil-training --new-key
@@ -510,7 +512,7 @@ jalantol service install ~/hasil-training --new-key
 
 Key baru dicetak sekali, dan service langsung dimulai ulang dengan key itu.
 
-**Di PC**, simpan key baru. Dengan 0.8.3:
+**Di PC**, simpan key baru. Dengan 0.8.4:
 
 ```powershell
 .\jalantol.exe key save 100.64.0.10
@@ -536,7 +538,7 @@ systemctl --user stop jalantol-share    # berhenti sekarang, tapi menyala lagi s
 systemctl --user start jalantol-share   # nyalakan lagi
 ```
 
-**🆕 Dengan 0.8.3**, cukup `jalantol service uninstall` di Spark, lalu di PC:
+**🆕 Dengan 0.8.4**, cukup `jalantol service uninstall` di Spark, lalu di PC:
 
 ```powershell
 .\jalantol.exe sync 100.64.0.10 D:\Dari-Spark --unschedule
@@ -593,7 +595,7 @@ Share yang selalu hidup juga berarti share yang selalu bisa dicoba orang. Pastik
 | `--schedule-status` menulis `Last sync: exit code 2 (host unreachable)` | Spark mati, sedang reboot, atau Tailscale terputus saat itu. Biasanya pulih sendiri di putaran berikutnya. |
 | `--schedule` menolak dengan `store the key for … first` | Task terjadwal butuh key yang tersimpan. Jalankan `jalantol key save 100.64.0.10` dulu. |
 | `key save` gagal dengan `could not store the key` | Komputer ini tidak punya credential store. Di Linux, mulai 0.8.4 key otomatis disimpan di `~/.config/jalantol/keys/` (hanya bisa dibaca akunmu). Di sistem lain, pakai `JALANTOL_TOKEN`. |
-| `--schedule-status` menulis `Last sync: exit code 4 (stopped by --max-time)` | Satu putaran sync lebih dari 12 jam. Putaran berikutnya melanjutkan; mulai 0.8.4, file yang sedang diunduh diselesaikan dulu sebelum berhenti. |
+| `--schedule-status` menulis `Last sync: exit code 4 (stopped by --max-time)` | Satu putaran sync lebih dari 12 jam. Putaran berikutnya melanjutkan. File yang sedang diunduh diselesaikan dulu sebelum berhenti, kecuali macet; unduhan yang terpotong dilanjutkan di putaran berikutnya. |
 | Di PC: `nothing is listening at 100.64.0.10:7433` | Spark menyala tapi share belum jalan. Cek `systemctl --user status jalantol-share`. |
 | Di PC: `could not reach 100.64.0.10:7433. Check that the host is awake and Tailscale is connected on both machines` | Spark mati atau sedang boot, atau Tailscale di salah satu perangkat terputus. Coba `tailscale ping` ke Spark dari PC. |
 | Di PC: `Import-Clixml` gagal membuka `spark-key.xml` | File dibuat di akun Windows lain atau di PC lain. Buat ulang dari akunmu sendiri. |
@@ -604,7 +606,7 @@ Share yang selalu hidup juga berarti share yang selalu bisa dicoba orang. Pastik
 
 ## 16. Contekan perintah
 
-**🆕 Jalantol 0.8.3:**
+**🆕 Jalantol 0.8.4:**
 
 ```bash
 # Di Spark
@@ -656,4 +658,4 @@ Sekarang Spark boleh reboot kapan saja, PC boleh mati semalaman, dan hasil train
 
 ---
 
-*Ditulis untuk Jalantol 0.8.3; langkah manualnya sama untuk 0.8.1 dan 0.8.2. Semua screenshot berisi output asli dari build Jalantol 0.8.3 untuk Windows. Supaya alamat Tailscale dan key sungguhan tidak tersebar, share "Spark" untuk screenshot dijalankan dengan build yang sama di PC Windows, berisi data demo (checkpoint acak 400 MB dan 120 MB, 2.000-an log JSON, dan 24 gambar), dengan key contoh. Dimulai ulangnya share di Spark diperagakan dengan menghentikan dan menjalankan lagi share itu. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10:7433`, dan folder kerja sebagai `D:\Dari-Spark` dan `C:\Users\nama\...`. `key save`, `--schedule` dan `--schedule-status` dijalankan sungguhan terhadap Windows Credential Manager dan Task Scheduler, lalu task dan key-nya dihapus lagi. Script `sync-spark.ps1`, file key DPAPI, dan perintah `Register-ScheduledTask` diuji di Windows 10, tanpa mendaftarkan task-nya. Bagian systemd di Spark tidak di-screenshot: output `service install` dan banner-nya mengikuti teks yang dicetak program, dengan alamat dan key contoh.*
+*Ditulis untuk Jalantol 0.8.4; langkah manualnya sama untuk 0.8.1 dan 0.8.2. Semua screenshot berisi output asli dari build Jalantol 0.8.4 untuk Windows. Supaya alamat Tailscale dan key sungguhan tidak tersebar, share "Spark" untuk screenshot dijalankan dengan build yang sama di PC Windows, berisi data demo (checkpoint acak 400 MB dan 120 MB, 2.000-an log JSON, dan 24 gambar), dengan key contoh. Dimulai ulangnya share di Spark diperagakan dengan menghentikan dan menjalankan lagi share itu. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10:7433`, dan folder kerja sebagai `D:\Dari-Spark` dan `C:\Users\nama\...`. `key save`, `--schedule` dan `--schedule-status` dijalankan sungguhan terhadap Windows Credential Manager dan Task Scheduler, lalu task dan key-nya dihapus lagi. Script `sync-spark.ps1`, file key DPAPI, dan perintah `Register-ScheduledTask` diuji di Windows 10, tanpa mendaftarkan task-nya. Bagian systemd di Spark tidak di-screenshot: output `service install` dan banner-nya mengikuti teks yang dicetak program, dengan alamat dan key contoh.*

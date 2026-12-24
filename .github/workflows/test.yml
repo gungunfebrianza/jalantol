@@ -55,6 +55,9 @@ jobs:
       # with the runner's real systemd user manager.
       - if: runner.os == 'Linux'
         run: scripts/linux-e2e.sh target/release/jalantol
+      # key save into the Keychain and a --schedule launchd agent.
+      - if: runner.os == 'macOS'
+        run: scripts/macos-e2e.sh target/release/jalantol
       - name: Build Jalantol desktop and place it beside the agent
         shell: bash
         run: |

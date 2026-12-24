@@ -69,10 +69,11 @@ echo "== key save"
 printf '%s\n' "$key" | "$exe" key save "$host" | tee "$work/saved"
 grep -q "Stored the key for $host" "$work/saved"
 "$exe" key status "$host" | grep -q "is stored"
+"$exe" key list | grep -q "$host"
 "$exe" ls "$host" | grep -q hello.txt
 
-echo "== sync --schedule"
-"$exe" sync "$host" "$work/copy" --schedule 1m
+echo "== sync --schedule (with a trailing slash, checked without one)"
+"$exe" sync "$host" "$work/copy/" --schedule 1m
 for _ in $(seq 40); do
     "$exe" sync "$host" "$work/copy" --schedule-status >"$work/sched" 2>&1 || true
     grep -q "Last sync: ok" "$work/sched" && break
@@ -81,9 +82,13 @@ done
 cat "$work/sched"
 grep -q "Last sync: ok" "$work/sched"
 test "$(cat "$work/copy/sub/deeper.txt")" = deeper
+"$exe" schedules | tee "$work/list"
+grep -q "Last sync: ok" "$work/list"
+log=$(sed -n 's/^Log: //p' "$work/sched")
 
 echo "== remove everything"
 "$exe" sync "$host" "$work/copy" --unschedule
+test ! -e "$log"
 "$exe" key forget "$host" | grep -q "Removed"
 "$exe" service uninstall --name e2e
 test ! -e ~/.config/systemd/user/jalantol-e2e.service

@@ -103,13 +103,13 @@ The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuar
 
 ### What's new in 0.8.4
 
-- **`sync --schedule` everywhere:** a systemd user timer on Linux and a launchd agent on macOS, next to Task Scheduler on Windows. A DGX Spark can now pull from a PC every hour on its own.
-- **Keys on headless Linux:** without a keyring, `jalantol key save` keeps the key in a file only your account can read.
-- **Safer unattended runs:** two scheduled syncs into folders with the same name no longer replace each other, `--max-time` lets the file in progress finish and saves the sync state, a device name that cannot be looked up counts as unreachable (exit code 2), and a desktop share that keeps its key never moves off port 7433.
-- **Services:** `service install --bind IP`, systemd hardening, and a warning when the service would run a copy of Jalantol from Downloads.
-- **No real keys or addresses in the repository:** the secret check now also catches Tailscale addresses, Google tokens and Tailscale auth keys.
+- **Shares that run on their own:** `jalantol service install FOLDER` turns a Linux share into a hardened systemd service with a fixed key that survives reboots and logouts, and keys no longer end up in service logs.
+- **Syncs that run on their own:** `jalantol key save HOST` keeps a share's key in the OS credential store (or, on a headless Linux machine, a file only you can read), and `sync --schedule 1h` runs the sync hidden and logged: Task Scheduler on Windows, a systemd timer on Linux, launchd on macOS. `jalantol schedules` lists them with their last result.
+- **Scheduler-friendly syncs:** `--quiet`, `--log` with the cause of each failure, a `--max-time` that saves its progress, distinct exit codes, and a retry within 30 seconds after a host reboots.
+- **The desktop app can keep a share's key** across restarts, and runs on DGX Spark.
+- **No real keys or addresses in the repository:** every push is checked for keys, tokens and Tailscale addresses.
 
-0.8.3 made shares and syncs run on their own: `jalantol service install`, `jalantol key save`, `sync --schedule` on Windows, `--quiet`, `--log`, `--max-time` and distinct exit codes.
+0.8.2 made recovery provable: Test restore, keys in the vault, recovery kits kept on Drive and restores without a kit.
 
 See the [changelog](CHANGELOG.md) for every release.
 
@@ -147,7 +147,7 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 ### Share from the desktop app
 
-Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it after asking first. The computer stays awake while a folder is shared, also on battery; closing a laptop's lid can still put it to sleep. After 15 minutes without input (or the dashboard's own limit when Drive is set up) Jalantol locks: the share page hides the address and key until you unlock with this computer's sign-in, but **Stop sharing** still works. The key is also hidden again whenever the window loses focus. The app remembers the folder and options, never the key, unless you tick **Keep the same access key next time** (0.8.3): then the folder keeps its key in this computer's credential store, so devices that sync on a schedule keep working after the share restarts; untick it to retire that key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
+Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it after asking first. The computer stays awake while a folder is shared, also on battery; closing a laptop's lid can still put it to sleep. After 15 minutes without input (or the dashboard's own limit when Drive is set up) Jalantol locks: the share page hides the address and key until you unlock with this computer's sign-in, but **Stop sharing** still works. The key is also hidden again whenever the window loses focus. The app remembers the folder and options, never the key, unless you tick **Keep the same access key next time** (0.8.4): then the folder keeps its key in this computer's credential store, so devices that sync on a schedule keep working after the share restarts; untick it to retire that key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
 
 ![The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button](docs/screenshots/desktop-share.png)
 
@@ -214,7 +214,7 @@ Download the archive for your machine from the [latest release](https://github.c
 | Windows PC | `Jalantol-VERSION-windows-x64.zip` | Yes |
 | Mac (Apple silicon) | `Jalantol-VERSION-macos-arm64.tar.gz` | Yes |
 | Ubuntu desktop | `Jalantol-VERSION-linux-x64.tar.gz` | Yes |
-| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.3; the CLI also runs headless |
+| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.4; the CLI also runs headless |
 
 ```sh
 tar -xzf Jalantol-VERSION-linux-arm64.tar.gz
@@ -287,7 +287,7 @@ The server also reads `JALANTOL_TOKEN`. Leave it unset on the host to generate a
 <details>
 <summary><strong>Store a share's key on this computer</strong></summary>
 
-From 0.8.3, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint and where it is stored; `jalantol key forget HOST` removes it. From 0.8.4, a Linux machine without a keyring (a DGX Spark, a server) keeps the key in `~/.config/jalantol/keys/`, readable by your account only.
+From 0.8.4, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint and where it is stored, `jalantol key list` shows every stored key, and `jalantol key forget HOST` removes one. From 0.8.4, a Linux machine without a keyring (a DGX Spark, a server) keeps the key in `~/.config/jalantol/keys/`, readable by your account only.
 
 ```sh
 jalantol key save "$PC"
@@ -299,7 +299,7 @@ jalantol sync "$PC" ~/datasets
 <details>
 <summary><strong>Keep one key across restarts (a share that runs as a service)</strong></summary>
 
-A share makes a new key every time it starts, so a client syncing with `--every` stops with `401 Unauthorized` (exit code 3) after the host restarts. On Linux, `jalantol service install` (0.8.3) runs a share as a systemd user service with a fixed key: it starts at boot, keeps running after you log out, waits for Tailscale, restarts after errors and stops cleanly on `systemctl stop`.
+A share makes a new key every time it starts, so a client syncing with `--every` stops with `401 Unauthorized` (exit code 3) after the host restarts. On Linux, `jalantol service install` (0.8.4) runs a share as a systemd user service with a fixed key: it starts at boot, keeps running after you log out, waits for Tailscale, restarts after errors and stops cleanly on `systemctl stop`.
 
 ```sh
 jalantol service install ~/hasil-training        # prints the access key once
@@ -332,7 +332,7 @@ ExecStart=/usr/local/bin/jalantol serve %h/hasil-training --tailscale
 # Tailscale may still be connecting at boot: try again until it is.
 Restart=on-failure
 RestartSec=10
-# Before 0.8.3, stop like Ctrl+C so open transfers finish first.
+# Before 0.8.4, stop like Ctrl+C so open transfers finish first.
 KillSignal=SIGINT
 
 [Install]
@@ -373,15 +373,15 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 
 For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.4 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`.
 
-`--schedule 1h` (or `30m`, `1d`) runs this sync on its own, one run at a time, with `--quiet --log --max-time 12h`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result, read from the log; `--unschedule` removes the job.
+`--schedule 1h` (or `30m`, `1d`) runs this sync on its own, one run at a time, with `--quiet --log --max-time 12h`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result with its cause, read from the log; `--unschedule` removes the job and its log. `jalantol schedules` lists every scheduled sync on this computer. On Linux, `--schedule` also copies the key to `~/.config/jalantol/keys/`, because a desktop keyring is locked while you are logged out.
 
 | System | What `--schedule` sets up | Log |
 | --- | --- | --- |
 | Windows 10 1809 or later | A hidden Task Scheduler task under **Jalantol**, while you are signed in; runs missed while the PC slept start when it wakes. Its **Last Run Result** is always `0`: use `--schedule-status` | `%LOCALAPPDATA%\.jalantol\logs` |
 | Linux | A systemd user timer, `jalantol-sync-….timer`; it starts again after a reboot, and runs while you are logged out when linger is on | `~/.local/share/jalantol/logs` |
-| macOS (0.8.4) | A launchd agent in `~/Library/LaunchAgents`, while you are logged in | `~/Library/Application Support/jalantol/logs` |
+| macOS | A launchd agent in `~/Library/LaunchAgents`, while you are logged in | `~/Library/Application Support/jalantol/logs` |
 
-The job's name ends with a short code from the whole folder path, so `D:\A\Data` and `E:\B\Data` get separate jobs and logs (0.8.4; jobs from 0.8.3 are found and replaced). In Windows PowerShell 5.1, read the log with `Get-Content -Encoding utf8 LOG`, so file names with accents show correctly.
+The job's name ends with a short code from the whole folder path, so `D:\A\Data` and `E:\B\Data` get separate jobs and logs. In Windows PowerShell 5.1, read the log with `Get-Content -Encoding utf8 LOG`, so file names with accents show correctly.
 
 ### When both machines edit a file
 
@@ -419,6 +419,8 @@ Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian
 - [Backup Google Drive dan restore setelah laptop hilang](docs/blog/2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md): keys, encrypted backups, nightly schedules, test restores, snapshot compare, recovery kits and restoring on a new laptop.
 - [Share DGX Spark yang selalu hidup dengan systemd](docs/blog/2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md): a fixed key, a systemd user service that survives reboots and logouts, and an hourly sync from Windows Task Scheduler with the key encrypted by DPAPI.
 - [Setup and recovery guide](docs/drive/README.md) for Google Drive (in English).
+
+Writing a post? Go through [the checklist](docs/blog/CHECKLIST.md) first: screenshots are not scanned for keys or addresses.
 
 ## Troubleshooting
 

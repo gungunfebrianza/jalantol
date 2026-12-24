@@ -2,7 +2,7 @@
 title: "Panduan Install Jalantol di DGX Spark (Ubuntu ARM64), dari Unduh sampai Aplikasi Desktop"
 date: 2026-12-24 23:20
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.1 (rilis) dan 0.8.2 (source); bagian 🆕 untuk 0.8.3 dan 0.8.4
+version: Jalantol 0.8.1 (rilis) dan 0.8.2 (source); bagian 🆕 untuk 0.8.4
 tags: [tutorial, dgx-spark, linux, ubuntu, arm64, instalasi, tailscale, google-drive]
 ---
 
@@ -39,7 +39,7 @@ Jawabannya bisa, dan ada. Hanya jalurnya dua, jadi saya jelaskan keduanya di art
 | Perlu Rust | Tidak | Ya |
 | Cocok untuk | Spark yang diakses lewat SSH | Spark yang dipakai dengan monitor |
 
-> 📝 **Mulai 0.8.3**, arsip rilis `linux-arm64` juga berisi `jalantol-desktop`, jadi aplikasi desktop tidak lagi harus dibangun dari source. Program `jalantol` di arsip itu tetap jalan di server tanpa desktop.
+> 📝 **Mulai 0.8.4**, arsip rilis `linux-arm64` juga berisi `jalantol-desktop`, jadi aplikasi desktop tidak lagi harus dibangun dari source. Program `jalantol` di arsip itu tetap jalan di server tanpa desktop.
 
 ```mermaid
 flowchart TD
@@ -203,7 +203,7 @@ Ikon tray butuh dukungan AppIndicator di GNOME. Ubuntu desktop sudah menyertakan
 
 Untuk Spark yang jarang disentuh, jalankan share sebagai *systemd user service* dengan key tetap.
 
-🆕 Mulai Jalantol 0.8.3, cukup satu perintah. Key dicetak sekali, dan `jalantol service status` menunjukkan keadaannya:
+🆕 Mulai Jalantol 0.8.4, cukup satu perintah. Key dicetak sekali, dan `jalantol service status` menunjukkan keadaannya:
 
 ```bash
 jalantol service install ~/hasil-training

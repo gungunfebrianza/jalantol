@@ -1,11 +1,13 @@
 #!/bin/sh
-# Refuses a commit that adds a real-looking key, token or Tailscale address.
+# Refuses a commit that adds a real-looking key, token or Tailscale address,
+# or leaves a Markdown link pointing at a missing file.
 # Enable once per clone: git config core.hooksPath .githooks
 # On Windows, `python3` may be the Microsoft Store placeholder, which is found
 # but does not run: use the first Python that actually starts.
 for python in python3 python py; do
     if "$python" -c "" >/dev/null 2>&1; then
-        exec "$python" scripts/check-secrets.py --staged
+        "$python" scripts/check-secrets.py --staged || exit 1
+        exec "$python" scripts/check-links.py
     fi
 done
 echo "pre-commit: no working Python found; install Python 3 to check for keys" >&2

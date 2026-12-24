@@ -125,6 +125,76 @@ pub(crate) mod file {
     }
 }
 
+/// The hosts with a stored key, so `key list` can show them: credential
+/// stores have no portable way to list their entries. Addresses only.
+fn index_path() -> Option<std::path::PathBuf> {
+    Some(dirs::config_dir()?.join("jalantol").join("keys.json"))
+}
+
+fn read_index(path: &std::path::Path) -> Vec<String> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn update_index(path: &std::path::Path, host: &SocketAddrV4, keep: bool) -> Result<()> {
+    let mut hosts = read_index(path);
+    hosts.retain(|h| *h != host.to_string());
+    if keep {
+        hosts.push(host.to_string());
+        hosts.sort();
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&hosts)?)?;
+    Ok(())
+}
+
+fn remember(host: &SocketAddrV4, keep: bool) {
+    if let Some(path) = index_path() {
+        // The index only helps `key list`; a stored key works without it.
+        let _ = update_index(&path, host, keep);
+    }
+}
+
+/// Every host with a stored key, and where each is kept.
+pub fn list() -> Vec<(SocketAddrV4, Stored)> {
+    let mut hosts: Vec<String> = index_path().map(|p| read_index(&p)).unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = file::dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        hosts.extend(
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().replace('_', ":")),
+        );
+    }
+    hosts.sort();
+    hosts.dedup();
+    hosts
+        .iter()
+        .filter_map(|h| h.parse().ok())
+        .filter_map(|h| find(&h).map(|stored| (h, stored)))
+        .collect()
+}
+
+/// On Linux, also keeps `key` in the key file: a desktop keyring is locked
+/// while its owner is logged out, when a scheduled sync may still run.
+/// Returns where it went, or None when the file already held it.
+#[cfg(target_os = "linux")]
+pub fn save_file(host: &SocketAddrV4, key: &str) -> Result<Option<String>> {
+    use anyhow::Context;
+    let dir = file::dir().context("no home folder to keep the key in")?;
+    if file::lookup(&dir, host).as_deref() == Some(key) {
+        return Ok(None);
+    }
+    file::save(&dir, host, key)?;
+    Ok(Some(file::place(&dir)))
+}
+
 /// The key stored for `host`, and where.
 pub fn find(host: &SocketAddrV4) -> Option<Stored> {
     if let Some(key) = os::lookup(host) {
@@ -152,6 +222,7 @@ pub fn lookup(host: &SocketAddrV4) -> Option<String> {
 
 /// Stores `key` for `host`; returns where it went.
 pub fn save(host: &SocketAddrV4, key: &str) -> Result<String> {
+    remember(host, true);
     let stored = os::save(host, key);
     #[cfg(target_os = "linux")]
     if stored.is_err() {
@@ -166,6 +237,7 @@ pub fn save(host: &SocketAddrV4, key: &str) -> Result<String> {
 
 /// Removes the key stored for `host`, wherever it is. True if there was one.
 pub fn forget(host: &SocketAddrV4) -> Result<bool> {
+    remember(host, false);
     let removed = os::forget(host).unwrap_or(false);
     #[cfg(target_os = "linux")]
     let removed = match file::dir() {
@@ -186,6 +258,23 @@ mod tests {
             super::fingerprint("0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_ne!(f, super::fingerprint("another-key"));
+    }
+
+    #[test]
+    fn the_index_holds_addresses_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jalantol").join("keys.json");
+        let a = "100.64.0.10:7433".parse().unwrap();
+        let b = "100.64.0.11:7433".parse().unwrap();
+        super::update_index(&path, &b, true).unwrap();
+        super::update_index(&path, &a, true).unwrap();
+        super::update_index(&path, &a, true).unwrap();
+        assert_eq!(
+            super::read_index(&path),
+            ["100.64.0.10:7433", "100.64.0.11:7433"]
+        );
+        super::update_index(&path, &b, false).unwrap();
+        assert_eq!(super::read_index(&path), ["100.64.0.10:7433"]);
     }
 
     #[cfg(target_os = "linux")]

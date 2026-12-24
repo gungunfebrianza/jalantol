@@ -166,3 +166,20 @@ fn sigterm_stops_a_share_like_ctrl_c() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_run_with_no_key_and_nobody_to_type_one_says_what_fixes_it() {
+    let dir = tempdir().unwrap();
+    // No share needed: the key is asked for before connecting. Port 9 has no
+    // stored key on any machine that runs the tests.
+    let out = Command::new(BIN)
+        .env_remove("JALANTOL_TOKEN")
+        .args(["ls", "127.0.0.1:9"])
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("jalantol key save 127.0.0.1:9"), "{text}");
+}

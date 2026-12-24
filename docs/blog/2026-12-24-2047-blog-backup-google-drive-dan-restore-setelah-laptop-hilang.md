@@ -455,7 +455,7 @@ Jalantol membuat folder baru `Restored snapshot 2` di dalam folder tujuan, mengu
 .\jalantol.exe drive fetch-kit --device studio D:\Arsip-Aman\studio.jtkit
 ```
 
-![Bantuan drive fetch-kit: Download a device's newest recovery kit from Google Drive, dengan opsi --device dan --json]({I}26-bantuan-fetch-kit.png)
+![Bantuan drive fetch-kit: Download a device's newest recovery kit from Google Drive, dengan opsi --device dan --json](images/2026-12-24-backup-google-drive-dan-restore/26-bantuan-fetch-kit.png)
 
 *Tanpa `--device`, `fetch-kit` menampilkan komputer mana saja yang punya kit di Drive. Kit yang diunduh dicek dengan SHA-256 yang dicatat saat upload.*
 

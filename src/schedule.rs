@@ -155,6 +155,8 @@ impl Task<'_> {
 /// last name keeps it readable; a short hash of the whole path keeps
 /// `D:\A\Data` and `E:\B\Data` from replacing each other's task and log.
 pub fn name(host: &str, folder: &Path) -> String {
+    // `D:\Data\` (as Tab completion types it) is the same folder as `D:\Data`.
+    let folder = &without_trailing_slash(folder);
     // Windows and macOS paths ignore case: D:\Data and d:\data are one folder.
     let path = folder.to_string_lossy();
     let path = if cfg!(any(windows, target_os = "macos")) {
@@ -166,7 +168,20 @@ pub fn name(host: &str, folder: &Path) -> String {
     format!("{} ({tag})", legacy_name(host, folder))
 }
 
-/// The name 0.8.3 gave a task, before the path's hash was added.
+/// `folder` without separators at its end, except for a root such as `D:\`
+/// or `/`, which needs its one.
+pub fn without_trailing_slash(folder: &Path) -> PathBuf {
+    let text = folder.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        folder.to_path_buf()
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+/// The name builds of 0.8.3 (tagged, never released) gave a task, before the
+/// path's hash was added.
 pub fn legacy_name(host: &str, folder: &Path) -> String {
     // The last name, split at either slash, so the name does not depend on
     // which system reads the path.
@@ -216,7 +231,7 @@ fn file_stem(task: &str) -> String {
 /// Where a scheduled sync writes its log.
 pub fn log_path(task: &str) -> Result<PathBuf> {
     let base = dirs::data_local_dir().context("no local app data folder")?;
-    // 0.8.3 used .jalantol on Windows; elsewhere, the usual visible name.
+    // Windows keeps Jalantol's data in .jalantol; elsewhere, the usual visible name.
     let app = if cfg!(windows) {
         ".jalantol"
     } else {
@@ -253,20 +268,79 @@ pub fn shown_name(task: &str) -> String {
 
 /// Registers (or replaces) the scheduled sync. Says when it first runs.
 pub fn register(task_name: &str, task: &Task) -> Result<String> {
-    if cfg!(windows) {
+    let first = if cfg!(windows) {
         windows_register(task_name, task)?;
-        Ok(format!("first run at {}", &task.start[11..16]))
+        format!("first run at {}", &task.start[11..16])
     } else {
-        unix::register(task_name, task)
+        unix::register(task_name, task)?
+    };
+    if let Some(path) = index_path() {
+        let entry = Scheduled {
+            name: task_name.to_owned(),
+            host: task.host.to_owned(),
+            folder: task.folder.to_path_buf(),
+            every: task.every.as_secs(),
+            log: task.log.to_path_buf(),
+        };
+        // The index only helps `jalantol schedules`; the job runs without it.
+        let _ = update_index(&path, task_name, Some(entry));
     }
+    Ok(first)
 }
 
+/// Removes the scheduled job and its log.
 pub fn unregister(task_name: &str) -> Result<()> {
     if cfg!(windows) {
-        windows_unregister(task_name)
+        windows_unregister(task_name)?;
     } else {
-        unix::unregister(task_name)
+        unix::unregister(task_name)?;
     }
+    if let Ok(log) = log_path(task_name) {
+        let _ = std::fs::remove_file(log);
+    }
+    if let Some(path) = index_path() {
+        let _ = update_index(&path, task_name, None);
+    }
+    Ok(())
+}
+
+/// A sync this computer runs on a schedule, as `jalantol schedules` lists it.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Scheduled {
+    pub name: String,
+    pub host: String,
+    pub folder: PathBuf,
+    /// Seconds between runs.
+    pub every: u64,
+    pub log: PathBuf,
+}
+
+fn index_path() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("jalantol").join("schedules.json"))
+}
+
+fn read_index(path: &Path) -> Vec<Scheduled> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn update_index(path: &Path, name: &str, entry: Option<Scheduled>) -> Result<()> {
+    let mut all = read_index(path);
+    all.retain(|s| s.name != name);
+    all.extend(entry);
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&all)?)?;
+    Ok(())
+}
+
+/// The syncs `--schedule` set up on this computer.
+pub fn list() -> Vec<Scheduled> {
+    index_path().map(|p| read_index(&p)).unwrap_or_default()
 }
 
 /// Next and last run, as the scheduler sees them.
@@ -486,8 +560,19 @@ mod unix {
         unreachable!("launchd runs only on macOS")
     }
 
+    /// launchd agents need someone logged in at the Mac: an SSH session
+    /// alone has no `gui/UID` domain to load them into.
+    fn check_gui() -> Result<()> {
+        ensure!(
+            run("launchctl", &["print", &domain()]).is_ok(),
+            "--schedule needs you to be logged in at the Mac (its desktop), not only over SSH: launchd has no session to run the sync in"
+        );
+        Ok(())
+    }
+
     pub fn register(task_name: &str, task: &Task) -> Result<String> {
         if cfg!(target_os = "macos") {
+            check_gui()?;
             let label = label(task_name);
             let path = plist_path(&label)?;
             std::fs::create_dir_all(path.parent().unwrap())?;
@@ -656,6 +741,29 @@ mod tests {
             assert_eq!(tag(&one), tag(&name("spark", Path::new("d:\\a\\data"))));
         }
         assert_ne!(log_path(&one).unwrap(), log_path(&other).unwrap());
+        assert_eq!(one, name("spark", Path::new("D:\\A\\Data\\")));
+        assert_eq!(without_trailing_slash(Path::new("D:\\")), Path::new("D:\\"));
+        assert_eq!(without_trailing_slash(Path::new("/")), Path::new("/"));
+        assert_eq!(
+            without_trailing_slash(Path::new("/srv/data//")),
+            Path::new("/srv/data")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("schedules.json");
+        let entry = |name: &str| Scheduled {
+            name: name.into(),
+            host: "spark".into(),
+            folder: "D:\\Data".into(),
+            every: 3600,
+            log: "x.log".into(),
+        };
+        update_index(&index, "b", Some(entry("b"))).unwrap();
+        update_index(&index, "a", Some(entry("a"))).unwrap();
+        update_index(&index, "a", Some(entry("a"))).unwrap();
+        let names: Vec<_> = read_index(&index).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["a", "b"]);
+        update_index(&index, "a", None).unwrap();
+        assert_eq!(read_index(&index).len(), 1);
         assert!(
             log_path("Jalantol\\Sync spark to Data (0a1b2c)")
                 .unwrap()
