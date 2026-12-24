@@ -39,8 +39,9 @@ pub fn run(
     folder: PathBuf,
     url: String,
     paused: Arc<AtomicBool>,
-    server: tokio::task::JoinHandle<Result<()>>,
+    stop: impl FnOnce() + 'static,
 ) -> Result<()> {
+    let mut stop = Some(stop);
     let events = EventLoopBuilder::<MenuEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     let events = {
@@ -80,7 +81,9 @@ pub fn run(
             Event::UserEvent(item) => {
                 if item.id == quit.id() {
                     paused.store(true, Ordering::Release);
-                    server.abort();
+                    if let Some(stop) = stop.take() {
+                        stop();
+                    }
                     icon.take();
                     *flow = ControlFlow::Exit;
                 } else if item.id == pause.id() {

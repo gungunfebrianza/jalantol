@@ -1,56 +1,457 @@
 use crate::{
-    files::{self, Listing},
+    files::{self, Chunks, CommitError, DeltaOp, HashCache, Listing, Stamp},
     key,
 };
-use anyhow::{Context, Result, bail, ensure};
-use reqwest::blocking::{Client, RequestBuilder, Response};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use reqwest::{
+    StatusCode,
+    blocking::{Body, Client, RequestBuilder, Response},
+    header,
+};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    fmt,
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
+
+/// Parallel transfers per sync.
+const WORKERS: usize = 4;
+/// Files at least this large are uploaded and downloaded resumably.
+const RESUME_MIN: u64 = 4 << 20;
+/// A transfer fails when no bytes arrive for this long.
+const IDLE: Duration = Duration::from_secs(120);
+const CACHE_FILE: &str = ".jalantol-hashes.json";
+const LOCK_FILE: &str = ".jalantol-sync.lock";
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Features {
+    tree: bool,
+    range: bool,
+    resume: bool,
+    delta: bool,
+}
+
+impl Features {
+    fn parse(value: &str) -> Self {
+        let has = |name| value.split(',').any(|f| f.trim() == name);
+        Self {
+            tree: has("tree"),
+            range: has("range"),
+            resume: has("resume"),
+            delta: has("delta"),
+        }
+    }
+}
 
 pub struct Peer {
     client: Client,
+    // Uploads cannot use that timeout: it would also cover sending the whole
+    // body. The host drops stalled uploads instead, and TCP keepalive detects
+    // a vanished peer.
+    uploader: Client,
     url: String,
     token: String,
+    features: Mutex<Option<Features>>,
+}
+
+/// An HTTP error status from the peer.
+#[derive(Debug)]
+struct HttpError {
+    status: StatusCode,
+    message: String,
+}
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.status, self.message)
+    }
+}
+impl std::error::Error for HttpError {}
+
+fn status(e: &anyhow::Error) -> Option<StatusCode> {
+    e.downcast_ref::<HttpError>().map(|h| h.status)
+}
+
+/// Busy, paused or stalled: worth trying again shortly.
+fn retryable(e: &anyhow::Error) -> bool {
+    status(e).is_some_and(|s| {
+        matches!(
+            s,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::LOCKED
+                | StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::SERVICE_UNAVAILABLE
+        )
+    })
+}
+
+/// A broken connection or a temporary refusal, as opposed to a definite "no".
+fn transient(e: &anyhow::Error) -> bool {
+    status(e).is_none() || retryable(e) || status(e) == Some(StatusCode::RANGE_NOT_SATISFIABLE)
+}
+
+fn failed(response: Response) -> anyhow::Error {
+    let status = response.status();
+    let message = response.text().unwrap_or_default();
+    HttpError { status, message }.into()
 }
 
 fn checked(req: RequestBuilder) -> Result<Response> {
     let response = req.send().context("could not reach Jalantol")?;
     if !response.status().is_success() {
-        let status = response.status();
-        bail!("{status}: {}", response.text()?);
+        return Err(failed(response));
     }
     Ok(response)
+}
+
+/// Send, retrying a few times with backoff while the host is busy.
+fn retrying(mut make: impl FnMut() -> Result<RequestBuilder>) -> Result<Response> {
+    let mut delay = Duration::from_millis(500);
+    let mut attempt = 0;
+    loop {
+        match checked(make()?) {
+            Err(e) if attempt < 4 && retryable(&e) => {
+                attempt += 1;
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn header_str<'a>(r: &'a Response, name: &str) -> Option<&'a str> {
+    r.headers().get(name)?.to_str().ok()
+}
+
+fn sha256(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+fn etag(hash: &str) -> String {
+    format!("\"sha256-{hash}\"")
+}
+
+/// The hash a download claims to have, which must match what we expect.
+fn check_claim(r: &Response, expected: &str) -> Result<()> {
+    if let Some(claim) = header_str(r, "x-jalantol-sha256") {
+        ensure!(claim == expected, "source changed during transfer");
+    }
+    Ok(())
+}
+
+fn verify_old(cache: &HashCache, rel: &str, dest: &Path, old: &str) -> Result<Stamp> {
+    match cache.hash_stamped(rel, dest) {
+        Ok((hash, stamp)) if hash == old => Ok(stamp),
+        _ => bail!(CommitError::Changed),
+    }
+}
+
+/// Publish a verified download, replacing `old` only if it is still there.
+fn finish(
+    tmp: tempfile::NamedTempFile,
+    dest: &Path,
+    old: Option<&str>,
+    rel: &str,
+    cache: &HashCache,
+) -> Result<()> {
+    match old {
+        Some(old) => files::commit_over(tmp, dest, &verify_old(cache, rel, dest, old)?),
+        None => files::commit_new(tmp, dest),
+    }
+}
+
+/// Stream a response body into `out`, hashing it.
+fn receive(response: &mut Response, out: &mut impl Write, digest: &mut Sha256) -> Result<u64> {
+    let mut buf = vec![0; 256 * 1024];
+    let mut count = 0;
+    loop {
+        let n = match response.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(anyhow!(e).context("transfer interrupted")),
+        };
+        digest.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        count += n as u64;
+    }
+    Ok(count)
+}
+
+#[derive(Deserialize)]
+struct Offset {
+    offset: u64,
+}
+
+/// Request body of a delta upload: the recipe, then the new bytes it refers to.
+struct DeltaBody {
+    prefix: io::Cursor<Vec<u8>>,
+    file: File,
+    ranges: VecDeque<(u64, u64)>,
+    left: u64,
+}
+
+impl Read for DeltaBody {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.prefix.read(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        while self.left == 0 {
+            let Some((offset, len)) = self.ranges.pop_front() else {
+                return Ok(0);
+            };
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.left = len;
+        }
+        let want = buf.len().min(self.left.try_into().unwrap_or(usize::MAX));
+        let n = self.file.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+/// An exclusive lock on a sync folder, held for the life of the process so two
+/// `sync --every` loops cannot interleave writes or state updates.
+pub struct SyncLock(#[allow(dead_code)] File);
+
+impl SyncLock {
+    pub fn acquire(folder: &Path, push: bool) -> Result<Self> {
+        if !folder.try_exists()? {
+            ensure!(!push, "local source does not exist");
+            fs::create_dir_all(folder)?;
+        }
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(folder.join(LOCK_FILE))?;
+        fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+            anyhow!(
+                "another Jalantol sync is already running for {}",
+                folder.display()
+            )
+        })?;
+        Ok(Self(file))
+    }
+}
+
+struct Job {
+    path: String,
+    push: bool,
+    hash: String,
+    old: Option<String>,
+    size: u64,
+}
+
+/// Original spellings of path prefixes that differ only by case or Unicode
+/// normalization from another prefix in `paths`.
+fn colliding<'a>(paths: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    let mut groups: HashMap<String, HashSet<&str>> = HashMap::new();
+    for path in paths {
+        let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
+        for end in ends {
+            let prefix = &path[..end];
+            groups
+                .entry(files::fold(prefix))
+                .or_default()
+                .insert(prefix);
+        }
+    }
+    groups
+        .into_values()
+        .filter(|g| g.len() > 1)
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn collides(path: &str, colliding: &HashSet<String>) -> bool {
+    !colliding.is_empty()
+        && path
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain([path.len()])
+            .any(|end| colliding.contains(&path[..end]))
 }
 
 impl Peer {
     pub fn new(host: String) -> Result<Self> {
         let addr = crate::devices::resolve(&host)?;
-        Ok(Self {
-            client: Client::builder()
+        let build = |idle: Option<Duration>| {
+            // The blocking client applies its timeout to waiting for the
+            // response head and then to each body read separately, which makes
+            // it an idle watchdog for downloads that may take hours in total.
+            Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
-                .timeout(None)
-                .build()?,
+                .tcp_keepalive(Duration::from_secs(30))
+                // Below the host's 30 s idle limit, so pooled connections are
+                // not reused just as the host closes them.
+                .pool_idle_timeout(Duration::from_secs(20))
+                .timeout(idle)
+                .build()
+        };
+        Ok(Self {
+            client: build(Some(IDLE))?,
+            uploader: build(None)?,
             url: format!("http://{addr}"),
             token: key(false)?,
+            features: Mutex::new(None),
         })
     }
 
-    fn list(&self, path: &str, recursive: bool) -> Result<Listing> {
+    /// Remember the host's features from a response that reached a handler
+    /// (an older Jalantol sends no feature header).
+    fn learn(&self, r: &Response) -> Features {
+        // Debugging aid: pretend the host only has these features ("" = legacy).
+        let forced = std::env::var("JALANTOL_FEATURES").ok();
+        let features = forced
+            .as_deref()
+            .or(header_str(r, "x-jalantol-features"))
+            .map_or_else(Features::default, Features::parse);
+        *self.features.lock().unwrap_or_else(PoisonError::into_inner) = Some(features);
+        features
+    }
+
+    /// Optional protocol features of the host; none for an older Jalantol.
+    fn features(&self) -> Features {
+        if let Some(f) = *self.features.lock().unwrap_or_else(PoisonError::into_inner) {
+            return f;
+        }
+        if let Ok(forced) = std::env::var("JALANTOL_FEATURES") {
+            return Features::parse(&forced);
+        }
+        match self
+            .client
+            .get(format!("{}/features", self.url))
+            .bearer_auth(&self.token)
+            .send()
+        {
+            Ok(r) if r.status().is_success() || r.status() == StatusCode::NOT_FOUND => {
+                self.learn(&r)
+            }
+            // Paused, unauthorized or unreachable: ask again next time.
+            _ => Features::default(),
+        }
+    }
+
+    fn get_file(&self, path: &str) -> RequestBuilder {
+        self.client
+            .get(format!("{}/file", self.url))
+            .bearer_auth(&self.token)
+            .query(&[("path", path)])
+    }
+
+    fn list_with(&self, path: &str, flag: (&str, bool)) -> Result<Listing> {
         let req = self
             .client
             .get(format!("{}/list", self.url))
             .bearer_auth(&self.token)
             .query(&[("path", path)])
-            .query(&[("recursive", recursive)]);
+            .query(&[flag]);
+        let response = checked(req)?;
+        self.learn(&response);
+        Ok(response.json()?)
+    }
+
+    fn list(&self, path: &str, recursive: bool) -> Result<Listing> {
+        self.list_with(path, ("recursive", recursive))
+    }
+
+    /// One level with Merkle folder hashes (hosts with the `tree` feature).
+    fn list_tree(&self, path: &str) -> Result<Listing> {
+        self.list_with(path, ("tree", true))
+    }
+
+    fn chunks(&self, path: &str) -> Result<Chunks> {
+        let req = self
+            .client
+            .get(format!("{}/chunks", self.url))
+            .bearer_auth(&self.token)
+            .query(&[("path", path)]);
         Ok(checked(req)?.json()?)
+    }
+
+    /// Fetch only the subtrees whose Merkle hash differs from the local tree;
+    /// identical subtrees are filled in from the local listing.
+    fn descend(&self, first: Listing, local: &Listing) -> Result<Listing> {
+        let files: BTreeMap<&str, &files::Entry> = local
+            .entries
+            .iter()
+            .filter(|e| !e.dir && e.hash.is_some())
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let mine = files::merkle(
+            files
+                .iter()
+                .map(|(p, e)| (*p, e.hash.as_deref().unwrap_or_default())),
+            "",
+        );
+        let same_below = |dir: &str, out: &mut Vec<files::Entry>| {
+            if dir.is_empty() {
+                out.extend(files.values().map(|e| (*e).clone()));
+                return;
+            }
+            let prefix = format!("{dir}/");
+            for (path, entry) in files.range(prefix.as_str()..) {
+                if !path.starts_with(&prefix) {
+                    break;
+                }
+                out.push((*entry).clone());
+            }
+        };
+        let mut out = Listing {
+            share_id: first.share_id.clone(),
+            folder: first.folder.clone(),
+            write: first.write,
+            ..Listing::default()
+        };
+        let mut pending = vec![(String::new(), first)];
+        let mut requests = 1;
+        while let Some((dir, listing)) = pending.pop() {
+            out.skipped += listing.skipped;
+            out.unreadable.extend(listing.unreadable);
+            if listing.tree.is_some() && listing.tree.as_ref() == mine.get(&dir) {
+                same_below(&dir, &mut out.entries);
+                continue;
+            }
+            for entry in listing.entries {
+                files::validate(&entry.path)?;
+                ensure!(
+                    entry.path.rsplit_once('/').map_or("", |(p, _)| p) == dir,
+                    "unexpected entry {:?} in tree listing",
+                    entry.path
+                );
+                if !entry.dir {
+                    out.entries.push(entry);
+                } else if entry.hash.is_some() && entry.hash.as_ref() == mine.get(&entry.path) {
+                    same_below(&entry.path, &mut out.entries);
+                } else {
+                    let child = self.list_tree(&entry.path)?;
+                    requests += 1;
+                    pending.push((entry.path, child));
+                }
+            }
+        }
+        if std::env::var_os("JALANTOL_DEBUG").is_some() {
+            eprintln!("Merkle comparison: {requests} listing requests");
+        }
+        Ok(out)
     }
 
     pub fn ls(&self, path: &str) -> Result<()> {
@@ -65,58 +466,274 @@ impl Peer {
         if list.skipped > 0 {
             eprintln!("Skipped {} hidden or unsupported entries", list.skipped)
         }
+        if !list.unreadable.is_empty() {
+            eprintln!("{} entries could not be read", list.unreadable.len())
+        }
         Ok(())
     }
 
     pub fn get(&self, path: &str, output: Option<PathBuf>) -> Result<()> {
         files::validate(path)?;
         let dest = output.unwrap_or_else(|| PathBuf::from(path.rsplit('/').next().unwrap()));
-        self.download(path, &dest, None, None)?;
+        ensure!(!dest.try_exists()?, "destination already exists");
+        let (hash, size) = if self.features().range {
+            let head = checked(
+                self.client
+                    .head(format!("{}/file", self.url))
+                    .bearer_auth(&self.token)
+                    .query(&[("path", path)]),
+            )?;
+            (
+                header_str(&head, "x-jalantol-sha256").map(str::to_owned),
+                // content_length() reports the (empty) body of a HEAD response.
+                header_str(&head, "content-length").and_then(|v| v.parse().ok()),
+            )
+        } else {
+            (None, None)
+        };
+        let cache = HashCache::memory();
+        let rel = dest.to_string_lossy().into_owned();
+        self.download(path, &dest, hash.as_deref(), size, None, &rel, &cache)?;
         println!("Saved {}", dest.display());
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn download(
         &self,
         path: &str,
         dest: &Path,
         expected: Option<&str>,
+        size: Option<u64>,
         old: Option<&str>,
+        rel: &str,
+        cache: &HashCache,
     ) -> Result<()> {
         ensure!(
             old.is_some() || !dest.try_exists()?,
             "destination already exists"
         );
-        let mut response = checked(
-            self.client
-                .get(format!("{}/file", self.url))
-                .bearer_auth(&self.token)
-                .query(&[("path", path)]),
-        )?;
+        let features = self.features();
+        let Some(hash) = expected else {
+            return self.download_plain(path, dest, None, old, rel, cache);
+        };
+        if let Some(old) = old
+            && features.delta
+            && features.range
+            && dest.metadata().is_ok_and(|m| m.len() >= files::DELTA_MIN)
+            && size.is_none_or(|s| s >= files::DELTA_MIN)
+        {
+            match self.download_delta(path, dest, hash, old) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.downcast_ref::<CommitError>().is_some() => return Err(e),
+                Err(e) => eprintln!("Delta download of {path} failed ({e:#}); fetching it whole"),
+            }
+        }
+        if features.range && size.is_none_or(|s| s >= RESUME_MIN) {
+            self.download_resumable(path, dest, hash, old, rel, cache)
+        } else {
+            self.download_plain(path, dest, Some(hash), old, rel, cache)
+        }
+    }
+
+    fn download_plain(
+        &self,
+        path: &str,
+        dest: &Path,
+        expected: Option<&str>,
+        old: Option<&str>,
+        rel: &str,
+        cache: &HashCache,
+    ) -> Result<()> {
+        let mut response = retrying(|| Ok(self.get_file(path)))?;
         let size = response.content_length().context("missing file size")?;
+        let claimed = header_str(&response, "x-jalantol-sha256").map(str::to_owned);
+        if let Some(hash) = expected {
+            check_claim(&response, hash)?;
+        }
         let mut tmp = files::stage(dest)?;
         let mut digest = Sha256::new();
-        let mut buf = vec![0; 256 * 1024];
-        let mut count = 0;
-        loop {
-            let n = response.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            if expected.is_some() {
-                digest.update(&buf[..n]);
-            }
-            tmp.write_all(&buf[..n])?;
-            count += n as u64;
-        }
+        let count = {
+            let mut out = BufWriter::with_capacity(1 << 20, tmp.as_file_mut());
+            let count = receive(&mut response, &mut out, &mut digest)?;
+            out.flush()?;
+            count
+        };
         ensure!(count == size, "incomplete transfer");
-        if let Some(hash) = expected {
+        if let Some(hash) = expected.or(claimed.as_deref()) {
             ensure!(
                 hex::encode(digest.finalize()) == hash,
                 "source changed during transfer"
             );
         }
-        files::commit(tmp, dest, old)
+        finish(tmp, dest, old, rel, cache)
+    }
+
+    /// Download into `.jalantol-<hash16>.part` beside the target, continuing a
+    /// previous attempt with a `Range` request guarded by the content ETag.
+    fn download_resumable(
+        &self,
+        path: &str,
+        dest: &Path,
+        hash: &str,
+        old: Option<&str>,
+        rel: &str,
+        cache: &HashCache,
+    ) -> Result<()> {
+        ensure!(hash.len() == 64, "invalid hash");
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let part = dest.with_file_name(format!(".jalantol-{}.part", &hash[..16]));
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&part)?;
+        let mut have = file.metadata()?.len();
+        let mut digest = Sha256::new();
+        if have > 0 {
+            file.seek(SeekFrom::Start(0))?;
+            have = io::copy(&mut (&file).take(have), &mut digest)?;
+        }
+        let mut req = self.get_file(path).header(header::IF_RANGE, etag(hash));
+        if have > 0 {
+            req = req.header(header::RANGE, format!("bytes={have}-"));
+        }
+        let mut response = req.send().context("could not reach Jalantol")?;
+        let total = match response.status() {
+            StatusCode::RANGE_NOT_SATISFIABLE if have > 0 => {
+                // Already complete, or longer than the file: verify below.
+                let total = header_str(&response, "content-range")
+                    .and_then(|r| r.strip_prefix("bytes */")?.parse().ok());
+                if total != Some(have) {
+                    // Longer than the file: start over (without a part file
+                    // there is no range request, so this cannot repeat).
+                    drop(file);
+                    fs::remove_file(&part)?;
+                    return self.download_resumable(path, dest, hash, old, rel, cache);
+                }
+                have
+            }
+            StatusCode::PARTIAL_CONTENT => {
+                let range = header_str(&response, "content-range").unwrap_or_default();
+                let (span, total) = range
+                    .strip_prefix("bytes ")
+                    .and_then(|r| r.split_once('/'))
+                    .context("invalid range response")?;
+                ensure!(
+                    span.split_once('-').map(|(a, _)| a) == Some(have.to_string().as_str()),
+                    "invalid range response"
+                );
+                total.parse()?
+            }
+            StatusCode::OK => {
+                have = 0;
+                digest = Sha256::new();
+                file.set_len(0)?;
+                response.content_length().context("missing file size")?
+            }
+            _ => return Err(failed(response)),
+        };
+        if let Err(e) = check_claim(&response, hash) {
+            drop(file);
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        file.seek(SeekFrom::Start(have))?;
+        let received = {
+            let mut out = BufWriter::with_capacity(1 << 20, &mut file);
+            let received = receive(&mut response, &mut out, &mut digest);
+            // Keep whatever arrived for the next attempt.
+            out.flush()?;
+            received?
+        };
+        ensure!(
+            have + received == total,
+            "incomplete transfer; it will resume"
+        );
+        if hex::encode(digest.finalize()) != hash {
+            drop(file);
+            fs::remove_file(&part)?;
+            bail!("source changed during transfer");
+        }
+        drop(file);
+        finish(files::adopt(part)?, dest, old, rel, cache)
+    }
+
+    /// Rebuild a changed file from chunks of the local copy, fetching only the
+    /// missing ranges.
+    fn download_delta(&self, path: &str, dest: &Path, hash: &str, old: &str) -> Result<()> {
+        let remote = self.chunks(path)?;
+        ensure!(remote.hash == hash, "source changed during transfer");
+        let (local, stamp) = files::chunks(dest)?;
+        ensure!(local.hash == old, CommitError::Changed);
+        let have: HashMap<&str, &files::Chunk> =
+            local.chunks.iter().map(|c| (c.hash.as_str(), c)).collect();
+        let reusable = |c: &files::Chunk| have.get(c.hash.as_str()).filter(|l| l.len == c.len);
+        let mut tmp = files::stage(dest)?;
+        let mut whole = Sha256::new();
+        let mut reused = 0;
+        {
+            let mut out = BufWriter::with_capacity(1 << 20, tmp.as_file_mut());
+            let mut source = File::open(dest)?;
+            let mut i = 0;
+            while i < remote.chunks.len() {
+                let chunk = &remote.chunks[i];
+                if let Some(mine) = reusable(chunk) {
+                    let data = files::read_at(&mut source, mine.offset, mine.len)?;
+                    ensure!(sha256(&data) == chunk.hash, CommitError::Changed);
+                    whole.update(&data);
+                    out.write_all(&data)?;
+                    reused += chunk.len;
+                    i += 1;
+                    continue;
+                }
+                let mut j = i;
+                let mut bytes = 0;
+                while j < remote.chunks.len()
+                    && reusable(&remote.chunks[j]).is_none()
+                    && bytes < 64 << 20
+                {
+                    bytes += remote.chunks[j].len;
+                    j += 1;
+                }
+                let start = chunk.offset;
+                let mut response = checked(
+                    self.get_file(path)
+                        .header(
+                            header::RANGE,
+                            format!("bytes={start}-{}", start + bytes - 1),
+                        )
+                        .header(header::IF_MATCH, etag(hash)),
+                )?;
+                ensure!(
+                    response.status() == StatusCode::PARTIAL_CONTENT,
+                    "host ignored the range request"
+                );
+                for missing in &remote.chunks[i..j] {
+                    let mut data = vec![0; usize::try_from(missing.len)?];
+                    response.read_exact(&mut data)?;
+                    ensure!(
+                        sha256(&data) == missing.hash,
+                        "source changed during transfer"
+                    );
+                    whole.update(&data);
+                    out.write_all(&data)?;
+                }
+                i = j;
+            }
+            out.flush()?;
+        }
+        ensure!(
+            hex::encode(whole.finalize()) == hash,
+            "source changed during transfer"
+        );
+        ensure!(Stamp::of_path(dest)? == stamp, CommitError::Changed);
+        files::commit_over(tmp, dest, &stamp)?;
+        println!("DELTA  {path}  ({reused} of {} bytes reused)", remote.size);
+        Ok(())
     }
 
     pub fn send(&self, file: &Path, remote: Option<String>) -> Result<()> {
@@ -133,32 +750,228 @@ impl Peer {
     }
 
     fn upload(&self, file: &Path, path: &str, hash: &str, old: Option<&str>) -> Result<()> {
-        let mut req = self
-            .client
-            .put(format!("{}/file", self.url))
-            .bearer_auth(&self.token)
-            .query(&[("path", path), ("hash", hash)]);
-        if let Some(old) = old {
-            req = req.query(&[("old", old)])
+        let size = file.metadata()?.len();
+        let features = self.features();
+        if let Some(old) = old
+            && features.delta
+            && size >= files::DELTA_MIN
+        {
+            match self.upload_delta(file, path, hash, old) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if e.downcast_ref::<CommitError>().is_some()
+                        || matches!(
+                            status(&e),
+                            Some(StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY)
+                        ) =>
+                {
+                    return Err(e);
+                }
+                Err(e) => eprintln!("Delta upload of {path} failed ({e:#}); sending it whole"),
+            }
         }
-        let input = File::open(file)?;
-        checked(
-            req.header("content-length", input.metadata()?.len())
-                .body(input),
-        )?;
+        if features.resume && size >= RESUME_MIN {
+            return self.upload_resumable(file, path, hash, old, size);
+        }
+        retrying(|| {
+            let mut req = self
+                .uploader
+                .put(format!("{}/file", self.url))
+                .bearer_auth(&self.token)
+                .query(&[("path", path), ("hash", hash)]);
+            if let Some(old) = old {
+                req = req.query(&[("old", old)])
+            }
+            let input = File::open(file)?;
+            Ok(req
+                .header("content-length", input.metadata()?.len())
+                .body(input))
+        })?;
         Ok(())
     }
 
-    fn reconcile(&self, root: &Path, local: Listing, remote: Listing, dry: bool) -> Result<()> {
+    fn upload_resumable(
+        &self,
+        file: &Path,
+        path: &str,
+        hash: &str,
+        old: Option<&str>,
+        size: u64,
+    ) -> Result<()> {
+        let mut attempt = 0;
+        loop {
+            let offset = checked(
+                self.client
+                    .get(format!("{}/resume", self.url))
+                    .bearer_auth(&self.token)
+                    .query(&[("path", path), ("hash", hash)]),
+            )?
+            .json::<Offset>()?
+            .offset;
+            let offset = if offset > size { 0 } else { offset };
+            let mut input = File::open(file)?;
+            input.seek(SeekFrom::Start(offset))?;
+            let len = size - offset;
+            let mut req = self
+                .uploader
+                .put(format!("{}/file", self.url))
+                .bearer_auth(&self.token)
+                .query(&[("path", path), ("hash", hash)])
+                .query(&[("size", size), ("offset", offset)]);
+            if let Some(old) = old {
+                req = req.query(&[("old", old)])
+            }
+            let req = req
+                .header("content-length", len)
+                .body(Body::sized(input.take(len), len));
+            match checked(req) {
+                Ok(_) => return Ok(()),
+                Err(e) if attempt < 3 && transient(&e) => {
+                    attempt += 1;
+                    eprintln!("Upload of {path} interrupted ({e:#}); resuming");
+                    std::thread::sleep(Duration::from_secs(1 << attempt));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Send only the chunks the host's current version lacks.
+    fn upload_delta(&self, file: &Path, path: &str, hash: &str, old: &str) -> Result<()> {
+        let remote = self.chunks(path)?;
+        ensure!(remote.hash == old, CommitError::Changed);
+        let (local, _) = files::chunks(file)?;
+        ensure!(local.hash == hash, "source changed during transfer");
+        let theirs: HashMap<&str, &files::Chunk> =
+            remote.chunks.iter().map(|c| (c.hash.as_str(), c)).collect();
+        let mut ops: Vec<DeltaOp> = vec![];
+        let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut reused = 0;
+        for chunk in &local.chunks {
+            match theirs
+                .get(chunk.hash.as_str())
+                .filter(|r| r.len == chunk.len)
+            {
+                Some(r) => {
+                    reused += r.len;
+                    match ops.last_mut() {
+                        Some(DeltaOp::Copy(offset, len)) if *offset + *len == r.offset => {
+                            *len += r.len
+                        }
+                        _ => ops.push(DeltaOp::Copy(r.offset, r.len)),
+                    }
+                }
+                None => {
+                    match ops.last_mut() {
+                        Some(DeltaOp::Data(len)) => *len += chunk.len,
+                        _ => ops.push(DeltaOp::Data(chunk.len)),
+                    }
+                    match ranges.back_mut() {
+                        Some((offset, len)) if *offset + *len == chunk.offset => *len += chunk.len,
+                        _ => ranges.push_back((chunk.offset, chunk.len)),
+                    }
+                }
+            }
+        }
+        let recipe = serde_json::to_vec(&serde_json::json!({ "ops": ops }))?;
+        let mut prefix = u32::try_from(recipe.len())?.to_be_bytes().to_vec();
+        prefix.extend(recipe);
+        let length = prefix.len() as u64 + ranges.iter().map(|(_, len)| len).sum::<u64>();
+        let body = DeltaBody {
+            prefix: io::Cursor::new(prefix),
+            file: File::open(file)?,
+            ranges,
+            left: 0,
+        };
+        checked(
+            self.uploader
+                .post(format!("{}/delta", self.url))
+                .bearer_auth(&self.token)
+                .query(&[("path", path), ("hash", hash), ("old", old)])
+                .query(&[("size", local.size)])
+                .header("content-length", length)
+                .body(Body::sized(body, length)),
+        )?;
+        println!("DELTA  {path}  ({reused} of {} bytes reused)", local.size);
+        Ok(())
+    }
+
+    fn transfer(&self, root: &Path, job: &Job, cache: &HashCache) -> Result<()> {
+        let file = files::resolve(root, &job.path)?;
+        let old = job.old.as_deref();
+        if job.push {
+            self.upload(&file, &job.path, &job.hash, old)
+        } else {
+            let size = Some(job.size);
+            self.download(
+                &job.path,
+                &file,
+                Some(&job.hash),
+                size,
+                old,
+                &job.path,
+                cache,
+            )
+        }
+    }
+
+    /// Run transfers on a small worker pool. A failure is reported and the rest
+    /// continue; `done` is called for each success. Returns the failed paths.
+    fn run(
+        &self,
+        root: &Path,
+        jobs: &[Job],
+        cache: &HashCache,
+        done: impl Fn(&Job) + Sync,
+    ) -> Vec<String> {
+        let next = AtomicUsize::new(0);
+        let failures = Mutex::new(vec![]);
+        std::thread::scope(|scope| {
+            for _ in 0..WORKERS.min(jobs.len()) {
+                scope.spawn(|| {
+                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        match self.transfer(root, job, cache) {
+                            Ok(()) => done(job),
+                            Err(e) => {
+                                eprintln!("FAILED  {}  ({e:#})", job.path);
+                                failures
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .push(job.path.clone());
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let mut failures = failures
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        failures.sort();
+        failures
+    }
+
+    fn reconcile(
+        &self,
+        root: &Path,
+        local: Listing,
+        remote: Listing,
+        dry: bool,
+        cache: &HashCache,
+    ) -> Result<()> {
         type Hashes = BTreeMap<String, String>;
-        fn hashes(list: Listing) -> Result<Hashes> {
-            list.entries
+        fn hashes(list: Listing) -> Result<(Hashes, HashMap<String, u64>)> {
+            let mut sizes = HashMap::new();
+            let hashes = list
+                .entries
                 .into_iter()
                 .map(|entry| {
                     files::validate(&entry.path)?;
+                    sizes.insert(entry.path.clone(), entry.size);
                     Ok((entry.path, entry.hash.context("missing file hash")?))
                 })
-                .collect()
+                .collect::<Result<_>>()?;
+            Ok((hashes, sizes))
         }
         let id = remote
             .share_id
@@ -175,15 +988,25 @@ impl Peer {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Hashes::new(),
             Err(e) => return Err(e.into()),
         };
-        let local = hashes(local)?;
-        let remote = hashes(remote)?;
-        let paths: std::collections::BTreeSet<_> = local.keys().chain(remote.keys()).collect();
+        let (local, local_sizes) = hashes(local)?;
+        let (remote, remote_sizes) = hashes(remote)?;
+        let paths: BTreeSet<_> = local.keys().chain(remote.keys()).collect();
+        let clashes = colliding(paths.iter().map(|p| p.as_str()));
         let mut next = Hashes::new();
+        let mut jobs = vec![];
         let (mut sent, mut received, mut conflicts) = (0, 0, 0);
         for path in paths {
             let baseline = previous.get(path);
             let here = local.get(path);
             let there = remote.get(path);
+            if !(here.is_some() && there.is_some()) && collides(path, &clashes) {
+                println!("CONFLICT  {path}  (name differs only by case or Unicode form)");
+                conflicts += 1;
+                if let Some(b) = baseline {
+                    next.insert(path.clone(), b.clone());
+                }
+                continue;
+            }
             // Reconcile only when at most one side has changed since agreement.
             // Missing files are restored, never interpreted as deletion requests.
             let (push, hash, old) = match (here, there) {
@@ -193,8 +1016,8 @@ impl Peer {
                 }
                 (Some(a), None) => (true, a, None),
                 (None, Some(b)) => (false, b, None),
-                (Some(a), Some(b)) if baseline == Some(b) => (true, a, Some(b.as_str())),
-                (Some(a), Some(b)) if baseline == Some(a) => (false, b, Some(a.as_str())),
+                (Some(a), Some(b)) if baseline == Some(b) => (true, a, Some(b)),
+                (Some(a), Some(b)) if baseline == Some(a) => (false, b, Some(a)),
                 _ => {
                     println!("CONFLICT  {path}  (both versions kept)");
                     conflicts += 1;
@@ -210,26 +1033,54 @@ impl Peer {
                 "GET"
             };
             println!("{direction}  {path}");
-            if !dry {
-                let file = files::resolve(root, path)?;
-                if push {
-                    self.upload(&file, path, hash, old)
-                } else {
-                    self.download(path, &file, Some(hash), old)
-                }
-                .with_context(|| format!("transferring {path}"))?;
+            // Until the transfer succeeds, the old agreement still holds.
+            if let Some(b) = baseline {
+                next.insert(path.clone(), b.clone());
             }
-            next.insert(path.clone(), hash.clone());
+            let sizes = if push { &local_sizes } else { &remote_sizes };
+            jobs.push(Job {
+                path: path.clone(),
+                push,
+                hash: hash.clone(),
+                old: old.cloned(),
+                size: sizes.get(path).copied().unwrap_or_default(),
+            });
         }
-        if !dry && next != previous {
-            let mut tmp = files::stage(&state)?;
-            serde_json::to_writer(tmp.as_file_mut(), &next)?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(state)?;
+        let mut failures = vec![];
+        if !dry {
+            let save = |map: &Hashes| -> Result<()> {
+                files::durable_write(&state, &serde_json::to_vec(map)?)
+            };
+            let progress = Mutex::new((next, Instant::now()));
+            failures = self.run(root, &jobs, cache, |job| {
+                let mut guard = progress.lock().unwrap_or_else(PoisonError::into_inner);
+                let (map, saved) = &mut *guard;
+                map.insert(job.path.clone(), job.hash.clone());
+                // Persist progress now and then, so an interrupted run keeps it.
+                if saved.elapsed() > Duration::from_secs(2) && save(map).is_ok() {
+                    *saved = Instant::now();
+                }
+            });
+            let (next, _) = progress
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner);
+            if next != previous {
+                save(&next)?;
+            }
         }
+        let failed = if failures.is_empty() {
+            String::new()
+        } else {
+            format!(", {} failed", failures.len())
+        };
         println!(
-            "{}: {sent} send, {received} receive, {conflicts} conflicts",
+            "{}: {sent} send, {received} receive, {conflicts} conflicts{failed}",
             if dry { "Plan" } else { "Sync" }
+        );
+        ensure!(
+            failures.is_empty(),
+            "{} transfers failed and will be retried on the next sync",
+            failures.len()
         );
         ensure!(
             dry || conflicts == 0,
@@ -246,9 +1097,14 @@ impl Peer {
         dry_run: bool,
         two_way: bool,
     ) -> Result<()> {
-        let remote = self.list("", true)?;
+        let tree = self.features().tree;
+        let first = if tree {
+            self.list_tree("")?
+        } else {
+            self.list("", true)?
+        };
         ensure!(
-            !(push || two_way) || remote.write || dry_run,
+            !(push || two_way) || first.write || dry_run,
             "read-only share. Restart with --write to upload"
         );
         let exists = folder.try_exists()?;
@@ -256,31 +1112,59 @@ impl Peer {
         if !exists && !dry_run {
             fs::create_dir_all(folder)?;
         }
-        let (root, local) = if exists || !dry_run {
+        let (root, local, cache) = if exists || !dry_run {
             let root = folder.canonicalize()?;
-            let local = files::list(&root, "", true, true)?;
-            (root, local)
+            let cache = HashCache::open(root.join(CACHE_FILE));
+            let local = files::list_cached(&root, "", true, true, Some(&cache))?;
+            (root, local, cache)
         } else {
-            (
-                folder.to_owned(),
-                Listing {
-                    share_id: None,
-                    folder: String::new(),
-                    write: true,
-                    entries: vec![],
-                    skipped: 0,
-                },
-            )
+            let local = Listing {
+                write: true,
+                ..Listing::default()
+            };
+            (folder.to_owned(), local, HashCache::memory())
         };
+        let remote = match first.tree {
+            Some(_) if local.entries.is_empty() => self.list("", true)?,
+            Some(_) => self.descend(first, &local)?,
+            None => first,
+        };
+        if !dry_run {
+            let _ = cache.save();
+        }
         if local.skipped + remote.skipped > 0 {
             eprintln!(
                 "Hidden or unsupported entries skipped: {} local, {} remote",
                 local.skipped, remote.skipped
             );
         }
-        if two_way {
-            return self.reconcile(&root, local, remote, dry_run);
+        for (side, list) in [("local", &local.unreadable), ("remote", &remote.unreadable)] {
+            for path in list {
+                eprintln!("UNREADABLE  {side}  {path}  (in use, vanished or changing; skipped)");
+            }
         }
+        let result = if two_way {
+            self.reconcile(&root, local, remote, dry_run, &cache)
+        } else {
+            self.one_way(&root, local, remote, push, replace, dry_run, &cache)
+        };
+        if !dry_run {
+            let _ = cache.save();
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn one_way(
+        &self,
+        root: &Path,
+        local: Listing,
+        remote: Listing,
+        push: bool,
+        replace: bool,
+        dry_run: bool,
+        cache: &HashCache,
+    ) -> Result<()> {
         let (src, dst) = if push {
             (local, remote)
         } else {
@@ -290,14 +1174,28 @@ impl Peer {
         for entry in dst.entries {
             hashes.insert(entry.path, entry.hash.context("missing destination hash")?);
         }
-        let (mut changed, mut same, mut conflicts) = (0, 0, 0);
+        for entry in &src.entries {
+            files::validate(&entry.path)?;
+        }
+        let clashes = colliding(
+            src.entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .chain(hashes.keys().map(String::as_str)),
+        );
+        let (mut same, mut conflicts) = (0, 0);
+        let mut jobs = vec![];
         for entry in src.entries {
             let path = entry.path;
-            files::validate(&path)?;
             let hash = entry.hash.context("missing source hash")?;
-            let old = hashes.get(&path).map(String::as_str);
+            let old = hashes.get(&path);
             if old == Some(&hash) {
                 same += 1;
+                continue;
+            }
+            if old.is_none() && collides(&path, &clashes) {
+                println!("SKIP collision  {path}  (name differs only by case or Unicode form)");
+                conflicts += 1;
                 continue;
             }
             if old.is_some() && !replace {
@@ -307,22 +1205,66 @@ impl Peer {
             }
             let action = if old.is_some() { "UPDATE" } else { "ADD" };
             println!("{action}  {path}  ({} bytes)", entry.size);
-            if !dry_run {
-                let file = files::resolve(&root, &path)?;
-                if push {
-                    self.upload(&file, &path, &hash, old)
-                } else {
-                    self.download(&path, &file, Some(&hash), old)
-                }
-                .with_context(|| format!("transferring {path}"))?;
-            }
-            changed += 1;
+            jobs.push(Job {
+                old: old.cloned(),
+                path,
+                push,
+                hash,
+                size: entry.size,
+            });
         }
+        let failures = if dry_run {
+            vec![]
+        } else {
+            self.run(root, &jobs, cache, |_| {})
+        };
         let mode = if dry_run { "planned" } else { "copied" };
-        println!("{changed} {mode}, {same} identical, {conflicts} changed files skipped");
+        let changed = jobs.len() - failures.len();
+        let failed = if failures.is_empty() {
+            String::new()
+        } else {
+            format!(", {} failed", failures.len())
+        };
+        println!("{changed} {mode}, {same} identical, {conflicts} changed files skipped{failed}");
         if conflicts > 0 {
             eprintln!("Use --replace to update changed files from the source.")
         }
+        ensure!(
+            failures.is_empty(),
+            "{} transfers failed and will be retried on the next sync",
+            failures.len()
+        );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collisions_cover_case_unicode_and_folders() {
+        let paths = [
+            "Photo.jpg",
+            "photo.jpg",
+            "cafe\u{301}",
+            "café",
+            "Docs/a",
+            "docs/b",
+            "x/y",
+        ];
+        let found = colliding(paths);
+        for p in paths.iter().take(6) {
+            assert!(collides(p, &found), "{p}");
+        }
+        assert!(!collides("x/y", &found));
+        assert!(colliding(["a", "b", "a/b"]).is_empty());
+    }
+
+    #[test]
+    fn features_parse() {
+        let f = Features::parse("tree, range,delta");
+        assert!(f.tree && f.range && f.delta && !f.resume);
+        assert!(!Features::default().tree);
     }
 }

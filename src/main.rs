@@ -162,12 +162,54 @@ fn main() -> Result<()> {
             let token = key(true)?;
             #[cfg(feature = "tray")]
             if tray {
+                use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
                 let url = format!("http://{}/", listener.local_addr()?);
-                let task =
-                    runtime.spawn(server::serve(root, listener, token, write, paused.clone()));
-                return tray::run(folder, url, paused, task);
+                let stop = Arc::new(tokio::sync::Notify::new());
+                let quitting = Arc::new(AtomicBool::new(false));
+                runtime.spawn({
+                    let stop = stop.clone();
+                    async move {
+                        if tokio::signal::ctrl_c().await.is_ok() {
+                            stop.notify_one();
+                        }
+                    }
+                });
+                let signal = {
+                    let stop = stop.clone();
+                    async move { stop.notified().await }
+                };
+                let server = server::serve(root, listener, token, write, paused.clone(), signal);
+                let task = runtime.spawn({
+                    let quitting = quitting.clone();
+                    async move {
+                        let result = server.await;
+                        if !quitting.load(Ordering::Acquire) {
+                            // Stopped by Ctrl+C or failed: leave the tray too.
+                            if let Err(e) = &result {
+                                eprintln!("{e:#}");
+                            }
+                            std::process::exit(i32::from(result.is_err()));
+                        }
+                        result
+                    }
+                });
+                // Quitting from the tray stops the server gracefully, so open
+                // uploads remove their temporary files before the process exits.
+                return tray::run(folder, url, paused, move || {
+                    quitting.store(true, Ordering::Release);
+                    stop.notify_one();
+                    if let Ok(Err(e)) = runtime.block_on(task) {
+                        eprintln!("{e:#}");
+                    }
+                    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+                });
             }
-            runtime.block_on(server::serve(root, listener, token, write, paused))
+            let result =
+                runtime.block_on(server::serve(root, listener, token, write, paused, async {
+                    let _ = tokio::signal::ctrl_c().await;
+                }));
+            runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+            result
         }
         Action::Ls { host, path } => Peer::new(host)?.ls(&path),
         Action::Get { host, path, output } => Peer::new(host)?.get(&path, output),
@@ -181,12 +223,53 @@ fn main() -> Result<()> {
             dry_run,
             every,
         } => {
+            // One sync at a time per folder, for as long as this process runs.
+            let _lock = if dry_run {
+                None
+            } else {
+                Some(client::SyncLock::acquire(&folder, push)?)
+            };
             let peer = Peer::new(host)?;
+            let mut failures = 0u32;
             loop {
-                peer.sync(&folder, push, replace, dry_run, two_way)?;
+                match peer.sync(&folder, push, replace, dry_run, two_way) {
+                    Ok(()) => failures = 0,
+                    Err(e) if every.is_none() => return Err(e),
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        eprintln!("Sync failed: {e:#}");
+                    }
+                }
                 let Some(seconds) = every else { return Ok(()) };
-                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                let wait = backoff(seconds, failures);
+                if failures > 0 {
+                    eprintln!("Next attempt in {wait} s");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(wait));
             }
         }
+    }
+}
+
+/// The normal interval after success; doubling after each consecutive failure,
+/// capped at 15 minutes (or the interval itself, if that is longer).
+fn backoff(every: u64, failures: u32) -> u64 {
+    if failures == 0 {
+        return every;
+    }
+    every
+        .saturating_mul(1 << failures.min(10))
+        .min(every.max(900))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn backoff_is_capped() {
+        assert_eq!(super::backoff(30, 0), 30);
+        assert_eq!(super::backoff(30, 1), 60);
+        assert_eq!(super::backoff(30, 3), 240);
+        assert_eq!(super::backoff(30, 40), 900);
+        assert_eq!(super::backoff(3600, 2), 3600);
     }
 }

@@ -184,7 +184,7 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 | Preview changes in both directions | `jalantol sync "$PC" ~/Studio --two-way --dry-run` |
 | Exchange edits every five minutes | `jalantol sync "$PC" ~/Studio --two-way --every 300` |
 
-`--replace` overwrites differing destination files even if they are newer. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each successful scan and stops on error.
+`--replace` overwrites differing destination files even if they are newer. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it keeps going and waits longer each time (up to 15 minutes). Only one sync can use a folder at a time: a second one exits with an error.
 
 ### When both machines edit a file
 
@@ -196,13 +196,16 @@ Two-way sync remembers the last version the two folders agreed on. Run it from t
 | A file exists on only one side | It gets copied to the other side. A deletion or rename can bring back the old path. |
 | Both sides edited a file differently, or the initial copies disagree | Jalantol reports a conflict and leaves both versions in place. Other files still sync. |
 
-A conflict stops the timer. Preserve both versions, merge them or make both copies identical, then run sync again. Two-way sync cannot be combined with `--push` or `--replace`.
+A conflict makes the run fail, and the timer retries later. Names that differ only by case or Unicode normalization (`Photo.jpg` and `photo.jpg`) are reported as conflicts before anything is copied. Preserve both versions, merge them or make both copies identical, then run sync again. Two-way sync cannot be combined with `--push` or `--replace`.
 
 <details>
 <summary><strong>Sync history, performance and file limits</strong></summary>
 
 - The client keeps agreed SHA-256 hashes in a local `.jalantol-<pair>.json` file. Changing the host address, port or shared path, or removing this file, starts a new comparison. Dry runs leave history untouched.
-- Each scan reads both trees. Changed files transfer in full. Sync verifies downloads as they stream and stages transfers beside the destination. Rerunning skips completed files. Partial files cannot resume.
+- Both sides remember file hashes by size, modification time and file identity, so unchanged files are not read again: the client in `.jalantol-hashes.json`, the host in its user cache folder. Folder hashes let a sync skip unchanged subtrees, so an unchanged share costs a single request.
+- Up to four files transfer at once. Every transfer is verified with SHA-256 and staged beside the destination. A failed file is reported and the others continue; the run then exits with an error and retries it next time.
+- Interrupted transfers of files from 4 MiB resume from `.jalantol-*.part` files. When a file of 8 MiB or more changes, only the changed content-defined chunks travel. Older hosts fall back to whole-file transfers.
+- Files that are locked, vanish or keep changing during a scan are listed as unreadable and skipped. Abandoned temporary files older than an hour are removed when the host starts.
 - Empty folders and file metadata are not replicated. Avoid concurrent jobs or active writes to the same dataset.
 - Jalantol skips dot-prefixed entries, symlinks, Windows reparse points, special files and unsupported names. Use portable UTF-8 names and avoid differences only in case or Unicode normalization. The Windows hidden attribute alone does not exclude a file.
 - Use trusted folders without untrusted local writers or hard links to sensitive files. A writable share can consume the host's available disk space.

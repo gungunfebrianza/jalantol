@@ -1,16 +1,19 @@
 use reqwest::blocking::Client;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime},
 };
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_jalantol");
 const KEY: &str = "1234567890abcdef1234567890abcdef";
 
-struct Server(Child, String);
+struct Server(Child, String, #[allow(dead_code)] TempDir);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -19,9 +22,15 @@ impl Drop for Server {
 }
 impl Server {
     fn start(root: &Path, write: bool) -> Self {
+        Self::start_with(root, write, &[])
+    }
+    fn start_with(root: &Path, write: bool, env: &[(&str, &str)]) -> Self {
+        let cache = tempdir().unwrap();
         let mut command = Command::new(BIN);
         command
             .env("JALANTOL_TOKEN", KEY)
+            .env("JALANTOL_CACHE_DIR", cache.path())
+            .envs(env.iter().copied())
             .arg("serve")
             .arg(root)
             .args(["--port", "0"]);
@@ -31,6 +40,7 @@ impl Server {
         let mut server = Server(
             command.stdout(Stdio::piped()).spawn().unwrap(),
             String::new(),
+            cache,
         );
         let lines = BufReader::new(server.0.stdout.take().unwrap()).lines();
         for line in lines {
@@ -45,17 +55,90 @@ impl Server {
         assert!(server.1.starts_with("http://127.0.0.1:"));
         server
     }
-    fn run(&self, cwd: &Path, action: &str, args: &[&str], success: bool) -> String {
-        let out = Command::new(BIN)
+    fn command(&self, cwd: &Path, action: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
             .env("JALANTOL_TOKEN", KEY)
             .current_dir(cwd)
             .args([action, &self.1[7..]])
-            .args(args)
+            .args(args);
+        command
+    }
+    fn run(&self, cwd: &Path, action: &str, args: &[&str], success: bool) -> String {
+        self.run_env(cwd, action, args, &[], success)
+    }
+    fn run_env(
+        &self,
+        cwd: &Path,
+        action: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        success: bool,
+    ) -> String {
+        let out = self
+            .command(cwd, action, args)
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         assert_eq!(out.status.success(), success, "{action} {args:?} {out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
+    fn addr(&self) -> &str {
+        &self.1[7..]
+    }
+}
+
+fn client() -> Client {
+    Client::builder().no_proxy().build().unwrap()
+}
+
+fn noise(len: usize, mut state: u64) -> Vec<u8> {
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+fn sha(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+fn temps(dir: &Path) -> Vec<String> {
+    let mut found = vec![];
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name().into_string().unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(temps(&entry.path()));
+        } else if name.starts_with(".jalantol-") && (name.ends_with(".part") || name.len() == 16) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+fn set_age(path: &Path, secs: u64) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// Send a request head and part of a body, then hang up.
+fn partial_put(addr: &str, query: &str, declared: usize, body: &[u8]) {
+    let mut socket = TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(socket, "PUT /file?{query} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n").unwrap();
+    socket.write_all(body).unwrap();
+    socket.shutdown(Shutdown::Write).unwrap();
+    let _ = socket.read_to_end(&mut vec![]);
 }
 
 #[test]
@@ -125,7 +208,7 @@ fn browser_and_read_only() {
     fs::write(tmp.path().join("Hi there.txt"), "example").unwrap();
     fs::write(tmp.path().join(".env"), "hidden").unwrap();
     let s = Server::start(tmp.path(), false);
-    let c = Client::builder().no_proxy().build().unwrap();
+    let c = client();
     for resource in ["/", "/app.js", "/style.css"] {
         assert!(
             c.get(format!("{}{resource}", s.1))
@@ -218,7 +301,7 @@ fn upload_preconditions() {
     let host = tempdir().unwrap();
     let s = Server::start(host.path(), true);
     let url = format!("{}/file", s.1);
-    let c = Client::builder().no_proxy().build().unwrap();
+    let c = client();
     for (query, code) in [
         ("path=a&hash=bad", 422),
         ("path=../x", 400),
@@ -240,10 +323,6 @@ fn upload_preconditions() {
 
 #[test]
 fn incomplete_upload_is_not_published() {
-    use std::{
-        io::{Read, Write},
-        net::{Shutdown, TcpStream},
-    };
     let dir = tempdir().unwrap();
     let server = Server::start(dir.path(), true);
     let addr = &server.1[7..];
@@ -256,4 +335,362 @@ fn incomplete_upload_is_not_published() {
     let _ = socket.read_to_end(&mut vec![]);
     assert!(!dir.path().join("partial").exists());
     server.run(dir.path(), "ls", &[], true);
+}
+
+#[test]
+fn copy_and_sync_with_an_older_host_protocol() {
+    // The same flows must keep working against hosts without the new features.
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    let s = Server::start(host.path(), true);
+    let dir = local.path();
+    let legacy = [("JALANTOL_FEATURES", "")];
+    let data = noise(5_000_000, 7);
+    fs::write(dir.join("big"), &data).unwrap();
+    s.run_env(dir, "send", &["big", "sub/big"], &legacy, true);
+    s.run_env(dir, "get", &["sub/big", "saved"], &legacy, true);
+    assert_eq!(fs::read(dir.join("saved")).unwrap(), data);
+    s.run_env(dir, "sync", &["copy"], &legacy, true);
+    let out = s.run_env(dir, "sync", &["copy"], &legacy, true);
+    assert!(out.contains("1 identical"), "{out}");
+    fs::write(dir.join("copy/sub/big"), "edit").unwrap();
+    s.run_env(dir, "sync", &["copy", "--push", "--replace"], &legacy, true);
+    assert_eq!(fs::read(host.path().join("sub/big")).unwrap(), b"edit");
+    assert!(temps(host.path()).is_empty() && temps(dir).is_empty());
+}
+
+#[test]
+fn merkle_sync_skips_identical_subtrees() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    let h = host.path();
+    for i in 0..12 {
+        let dir = h.join(format!("d{}/e{}", i % 3, i % 2));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("f{i}")), format!("file {i}")).unwrap();
+    }
+    let s = Server::start(h, true);
+    let res = client()
+        .get(format!("{}/list?tree=true", s.1))
+        .bearer_auth(KEY)
+        .send()
+        .unwrap();
+    assert!(
+        res.headers()["x-jalantol-features"]
+            .to_str()
+            .unwrap()
+            .contains("tree")
+    );
+    let tree: serde_json::Value = res.json().unwrap();
+    assert_eq!(tree["tree"].as_str().unwrap().len(), 64);
+    assert!(
+        tree["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["dir"] == true && e["hash"].is_string())
+    );
+    let cwd = local.path();
+    s.run(cwd, "sync", &["copy"], true);
+    // Files written in the last moments are never cached (their mtime could
+    // still change unnoticed), so age the copies before the next scan.
+    for i in 0..12 {
+        set_age(&cwd.join(format!("copy/d{}/e{}/f{i}", i % 3, i % 2)), 60);
+    }
+    assert_eq!(
+        fs::read_to_string(cwd.join("copy/d1/e0/f4")).unwrap(),
+        "file 4"
+    );
+    let requests = |args: &[&str]| {
+        let out = s
+            .command(cwd, "sync", args)
+            .env("JALANTOL_DEBUG", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let (stdout, stderr) = (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        );
+        (stdout, stderr)
+    };
+    let (out, debug) = requests(&["copy"]);
+    assert!(out.contains("12 identical"), "{out}");
+    // Nothing changed: the root hash alone settles it.
+    assert!(
+        debug.contains("Merkle comparison: 1 listing requests"),
+        "{debug}"
+    );
+    let cache = fs::read_to_string(cwd.join("copy/.jalantol-hashes.json")).unwrap();
+    assert!(cache.contains("d1/e0/f4") && cache.contains(&sha(b"file 4")));
+    fs::write(h.join("d2/e1/f5"), "changed").unwrap();
+    let (out, debug) = requests(&["copy", "--replace"]);
+    // Root, d2 and d2/e1 only.
+    assert!(
+        debug.contains("Merkle comparison: 3 listing requests"),
+        "{debug}"
+    );
+    assert!(out.contains("UPDATE  d2/e1/f5"), "{out}");
+    assert!(out.contains("11 identical"), "{out}");
+    assert_eq!(
+        fs::read_to_string(cwd.join("copy/d2/e1/f5")).unwrap(),
+        "changed"
+    );
+    fs::write(cwd.join("copy/d0/new"), "mine").unwrap();
+    s.run(cwd, "sync", &["copy", "--two-way"], true);
+    assert_eq!(fs::read_to_string(h.join("d0/new")).unwrap(), "mine");
+    let out = s.run(cwd, "sync", &["copy", "--two-way"], true);
+    assert!(out.contains("0 send, 0 receive, 0 conflicts"), "{out}");
+}
+
+#[test]
+fn downloads_carry_digests_and_ranges() {
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("data"), "0123456789").unwrap();
+    let s = Server::start(host.path(), false);
+    let c = client();
+    let get = |headers: &[(&str, &str)]| {
+        let mut req = c.get(format!("{}/file?path=data", s.1)).bearer_auth(KEY);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send().unwrap()
+    };
+    let hash = sha(b"0123456789");
+    let etag = format!("\"sha256-{hash}\"");
+    let res = get(&[]);
+    assert_eq!(res.headers()["x-jalantol-sha256"], hash.as_str());
+    assert_eq!(res.headers()["etag"], etag.as_str());
+    assert_eq!(res.headers()["accept-ranges"], "bytes");
+    assert!(
+        res.headers()["repr-digest"]
+            .to_str()
+            .unwrap()
+            .starts_with("sha-256=:")
+    );
+    assert_eq!(res.text().unwrap(), "0123456789");
+    let res = get(&[("range", "bytes=2-4"), ("if-range", &etag)]);
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.headers()["content-range"], "bytes 2-4/10");
+    assert_eq!(res.text().unwrap(), "234");
+    let res = get(&[("range", "bytes=2-4"), ("if-range", "\"sha256-stale\"")]);
+    assert_eq!(res.status(), 200);
+    assert_eq!(get(&[("if-match", "\"sha256-stale\"")]).status(), 412);
+    assert_eq!(get(&[("range", "bytes=20-")]).status(), 416);
+    let head = c
+        .head(format!("{}/file?path=data", s.1))
+        .bearer_auth(KEY)
+        .send()
+        .unwrap();
+    assert_eq!(head.headers()["content-length"], "10");
+    assert_eq!(head.headers()["x-jalantol-sha256"], hash.as_str());
+}
+
+#[test]
+fn interrupted_downloads_resume_from_part_files() {
+    let host = tempdir().unwrap();
+    let local = tempdir().unwrap();
+    let data = noise(5_000_000, 11);
+    fs::write(host.path().join("big"), &data).unwrap();
+    let s = Server::start(host.path(), false);
+    let part = local
+        .path()
+        .join(format!(".jalantol-{}.part", &sha(&data)[..16]));
+    fs::write(&part, &data[..1_000_000]).unwrap();
+    s.run(local.path(), "get", &["big", "out"], true);
+    assert_eq!(fs::read(local.path().join("out")).unwrap(), data);
+    assert!(!part.exists());
+    // A corrupt prefix is detected by the final hash and discarded.
+    fs::write(&part, vec![0; 1_000_000]).unwrap();
+    s.run(local.path(), "get", &["big", "again"], false);
+    assert!(!part.exists() && !local.path().join("again").exists());
+    s.run(local.path(), "get", &["big", "again"], true);
+    assert_eq!(fs::read(local.path().join("again")).unwrap(), data);
+}
+
+#[test]
+fn interrupted_uploads_resume() {
+    let host = tempdir().unwrap();
+    let s = Server::start(host.path(), true);
+    let data = noise(3_000_000, 5);
+    let hash = sha(&data);
+    let c = client();
+    let offset = || -> u64 {
+        let v: serde_json::Value = c
+            .get(format!("{}/resume?path=up&hash={hash}", s.1))
+            .bearer_auth(KEY)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        v["offset"].as_u64().unwrap()
+    };
+    assert_eq!(offset(), 0);
+    let query = format!("path=up&hash={hash}&size={}&offset=0", data.len());
+    partial_put(s.addr(), &query, data.len(), &data[..1_200_000]);
+    let start = Instant::now();
+    while offset() == 0 && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let have = offset();
+    assert!(have > 0 && have <= 1_200_000, "{have}");
+    assert!(!host.path().join("up").exists());
+    let put = |offset: u64, body: Vec<u8>| {
+        c.put(format!(
+            "{}/file?path=up&hash={hash}&size={}&offset={offset}",
+            s.1,
+            data.len()
+        ))
+        .bearer_auth(KEY)
+        .body(body)
+        .send()
+        .unwrap()
+        .status()
+    };
+    assert_eq!(put(have + 10, data[have as usize + 10..].to_vec()), 416);
+    assert_eq!(put(have, data[have as usize..].to_vec()), 201);
+    assert_eq!(fs::read(host.path().join("up")).unwrap(), data);
+    assert!(temps(host.path()).is_empty());
+}
+
+#[test]
+fn large_edits_move_only_changed_chunks() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    let s = Server::start(host.path(), true);
+    let cwd = local.path();
+    let work = cwd.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut data = noise(10_000_000, 3);
+    fs::write(work.join("big"), &data).unwrap();
+    s.run(cwd, "sync", &["work", "--push"], true);
+    data.splice(4_000_000..4_000_100, *b"local edit");
+    fs::write(work.join("big"), &data).unwrap();
+    let out = s.run(cwd, "sync", &["work", "--push", "--replace"], true);
+    assert!(out.contains("DELTA  big"), "{out}");
+    assert_eq!(fs::read(host.path().join("big")).unwrap(), data);
+    data.splice(8_000_000..8_000_000, *b"remote insert");
+    fs::write(host.path().join("big"), &data).unwrap();
+    let out = s.run(cwd, "sync", &["work", "--replace"], true);
+    assert!(out.contains("DELTA  big"), "{out}");
+    assert_eq!(fs::read(work.join("big")).unwrap(), data);
+    assert!(temps(host.path()).is_empty() && temps(cwd).is_empty());
+}
+
+#[test]
+fn case_and_unicode_collisions_are_conflicts() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("Photo.txt"), "remote").unwrap();
+    fs::write(host.path().join("cafe\u{301}"), "remote").unwrap();
+    fs::write(local.path().join("photo.txt"), "local").unwrap();
+    fs::write(local.path().join("café"), "local").unwrap();
+    let s = Server::start(host.path(), true);
+    let out = s.run(local.path(), "sync", &[".", "--two-way"], false);
+    for name in ["Photo.txt", "photo.txt", "café"] {
+        assert!(out.contains(&format!("CONFLICT  {name}")), "{out}");
+    }
+    assert_eq!(
+        fs::read_to_string(host.path().join("Photo.txt")).unwrap(),
+        "remote"
+    );
+    assert_eq!(
+        fs::read_to_string(local.path().join("photo.txt")).unwrap(),
+        "local"
+    );
+    let names = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                !e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')
+            })
+            .count()
+    };
+    assert_eq!((names(host.path()), names(local.path())), (2, 2));
+}
+
+#[test]
+fn one_failed_transfer_does_not_stop_the_rest() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("blocked"), "x").unwrap();
+    fs::write(host.path().join("fine"), "y").unwrap();
+    let cwd = local.path();
+    // A folder where the file would go makes that one download fail.
+    fs::create_dir_all(cwd.join("pair/blocked")).unwrap();
+    let s = Server::start(host.path(), true);
+    let out = s.run(cwd, "sync", &["pair", "--two-way"], false);
+    assert!(out.contains("1 failed"), "{out}");
+    assert_eq!(fs::read_to_string(cwd.join("pair/fine")).unwrap(), "y");
+    // The success was recorded: only the failed path is attempted again.
+    let out = s.run(cwd, "sync", &["pair", "--two-way"], false);
+    assert!(
+        out.contains("GET  blocked") && !out.contains("GET  fine"),
+        "{out}"
+    );
+}
+
+#[test]
+fn second_sync_of_a_folder_fails_fast() {
+    let local = tempdir().unwrap();
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("a"), "x").unwrap();
+    let s = Server::start(host.path(), true);
+    let cwd = local.path();
+    let mut first = s
+        .command(cwd, "sync", &["pair", "--every", "60"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(first.stdout.take().unwrap()).lines();
+    assert!(lines.any(|l| l.unwrap().contains("identical")));
+    let out = s.command(cwd, "sync", &["pair"]).output().unwrap();
+    let _ = first.kill();
+    let _ = first.wait();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already running"));
+    s.run(cwd, "sync", &["pair"], true);
+}
+
+#[test]
+fn stalled_uploads_time_out_and_leave_nothing() {
+    let host = tempdir().unwrap();
+    let s = Server::start_with(host.path(), true, &[("JALANTOL_UPLOAD_IDLE_SECS", "1")]);
+    let addr = s.addr();
+    let mut socket = TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    write!(socket, "PUT /file?path=slow HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: 100\r\n\r\nonly ten b").unwrap();
+    let mut response = String::new();
+    let _ = socket.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 408"), "{response}");
+    assert_eq!(fs::read_dir(host.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn startup_sweeps_abandoned_temp_files() {
+    let host = tempdir().unwrap();
+    let h = host.path();
+    fs::create_dir(h.join("sub")).unwrap();
+    let old = [".jalantol-abc123", "sub/.jalantol-up-0123456789abcdef.part"];
+    let keep = [".jalantol-fresh1", ".jalantol-hashes.json", "sub/data"];
+    for name in old.iter().chain(&keep) {
+        fs::write(h.join(name), "").unwrap();
+    }
+    for name in old.iter().chain(&keep[1..]) {
+        set_age(&h.join(name), 7200);
+    }
+    let _s = Server::start(h, false);
+    let start = Instant::now();
+    while old.iter().any(|n| h.join(n).exists()) && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(old.iter().all(|n| !h.join(n).exists()));
+    assert!(keep.iter().all(|n| h.join(n).exists()));
 }

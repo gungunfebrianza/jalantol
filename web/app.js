@@ -104,7 +104,8 @@ function draw() {
   el('next').disabled = start + perPage >= n;
   const range = n > perPage ? (start+1) + '–' + Math.min(n,start+perPage) + ' of ' : '';
   el('count').textContent = range + n + (n === 1 ? ' item' : ' items') +
-    (listing.skipped ? ' · ' + listing.skipped + ' hidden or unsupported' : '');
+    (listing.skipped ? ' · ' + listing.skipped + ' hidden or unsupported' : '') +
+    (listing.unreadable?.length ? ' · ' + listing.unreadable.length + ' unreadable' : '');
 }
 el('filter').oninput = () => { page=0; draw(); };
 el('sort').onchange = () => { page=0; sortFiles(); };
@@ -144,14 +145,32 @@ el('picker').onchange = event => {
   upload(selected, current);
 };
 
+// The host verifies uploads against this hash. WebCrypto cannot hash a stream,
+// so large files (and pages outside a secure context) are sent without one.
+const hashLimit = 256 * 1024 * 1024;
+async function digest(file) {
+  if (!globalThis.crypto?.subtle || file.size > hashLimit) return null;
+  try {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  } catch { return null; }
+}
+
 let active = null, cancelled = false;
-function sendFile(file, path) {
+const pause = ms => new Promise(done => setTimeout(done, ms));
+function sendFile(file, path, hash) {
   return new Promise((resolve, reject) => {
     const xhr = active = new XMLHttpRequest();
-    xhr.open('PUT','/file?' + new URLSearchParams({path}));
+    const query = hash ? {path, hash} : {path};
+    xhr.open('PUT','/file?' + new URLSearchParams(query));
     xhr.setRequestHeader('Authorization','Bearer ' + key);
     xhr.upload.onprogress = e => { if (e.lengthComputable && e.total) el('progress').value = e.loaded/e.total; };
-    xhr.onload = () => xhr.status === 201 ? resolve() : reject(new Error(xhr.responseText || 'Upload failed'));
+    xhr.onload = () => {
+      if (xhr.status === 201) return resolve();
+      const error = new Error(xhr.responseText || 'Upload failed');
+      error.retry = [423, 429, 503].includes(xhr.status);
+      reject(error);
+    };
     xhr.onerror = () => reject(new Error('Connection lost'));
     xhr.onabort = () => reject(new Error('Cancelled'));
     xhr.send(file);
@@ -171,9 +190,22 @@ async function upload(files, dir) {
   for (const file of files) {
     if (cancelled) { failed.push(file); continue; }
     const path = dir ? dir + '/' + file.name : file.name;
-    el('progressLabel').textContent = (sent + failed.length + 1) + ' of ' + files.length + ' · ' + path;
+    const label = (sent + failed.length + 1) + ' of ' + files.length + ' · ' + path;
+    el('progressLabel').textContent = label + ' · checking';
     el('progress').value = 0;
-    try { await sendFile(file,path); sent++; }
+    const hash = await digest(file);
+    el('progressLabel').textContent = label;
+    try {
+      // The host may be busy with other uploads; wait a little and try again.
+      for (let attempt = 0; ; attempt++) {
+        try { await sendFile(file,path,hash); break; }
+        catch (error) {
+          if (!error.retry || attempt >= 3 || cancelled) throw error;
+          await pause(1000 * 2 ** attempt);
+        }
+      }
+      sent++;
+    }
     catch (error) { failed.push(file); errors.push(file.name + ' — ' + error.message); }
     finally { active = null; }
   }
