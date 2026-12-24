@@ -584,25 +584,32 @@ impl Peer {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        // Parallel workers fetching two identical files must not share one part
-        // file: the second one to arrive uses a part of its own.
+        // Workers (in this process or another) fetching two identical files must
+        // not share one part file: the part is locked while in use, and a second
+        // download of the same content uses a part of its own.
+        let open = |part: &Path| -> Result<Option<File>> {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(part)?;
+            match file.try_lock() {
+                Ok(()) => Ok(Some(file)),
+                Err(fs::TryLockError::WouldBlock) => Ok(None),
+                Err(fs::TryLockError::Error(e)) => Err(e.into()),
+            }
+        };
         let shared = dest.with_file_name(format!(".jalantol-{}.part", &hash[..16]));
-        let (part, claim) = match files::Live::claim(&shared.to_string_lossy()) {
-            Some(claim) => (shared, claim),
+        let (part, mut file) = match open(&shared)? {
+            Some(file) => (shared, file),
             None => {
                 let key = hex::encode(Sha256::digest(format!("{}\0{hash}", files::fold(rel))));
                 let own = dest.with_file_name(format!(".jalantol-{}.part", &key[..16]));
-                let claim = files::Live::claim(&own.to_string_lossy())
-                    .context("this file is already being downloaded")?;
-                (own, claim)
+                let file = open(&own)?.context("this file is already being downloaded")?;
+                (own, file)
             }
         };
-        let mut file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&part)?;
         let mut have = file.metadata()?.len();
         let mut digest = Sha256::new();
         if have > 0 {
@@ -624,7 +631,6 @@ impl Peer {
                     // there is no range request, so this cannot repeat).
                     drop(file);
                     fs::remove_file(&part)?;
-                    drop(claim);
                     return self.download_resumable(path, dest, hash, old, rel, cache);
                 }
                 have

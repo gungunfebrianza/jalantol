@@ -509,6 +509,26 @@ fn interrupted_downloads_resume_from_part_files() {
 }
 
 #[test]
+fn a_part_file_in_use_elsewhere_is_left_alone() {
+    let host = tempdir().unwrap();
+    let local = tempdir().unwrap();
+    let data = noise(2_000_000, 12);
+    fs::write(host.path().join("big"), &data).unwrap();
+    let s = Server::start(host.path(), false);
+    // Another download of the same content holds the shared part file.
+    let shared = local
+        .path()
+        .join(format!(".jalantol-{}.part", &sha(&data)[..16]));
+    let busy = fs::File::create(&shared).unwrap();
+    busy.try_lock().unwrap();
+    std::io::Write::write_all(&mut &busy, b"someone else's bytes").unwrap();
+    s.run(local.path(), "get", &["big", "out"], true);
+    assert_eq!(fs::read(local.path().join("out")).unwrap(), data);
+    drop(busy);
+    assert_eq!(fs::read(&shared).unwrap(), b"someone else's bytes");
+}
+
+#[test]
 fn interrupted_uploads_resume() {
     let host = tempdir().unwrap();
     let s = Server::start(host.path(), true);

@@ -973,16 +973,6 @@ impl Live {
         Self(name.to_owned())
     }
 
-    /// Holds `name` only if nothing else in this process does.
-    pub fn claim(name: &str) -> Option<Self> {
-        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        if live.contains_key(name) {
-            return None;
-        }
-        live.insert(name.to_owned(), 1);
-        Some(Self(name.to_owned()))
-    }
-
     fn held(name: &str) -> bool {
         LIVE.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1224,6 +1214,43 @@ pub fn is_temp_name(name: &str) -> bool {
     })
 }
 
+/// Removes an abandoned staging file. On Windows it is opened with no sharing
+/// and deleted on close, so a file another process still has open (an upload or
+/// download in progress) fails to open and stays.
+fn remove_unused(source: &Source, root: &Path, rel: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        match source {
+            Source::Ambient => fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(root.join(rel))
+                .is_ok(),
+            Source::Confined(share) => {
+                use cap_std::fs::OpenOptionsExt as _;
+                share
+                    .open_with(
+                        rel,
+                        cap_std::fs::OpenOptions::new()
+                            .access_mode(DELETE)
+                            .share_mode(0)
+                            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE),
+                    )
+                    .is_ok()
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    match source {
+        Source::Ambient => fs::remove_file(root.join(rel)).is_ok(),
+        Source::Confined(share) => share.remove_file(rel).is_ok(),
+    }
+}
+
 /// Best-effort removal of abandoned staging files older than `max_age`, within
 /// a time budget. Returns how many were removed.
 pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Duration) -> usize {
@@ -1292,10 +1319,7 @@ pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Dura
             } else if is_temp_name(&name)
                 && old
                 && !Live::held(&name)
-                && match source {
-                    Source::Ambient => fs::remove_file(root.join(&rel)).is_ok(),
-                    Source::Confined(share) => share.remove_file(&rel).is_ok(),
-                }
+                && remove_unused(source, root, &rel)
             {
                 removed += 1;
             }
@@ -1761,7 +1785,16 @@ mod tests {
         };
         assert_eq!(sweep(), 0);
         drop(live);
+        // Another process's open handle (Windows can tell; elsewhere the
+        // writer keeps the modification time current).
+        #[cfg(windows)]
+        {
+            let open = File::open(d.path().join(".jalantol-liveup"))?;
+            assert_eq!(sweep(), 0);
+            drop(open);
+        }
         assert_eq!(sweep(), 1);
+        assert!(!d.path().join(".jalantol-liveup").exists());
         Ok(())
     }
 

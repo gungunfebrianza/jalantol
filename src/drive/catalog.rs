@@ -431,16 +431,16 @@ impl Hub {
                 Ok(())
             };
             record(json!({"format":1,"device":self.device,"at":now(),"account":self.identify()}))?;
-            // One read snapshot for the whole export (uploads go on meanwhile),
-            // taken before the pins: every job, member and root it lists is
-            // consistent, and every listed job was done when the pins were written.
-            // Dropping the read-only transaction ends the snapshot.
+            // One read snapshot for the whole export, so uploads go on meanwhile
+            // and every job, member and root it lists agree. It opens while the
+            // pin transaction holds the write lock, after the pins and before the
+            // commit: it sees exactly the jobs the pins were taken from, so every
+            // listed object is pinned. Dropping the transaction ends the snapshot.
             let reader = self.reader()?;
-            let db = reader.unchecked_transaction()?;
-            db.query_row("SELECT count(*) FROM meta", [], |_| Ok(()))?;
+            let snapshot;
             {
                 let mut db = self.db();
-                let tx = db.transaction()?;
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 // Pins are leases held by the newest two kits. Older kits, and pins
                 // from before leases existed, release their objects to retention.
                 let previous = tx
@@ -455,8 +455,11 @@ impl Hub {
                     params![tag, previous],
                 )?;
                 tx.execute("INSERT OR REPLACE INTO meta VALUES('kit_last',?)", [&tag])?;
+                snapshot = reader.unchecked_transaction()?;
+                snapshot.query_row("SELECT count(*) FROM meta", [], |_| Ok(()))?;
                 tx.commit()?;
             }
+            let db = &snapshot;
             let mut stmt=db.prepare("SELECT id,data,finished,id IN(SELECT job FROM invalid) FROM jobs WHERE state IN ('done','restoring') ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
