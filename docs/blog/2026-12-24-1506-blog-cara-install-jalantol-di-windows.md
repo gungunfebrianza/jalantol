@@ -2,7 +2,7 @@
 title: "Panduan Lengkap Install Jalantol di Windows untuk Pemula"
 date: 2026-12-24 15:06
 author: Tim pengembang Jalantol
-version: Jalantol 0.7.0
+version: Jalantol 0.8.0
 tags: [tutorial, windows, pemula, instalasi, google-drive, tailscale]
 ---
 
@@ -109,16 +109,16 @@ Jalantol dirilis di GitHub. **Selalu unduh dari halaman rilis resmi**, jangan da
 1. Buka halaman rilis: **<https://github.com/gungunfebrianza/jalantol/releases/latest>**
 2. Cari bagian **Assets** di bawah catatan rilis.
 3. Unduh dua file:
-   - `Jalantol-0.7.0-windows-x64.zip`, programnya.
-   - `Jalantol-0.7.0-windows-x64.zip.sha256`, "sidik jari" untuk memeriksa keaslian ZIP.
+   - `Jalantol-0.8.0-windows-x64.zip`, programnya.
+   - `Jalantol-0.8.0-windows-x64.zip.sha256`, "sidik jari" untuk memeriksa keaslian ZIP.
 
 ![Halaman rilis Jalantol v0.7.0 di GitHub, berisi petunjuk Windows dan daftar perubahan](images/2026-12-24-install-jalantol-di-windows/01-halaman-rilis-github.png)
 
-*Halaman rilis v0.7.0. Catatan rilisnya sudah merangkum petunjuk singkat untuk Windows. Gulir ke bawah sampai bagian **Assets** untuk mengunduh filenya.*
+*Gambar ini halaman rilis v0.7.0; halaman v0.8.0 tersusun sama. Catatan rilisnya sudah merangkum petunjuk singkat untuk Windows. Gulir ke bawah sampai bagian **Assets** untuk mengunduh filenya.*
 
 Secara default kedua file masuk ke folder **Downloads** (`C:\Users\<nama-kamu>\Downloads`).
 
-> 📝 **Catatan versi:** tutorial ini ditulis untuk **Jalantol 0.7.0**. Kalau saat kamu membaca sudah ada versi lebih baru, langkahnya tetap sama. Ganti saja angka `0.7.0` pada nama file.
+> 📝 **Catatan versi:** tutorial ini sekarang memakai **Jalantol 0.8.0**. Sebagian screenshot masih diambil dari 0.7.0, jadi angka versi di gambar bisa berbeda, tetapi langkahnya sama. Kalau saat kamu membaca sudah ada versi lebih baru, ganti saja angka `0.8.0` pada nama file.
 
 > 🧑‍💻 **Untuk yang penasaran:** di README ada juga cara mengambil *build artifact* dari GitHub Actions (build terbaru dari branch `main`, butuh login GitHub). Untuk pemula, **pakai halaman Releases saja**. Rilis sudah diuji dan disertai checksum.
 
@@ -133,25 +133,25 @@ Langkah ini sering dilewati, padahal penting. Bayangkan seseorang membagikan "Ja
 Buka PowerShell di folder **Downloads**, lalu jalankan:
 
 ```powershell
-(Get-FileHash .\Jalantol-0.7.0-windows-x64.zip -Algorithm SHA256).Hash
-Get-Content .\Jalantol-0.7.0-windows-x64.zip.sha256
+(Get-FileHash .\Jalantol-0.8.0-windows-x64.zip -Algorithm SHA256).Hash
+Get-Content .\Jalantol-0.8.0-windows-x64.zip.sha256
 ```
 
 ![Hasil Get-FileHash yang cocok dengan isi file .sha256](images/2026-12-24-install-jalantol-di-windows/03-cek-sha256.png)
 
 *Perintah pertama menghitung sidik jari ZIP yang kamu unduh. Perintah kedua menampilkan sidik jari resmi. Keduanya harus sama.*
 
-Bandingkan kedua deretan huruf dan angka itu. PowerShell menampilkan huruf kapital dan file `.sha256` huruf kecil. **Itu tidak masalah**, karena kapitalisasi tidak berpengaruh. Yang penting urutan karakternya identik. Untuk rilis 0.7.0, nilainya:
+Bandingkan kedua deretan huruf dan angka itu. PowerShell menampilkan huruf kapital dan file `.sha256` huruf kecil. **Itu tidak masalah**, karena kapitalisasi tidak berpengaruh. Yang penting urutan karakternya identik. Untuk rilis 0.8.0, nilainya:
 
 ```text
-f831eb24149bacdf5f7dc9d3dc2c6257e2d491fe29e54b5b8620d8995448d819
+d00d6c08d9fb8d5e4e8ee3a2581298d472980334bf9924f1e81e9d0dd02939ef
 ```
 
 Malas membandingkan dengan mata? Biarkan PowerShell yang mencocokkan:
 
 ```powershell
-$hitung = (Get-FileHash .\Jalantol-0.7.0-windows-x64.zip -Algorithm SHA256).Hash
-$resmi  = (Get-Content .\Jalantol-0.7.0-windows-x64.zip.sha256).Split(' ')[0]
+$hitung = (Get-FileHash .\Jalantol-0.8.0-windows-x64.zip -Algorithm SHA256).Hash
+$resmi  = (Get-Content .\Jalantol-0.8.0-windows-x64.zip.sha256).Split(' ')[0]
 if ($hitung -eq $resmi) { "COCOK - file asli" } else { "TIDAK COCOK - jangan dipakai!" }
 ```
 
@@ -172,8 +172,8 @@ Ada dua cara. Pilih yang paling nyaman.
 **Cara PowerShell** (masih di folder Downloads):
 
 ```powershell
-Expand-Archive .\Jalantol-0.7.0-windows-x64.zip -DestinationPath .
-Get-ChildItem .\Jalantol-0.7.0-windows-x64
+Expand-Archive .\Jalantol-0.8.0-windows-x64.zip -DestinationPath .
+Get-ChildItem .\Jalantol-0.8.0-windows-x64
 ```
 
 ![Isi folder hasil ekstrak: Guide, jalantol-desktop.exe, jalantol.exe, START-HERE.txt](images/2026-12-24-install-jalantol-di-windows/02-ekstrak-zip.png)
@@ -210,7 +210,7 @@ Perintah PowerShell-nya. `$env:LOCALAPPDATA` otomatis berisi `C:\Users\<nama-kam
 ```powershell
 $tujuan = "$env:LOCALAPPDATA\Programs\Jalantol"
 New-Item -ItemType Directory -Force $tujuan | Out-Null
-Copy-Item .\Jalantol-0.7.0-windows-x64\* $tujuan -Recurse -Force
+Copy-Item .\Jalantol-0.8.0-windows-x64\* $tujuan -Recurse -Force
 Set-Location $tujuan
 Get-ChildItem
 ```
@@ -264,7 +264,7 @@ Saatnya memastikan programnya bisa berjalan. Dari folder Jalantol:
 
 ![Output jalantol --version dan --help di PowerShell](images/2026-12-24-install-jalantol-di-windows/04-versi-dan-bantuan.png)
 
-*Kalau muncul `jalantol 0.7.0` dan daftar perintah seperti ini, instalasi kamu berhasil. Selamat! 🎉*
+*Kalau muncul `jalantol 0.8.0` (gambar ini masih dari 0.7.0) dan daftar perintah seperti ini, instalasi kamu berhasil. Selamat! 🎉*
 
 Daftar perintah di `--help` adalah peta seluruh fitur Jalantol:
 
@@ -636,7 +636,7 @@ Karena Jalantol portable, update berarti **mengganti file `.exe`**. Urutannya:
 5. Jalankan lagi dengan **nama perangkat, folder sumber, folder restore, akun Google, dan pengaturan enkripsi yang sama**.
 6. Uji upload dan restore kecil.
 
-Selalu baca catatan rilis dan bagian *Upgrading* di `Guide\README.md` sebelum update, karena beberapa versi punya langkah khusus. Contohnya, versi 0.7.0 mengindeks ulang katalog saat pertama dijalankan, dan itu bisa memakan waktu kalau katalognya besar.
+Selalu baca catatan rilis dan bagian *Upgrading* di `Guide\README.md` sebelum update, karena beberapa versi punya langkah khusus. Contohnya, versi 0.7.0 mengindeks ulang katalog saat pertama dijalankan. Versi 0.8.0 meng-upgrade katalog di tempat dan menjalankan pemeriksaan katalog penuh sebelum boleh menghapus atau mengarsipkan apa pun. Keduanya bisa memakan waktu kalau katalognya besar. Kembali ke versi lama sesudah katalog dibuka oleh 0.8.0 tidak didukung, jadi simpan salinan folder state dari langkah 3 kalau ingin kembali.
 
 ---
 
@@ -705,4 +705,4 @@ Kalau tutorial ini membantu, bagikan ke teman yang juga butuh. Kalau ada langkah
 
 ---
 
-*Ditulis untuk Jalantol 0.7.0 di Windows 10/11 x64. Semua perintah dan output terminal di artikel ini dijalankan sungguhan dengan build rilis 0.7.0. Screenshot berbagi folder diambil dari build rilis tersebut. Screenshot aplikasi desktop dan dashboard Drive diambil dari lingkungan uji dengan akun Google simulasi.*
+*Ditulis untuk Jalantol 0.7.0 di Windows 10/11 x64 dan diperbarui untuk 0.8.0 (nama file, checksum, dan bagian 11.6). Perintah dan output terminal di artikel ini dijalankan sungguhan dengan build rilis 0.7.0. Screenshot berbagi folder lewat browser diambil dari build rilis tersebut. Screenshot aplikasi desktop dan dashboard Drive diambil dari lingkungan uji dengan akun Google simulasi.*

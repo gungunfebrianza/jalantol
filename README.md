@@ -58,7 +58,7 @@ Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choo
 
 ## Google Drive
 
-**[Jalantol 0.7.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.7.0)** adds the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.7.0/Jalantol-0.7.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-070) before replacing an existing installation.
+**[Jalantol 0.8.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.8.0)** adds folder sharing from the desktop app, a stricter catalog check and safer shares; 0.7.0 added the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.0/Jalantol-0.8.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-080) before replacing an existing installation: 0.8.0 upgrades the catalog in place. See the [changelog](CHANGELOG.md).
 
 Open **Recovery → Verify contents** to test a real download. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 
