@@ -992,6 +992,14 @@ impl Drop for Live {
     }
 }
 
+/// Makes new names in `dir` durable. The capability's own handle cannot be
+/// synced: on Linux cap-std opens folders with O_PATH, and fsync on that fails
+/// with EBADF, so the folder is opened again for reading.
+#[cfg(unix)]
+fn sync_folder(dir: &cap_std::fs::Dir) -> io::Result<()> {
+    dir.open(".")?.sync_all()
+}
+
 /// A staging file inside an [`Anchor`]'s folder, removed unless committed.
 pub struct Staged {
     dir: cap_std::fs::Dir,
@@ -1155,13 +1163,12 @@ impl Anchor {
                 Err(e) => return Err(e.into()),
             }
         }
-        // Makes the new name durable. The share's handle cannot be synced: on
-        // Linux cap-std opens folders with O_PATH, so fsync on it fails with
-        // EBADF. The file is published either way, so a failed sync is not an
-        // upload failure.
+        // The file is published either way, so a failed sync is not an upload
+        // failure; it is reported once per process, not once per upload.
         #[cfg(unix)]
-        if let Err(e) = self.dir.open(".").and_then(|d| d.sync_all()) {
-            eprintln!("Folder sync after publishing {}: {e}", self.name);
+        if let Err(e) = sync_folder(&self.dir) {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("Folder sync after publishing: {e}"));
         }
         Ok(())
     }
@@ -1251,20 +1258,20 @@ fn remove_unused(source: &Source, root: &Path, rel: &str) -> bool {
     }
 }
 
-/// Best-effort removal of abandoned staging files older than `max_age`, within
-/// a time budget. Returns how many were removed.
+/// How long an untouched resumable part file is kept, at least: an upload
+/// paused overnight or over a weekend can still resume.
+const PART_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
+
+/// Best-effort removal of abandoned staging files older than `max_age` (part
+/// files: [`PART_MAX_AGE`]), within a time budget. Returns how many were removed.
 pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Duration) -> usize {
     let start = Instant::now();
     let mut removed = 0;
     let mut folders = vec![String::new()];
-    let old = |time: io::Result<SystemTime>| {
-        time.ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > max_age)
-    };
+    let age = |time: io::Result<SystemTime>| time.ok().and_then(|t| t.elapsed().ok());
     while let Some(dir) = folders.pop() {
         // Staging names are hidden, so this reads raw entries, not a listing.
-        let items: Vec<(String, bool, bool, bool)> = match source {
+        let items: Vec<(String, bool, bool, Option<Duration>)> = match source {
             Source::Ambient => {
                 let path = if dir.is_empty() {
                     root.to_owned()
@@ -1279,7 +1286,7 @@ pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Dura
                     .filter_map(|item| {
                         let name = item.file_name().into_string().ok()?;
                         let m = item.metadata().ok()?;
-                        Some((name, regular(&m), m.is_dir(), old(m.modified())))
+                        Some((name, regular(&m), m.is_dir(), age(m.modified())))
                     })
                     .collect()
             }
@@ -1295,12 +1302,18 @@ pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Dura
                     .filter_map(|item| {
                         let name = item.file_name().into_string().ok()?;
                         let m = item.metadata().ok()?;
-                        Some((name, regular(&m), m.is_dir(), old(m.mtime())))
+                        Some((name, regular(&m), m.is_dir(), age(m.mtime())))
                     })
                     .collect()
             }
         };
-        for (name, regular, is_dir, old) in items {
+        for (name, regular, is_dir, age) in items {
+            let limit = if name.ends_with(".part") {
+                max_age.max(PART_MAX_AGE)
+            } else {
+                max_age
+            };
+            let old = age.is_some_and(|age| age > limit);
             if start.elapsed() > budget {
                 return removed;
             }
@@ -1559,6 +1572,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn folders_sync_through_the_capability() -> Result<()> {
+        // A failed sync is only logged during uploads, so prove here that it works
+        // for both the share handle and a subfolder opened from it (as `Anchor` does).
+        let d = tempfile::tempdir()?;
+        fs::create_dir(d.path().join("sub"))?;
+        let share = cap_std::fs::Dir::open_ambient_dir(d.path(), cap_std::ambient_authority())?;
+        sync_folder(&share)?;
+        sync_folder(&share.open_dir("sub")?)?;
+        Ok(())
+    }
+
+    #[test]
     fn confined_writes_commit_once_and_never_leave_the_share() -> Result<()> {
         let d = tempfile::tempdir()?;
         let base = d.path().canonicalize()?;
@@ -1760,6 +1786,10 @@ mod tests {
             age(&d.path().join(name), 7200);
         }
         fs::write(d.path().join(".jalantol-fresh1"), "")?;
+        // Resumable parts outlive an overnight pause; abandoned ones still go.
+        age(&d.path().join("sub/.jalantol-x.part"), 8 * 86_400);
+        fs::write(d.path().join(".jalantol-paused.part"), "")?;
+        age(&d.path().join(".jalantol-paused.part"), 12 * 3600);
         assert_eq!(
             sweep_temps(
                 &Source::Ambient,
@@ -1771,6 +1801,8 @@ mod tests {
         );
         assert!(d.path().join(".jalantol-hashes.json").exists());
         assert!(d.path().join(".jalantol-fresh1").exists());
+        assert!(d.path().join(".jalantol-paused.part").exists());
+        assert!(!d.path().join("sub/.jalantol-x.part").exists());
         // An upload still writing an old-looking staging file keeps it.
         fs::write(d.path().join(".jalantol-liveup"), "")?;
         age(&d.path().join(".jalantol-liveup"), 7200);
@@ -1795,6 +1827,26 @@ mod tests {
         }
         assert_eq!(sweep(), 1);
         assert!(!d.path().join(".jalantol-liveup").exists());
+        // The server sweeps through the share's capability.
+        fs::write(d.path().join("sub/.jalantol-capold"), "")?;
+        age(&d.path().join("sub/.jalantol-capold"), 7200);
+        let share = cap_std::fs::Dir::open_ambient_dir(d.path(), cap_std::ambient_authority())?;
+        let confined = || {
+            sweep_temps(
+                &Source::Confined(&share),
+                d.path(),
+                Duration::from_secs(3600),
+                Duration::from_secs(5),
+            )
+        };
+        #[cfg(windows)]
+        {
+            let open = File::open(d.path().join("sub/.jalantol-capold"))?;
+            assert_eq!(confined(), 0);
+            drop(open);
+        }
+        assert_eq!(confined(), 1);
+        assert!(!d.path().join("sub/.jalantol-capold").exists());
         Ok(())
     }
 

@@ -302,6 +302,8 @@ struct Runtime {
     /// Background maintenance that must never overlap with itself.
     housekeeping_active: std::sync::atomic::AtomicBool,
     retention_active: std::sync::atomic::AtomicBool,
+    /// A full catalog check is running: one at a time, never twice in a row.
+    full_check: std::sync::atomic::AtomicBool,
     /// Set on shutdown: workers stop claiming jobs.
     stopping: std::sync::atomic::AtomicBool,
     /// When an upload last verified, in Unix seconds: proof the Drive link works.

@@ -706,6 +706,8 @@ fn startup_sweeps_abandoned_temp_files() {
     for name in old.iter().chain(&keep[1..]) {
         set_age(&h.join(name), 7200);
     }
+    // Part files are kept for a week, so an interrupted upload can resume.
+    set_age(&h.join(old[1]), 8 * 86_400);
     let _s = Server::start(h, false);
     let start = Instant::now();
     while old.iter().any(|n| h.join(n).exists()) && start.elapsed() < Duration::from_secs(10) {

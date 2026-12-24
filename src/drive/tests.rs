@@ -711,6 +711,16 @@ fn catalog_checks_gate_destructive_work_and_backups_verify() -> Result<()> {
     // A catalog with no full result on record (upgraded) runs one first.
     h.db()
         .execute("DELETE FROM meta WHERE k='integrity_full'", [])?;
+    // While another full check runs (the startup one), the answer is pending.
+    let running = |on: bool| {
+        h.runtime
+            .full_check
+            .store(on, std::sync::atomic::Ordering::Release)
+    };
+    running(true);
+    let pending = h.require_integrity().unwrap_err().to_string();
+    assert!(pending.contains("pending"), "{pending}");
+    running(false);
     h.require_integrity()?;
     assert!(h.config("integrity_full")?.is_some());
     let file = h.backup_catalog()?.expect("first backup");

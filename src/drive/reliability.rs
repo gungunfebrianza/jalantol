@@ -178,7 +178,32 @@ impl Hub {
     }
     /// Full catalog check: structure plus SQLCipher's per-page authentication.
     /// Destructive maintenance refuses to run until the latest check passed.
+    pub(super) fn full_check_running(&self) -> bool {
+        self.runtime
+            .full_check
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(super) fn check_catalog(&self, full: bool) -> Result<()> {
+        // A full check reads every page: a second one at the same time (startup
+        // and a dashboard request, say) would only double the work.
+        struct Running<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _running = if full {
+            ensure!(
+                !self
+                    .runtime
+                    .full_check
+                    .swap(true, std::sync::atomic::Ordering::AcqRel),
+                "Catalog check pending: a full check is running."
+            );
+            Some(Running(&self.runtime.full_check))
+        } else {
+            None
+        };
         let result = {
             let db = self.reader()?;
             catalog::integrity(&db, full)
@@ -203,7 +228,8 @@ impl Hub {
         if self.config("integrity_full")?.is_none() {
             // No full check yet (a new catalog, or one from before full results
             // were kept): an older failure may have been overwritten by a quick
-            // check, so run the full one now, once.
+            // check, so run the full one now, once. While one is already
+            // running (the startup check), the answer is "pending".
             self.check_catalog(true)?;
         }
         let report: Value = self
@@ -278,7 +304,7 @@ impl Hub {
             self.log("cleanup", &format!("{n} abandoned files removed"));
         }
         // Page authentication once a day; the catalog backup only after it passed.
-        if self.config("integrity_day")?.as_ref() != Some(&day()) {
+        if self.config("integrity_day")?.as_ref() != Some(&day()) && !self.full_check_running() {
             self.check_catalog(true)?;
             self.set("integrity_day", &day())?;
         }
