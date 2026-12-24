@@ -200,9 +200,11 @@ impl Hub {
         result
     }
     pub(super) fn require_integrity(&self) -> Result<()> {
-        if self.config("integrity")?.is_none() {
-            // No check yet since this catalog was created: run the quick one now.
-            self.check_catalog(false)?;
+        if self.config("integrity_full")?.is_none() {
+            // No full check yet (a new catalog, or one from before full results
+            // were kept): an older failure may have been overwritten by a quick
+            // check, so run the full one now, once.
+            self.check_catalog(true)?;
         }
         let report: Value = self
             .config("integrity")?
@@ -217,7 +219,7 @@ impl Hub {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(Value::Null);
         ensure!(
-            full.is_null() || full["ok"] == true,
+            full["ok"] == true,
             "The last full catalog check failed. Restore a catalog backup or wait for a full check to pass."
         );
         Ok(())

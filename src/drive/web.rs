@@ -854,14 +854,25 @@ pub(super) async fn serve_routes(
     // Bounded plain HTTP: at most 128 connections, and a client must send its
     // request headers within 30 seconds or the connection is closed.
     let slots = Arc::new(tokio::sync::Semaphore::new(128));
+    let mut backoff = Duration::from_millis(50);
+    let mut logged = None::<Instant>;
     loop {
         // A client that resets before it is accepted, or a full descriptor table,
         // must not stop the agent: wait briefly and keep accepting.
         let (tcp, addr) = match socket.accept().await {
-            Ok(accepted) => accepted,
+            Ok(accepted) => {
+                backoff = Duration::from_millis(50);
+                accepted
+            }
             Err(e) => {
-                eprintln!("Dashboard accept failed: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                // Logged at most once a minute; the wait doubles up to a second
+                // while accepting keeps failing (as with no free descriptors).
+                if logged.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+                    eprintln!("Dashboard accept failed: {e}");
+                    logged = Some(Instant::now());
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
                 continue;
             }
         };

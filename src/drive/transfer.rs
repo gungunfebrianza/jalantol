@@ -715,6 +715,19 @@ impl Hub {
             .map_err(|_| anyhow::anyhow!("restore worker stopped"))?;
         Ok(())
     }
+    /// Checks a read-back's Drive digest against the stored checksum. Versions
+    /// from releases that stored none get the digest this read-back proved.
+    pub(super) fn read_back_matches(&self, id: i64, job: &Job, wire: &str) -> Result<()> {
+        if job.checksum.len() == 64 {
+            ensure!(wire == job.checksum, "Drive checksum mismatch");
+        } else {
+            self.db().execute(
+                "UPDATE jobs SET data=json_set(data,'$.checksum',?) WHERE id=? AND length(coalesce(json_extract(data,'$.checksum'),''))!=64",
+                params![wire, id],
+            )?;
+        }
+        Ok(())
+    }
     fn run_restore(&self, r: RestoreRequest) {
         let RestoreRequest {
             id,
@@ -727,16 +740,7 @@ impl Hub {
             if verify {
                 // The plaintext hash is checked during the download either way.
                 let wire = job.read_back(self, std::io::sink())?;
-                if job.checksum.len() == 64 {
-                    ensure!(wire == job.checksum, "Drive checksum mismatch");
-                } else {
-                    // Versions from releases that stored no checksum get the one
-                    // this verified read-back produced.
-                    self.db().execute(
-                        "UPDATE jobs SET data=json_set(data,'$.checksum',?) WHERE id=? AND length(coalesce(json_extract(data,'$.checksum'),''))!=64",
-                        params![wire, id],
-                    )?;
-                }
+                self.read_back_matches(id, &job, &wire)?;
                 return Ok(format!(
                     "Read-back verified {}",
                     chrono::Local::now().format("%F %R")

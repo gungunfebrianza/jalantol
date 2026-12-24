@@ -320,13 +320,22 @@ impl Hub {
         for (job, path) in pending {
             // Only a file that is really gone was moved. One that is still there,
             // changed or not, was kept; anything else is decided on a later start.
-            let present = crate::files::resolve(&self.root, &path)
-                .map_err(|e| e.to_string())
-                .and_then(|p| match p.symlink_metadata() {
-                    Ok(_) => Ok(true),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                    Err(e) => Err(e.to_string()),
-                });
+            let Ok(resolved) = crate::files::resolve(&self.root, &path) else {
+                // A path that can no longer be resolved never will be: drop the
+                // row instead of reporting it on every start.
+                self.db()
+                    .execute("DELETE FROM archiving WHERE job=?", [job])?;
+                self.log(
+                    "archive",
+                    &format!("Interrupted archive of {path} dropped: invalid path"),
+                );
+                continue;
+            };
+            let present = match resolved.symlink_metadata() {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(e.to_string()),
+            };
             let present = match present {
                 Ok(present) => present,
                 Err(e) => {

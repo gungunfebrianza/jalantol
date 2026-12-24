@@ -605,6 +605,32 @@ fn unchanged_directories_share_membership() -> Result<()> {
     Ok(())
 }
 #[test]
+fn read_back_checks_or_backfills_the_drive_checksum() -> Result<()> {
+    let (_dir, h, _) = fixture(false);
+    fs::write(h.root.join("one.txt"), "one")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let id: i64 = h
+        .db()
+        .query_row("SELECT id FROM jobs WHERE j_path='one.txt'", [], |r| {
+            r.get(0)
+        })?;
+    let stored = h.version(id)?;
+    assert_eq!(stored.checksum.len(), 64);
+    h.read_back_matches(id, &stored, &stored.checksum)?;
+    let other = "0".repeat(64);
+    assert!(h.read_back_matches(id, &stored, &other).is_err());
+    // A version from a release that stored no checksum gets the proven one.
+    h.db().execute(
+        "UPDATE jobs SET data=json_set(data,'$.checksum','') WHERE id=?",
+        [id],
+    )?;
+    let old = h.version(id)?;
+    h.read_back_matches(id, &old, &stored.checksum)?;
+    assert_eq!(h.version(id)?.checksum, stored.checksum);
+    Ok(())
+}
+#[test]
 fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
     let (_dir, h, _) = fixture(false);
     fs::write(h.root.join("kept.txt"), "kept")?;
@@ -626,6 +652,11 @@ fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
     }
     // Crash after the move of gone.txt but before the catalog recorded it.
     fs::remove_file(h.root.join("gone.txt"))?;
+    // A row whose path can never resolve is dropped, not retried forever.
+    h.db().execute(
+        "INSERT INTO archiving VALUES(?,?,?,?,?)",
+        params![999_999, "../outside.txt", 1, 1, now()],
+    )?;
     // Edited before the restart: still on disk, so it was not moved.
     fs::write(h.root.join("edited.txt"), "edited again, and longer")?;
     h.init()?;
@@ -677,6 +708,11 @@ fn catalog_checks_gate_destructive_work_and_backups_verify() -> Result<()> {
     assert!(h.require_integrity().is_err());
     h.check_catalog(true)?;
     h.require_integrity()?;
+    // A catalog with no full result on record (upgraded) runs one first.
+    h.db()
+        .execute("DELETE FROM meta WHERE k='integrity_full'", [])?;
+    h.require_integrity()?;
+    assert!(h.config("integrity_full")?.is_some());
     let file = h.backup_catalog()?.expect("first backup");
     let copy = catalog::sealed_db(&file, &h.vault)?;
     let n: i64 = copy.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;

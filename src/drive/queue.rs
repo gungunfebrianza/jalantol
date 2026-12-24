@@ -943,9 +943,12 @@ impl Hub {
     pub fn start(self: &Arc<Self>) {
         let _ = self.set("power", "Checking device policy");
         // Structure check in the background: destructive maintenance waits for it.
+        // Without a full result on record (first start, or after an upgrade) it
+        // is the full check.
         let h = self.clone();
         thread::spawn(move || {
-            if let Err(e) = h.check_catalog(false) {
+            let full = h.config("integrity_full").ok().flatten().is_none();
+            if let Err(e) = h.check_catalog(full) {
                 eprintln!("Catalog check: {e}");
             }
         });
