@@ -719,14 +719,17 @@ fn busy_and_full_hosts_answer_before_reading_the_body() {
     let held: Vec<_> = (0..4)
         .map(|i| held_upload(s.addr(), &format!("held{i}")))
         .collect();
+    // Until all four have reached the handler, a probe may still get a slot.
     let start = Instant::now();
-    let busy = loop {
-        let res = put("fifth");
+    let busy = (0..).find_map(|n| {
+        let res = put(&format!("probe{n}"));
         if res.status() == 429 || start.elapsed() > Duration::from_secs(10) {
-            break res;
+            return Some(res);
         }
         std::thread::sleep(Duration::from_millis(100));
-    };
+        None
+    });
+    let busy = busy.unwrap();
     assert_eq!(busy.status(), 429);
     assert!(busy.text().unwrap().contains("retry shortly"));
     // Hanging up frees the slots and leaves no staging files behind.
