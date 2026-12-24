@@ -152,7 +152,7 @@ Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choo
 
 **[Jalantol 0.8.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.8.0)** adds folder sharing from the desktop app, a stricter catalog check and safer shares; 0.7.0 added the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.0/Jalantol-0.8.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-080) before replacing an existing installation: 0.8.0 upgrades the catalog in place. See the [changelog](CHANGELOG.md).
 
-Open **Recovery → Verify contents** to test a real download. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
+Open **Recovery → Test restore** to restore one small file end to end, or **Verify contents** to check a batch of downloads. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 
 ![The Drive recovery screen with backup health, verification results and recovery actions, from the local simulator](docs/drive/health.png)
 
@@ -181,7 +181,9 @@ The agent protects its own catalog:
 
 - **Integrity checks.** It checks the catalog's structure at startup and, once a day, its encrypted pages and every snapshot's file list against the digest recorded when the snapshot was sealed. Archive, cleanup and retention refuse to run until the latest check has passed. Recovery kits carry these digests too, and a restore from a kit refuses a file list that does not match.
 - **Catalog backups.** After each new complete snapshot, it keeps up to three verified, encrypted copies (`catalog.bak-0.jtdb` to `catalog.bak-2.jtdb`) in the agent's data folder. It makes at most one copy an hour.
-- **Recovery code.** When the local vault key is first created, the agent prints it once as a recovery code. Store that code offline.
+- **Recovery code.** When the local vault key is first created, the agent prints it as a recovery code, and the desktop app shows it after the first Google connection. Store that code offline. `jalantol drive unlock --show-recovery-code` shows it again after a local sign-in check.
+- **Keys without environment variables.** `jalantol drive keys set backup` and `set recovery` seal the keys with the same vault, so scheduled and sign-in launches can encrypt and export kits. Keep a copy in your password manager.
+- **Recovery without a kit.** `jalantol drive restore-drive --device NAME DIR` restores and verifies the newest copy of every file a device uploaded, straight from Drive.
 - **Upgrades.** Older catalogs are upgraded in place in one transaction. A catalog from a newer release is refused.
 - **Upload faults.** Temporary Drive errors back off for up to 30 minutes. One that keeps failing for a day, over 24 attempts, while other uploads still verify goes to review with its last error. If Drive holds a copy with the wrong checksum, the agent discards that copy and uploads the file again, up to three times.
 - **Resumable encryption.** Encrypted blocks use a nonce derived from the block's content, its Drive file and its position, so an interrupted upload resumes without downloading what Drive already holds. Two blocks look identical only when they are the same bytes at the same position of the same Drive file.

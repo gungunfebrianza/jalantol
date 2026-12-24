@@ -7,6 +7,8 @@ const { createInterface } = require("node:readline");
   const bin = process.argv[2];
   const fixture = spawn(bin, ["dashboard_fixture", "--ignored", "--nocapture"], {
     windowsHide: true,
+    // A throwaway recovery key, so the flow can export and download a kit.
+    env: { ...process.env, JALANTOL_RECOVERY_KEY: "11".repeat(32) },
     stdio: ["ignore", "pipe", "inherit"],
   });
   fs.mkdirSync("target/readme", { recursive: true });
@@ -75,6 +77,22 @@ const { createInterface } = require("node:readline");
         await page.getByText(/1 checked . 0 failed/).first().waitFor();
         await page.evaluate(()=>{window.scrollTo(0,0);document.getElementById("notice").hidden=true;});
         await page.screenshot({path:"target/readme/health.png",fullPage:true});
+        // The restores above already count as proof; a test restore reports its own result.
+        await page.getByText(/Last proven restore/).first().waitFor();
+        await click("[data-do=prove]");
+        await click("#submit");
+        await page.getByText(/Test restore passed/).first().waitFor();
+        await page.getByText(/No recovery kit exported yet/).first().waitFor();
+        await click("[data-do=kit]");
+        await click("#submit");
+        await page.getByText("Recovery kit saved", { exact: true }).waitFor();
+        const [download] = await Promise.all([page.waitForEvent("download"), click("#submit")]);
+        assert.match(download.suggestedFilename(), /^jalantol-studio-\d{4}-\d\d-\d\d-\d{6}\.jtkit$/);
+        assert.equal((await fs.promises.readFile(await download.path())).subarray(0, 4).toString(), "JTK1");
+        await click("#close");
+        await page.getByText(/Recovery kit: .* up to date/).first().waitFor();
+        await click("[data-do=monthly]");
+        await page.getByText(/Monthly test restore on/).first().waitFor();
       }
       if (view === "Storage") {
         for(const action of ["retention","cleanup"]){
@@ -177,14 +195,30 @@ const { createInterface } = require("node:readline");
       if (!/^((setup|share)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|storage\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
-    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null;
+    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false;
     const paths=["/source","/restore","/shared"];
     await desktop.exposeFunction("invoke",async (cmd,args={})=>{
       switch(cmd) {
         case "diagnostics": return {available:true,device:"studio",signedIn,port,locked,startup,restarts:0};
         case "startup": startup=args.enable; return;
-        case "pick": assert.equal(args.purpose,["source","restore","share"][3-paths.length]); return paths.shift();
-        case "connect_google": assert.equal(args.path,"/test.json"); signedIn=true; return;
+        case "pick":
+          if(args.purpose==="kit")return "/lost-laptop.jtkit";
+          if(args.purpose==="kit_out")return "/recovered";
+          assert.equal(args.purpose,["source","restore","share"][3-paths.length]); return paths.shift();
+        case "connect_google": assert.equal(args.path,"/test.json"); signedIn=true; return {first:true};
+        case "recovery_code": return "0000aaaa-1111bbbb-2222cccc-3333dddd-4444eeee-5555ffff-66667777-88889999";
+        case "keys_status": return "Backup key: "+(stored?"stored on this computer · fingerprint 0123456789ab":"not set")+"\nRecovery key: not set";
+        case "store_key":
+          assert.deepEqual(args,{name:"backup",value:"ab".repeat(32),replace:false});
+          stored=true; return "Backup key stored on this computer (fingerprint 0123456789ab).";
+        case "kit_summary":
+          assert.deepEqual(args,{kit:"/lost-laptop.jtkit",recovery:""});
+          return {device:"studio",exported:1798119907,versions:14,flagged:0,snapshots:[
+            {snapshot:2,at:1798119900,dest:"Archive",source:"",files:13,bytes:2e7},
+            {snapshot:1,at:1798119800,dest:"Archive",source:"",files:11,bytes:1.9e7}]};
+        case "restore_from_kit":
+          assert.deepEqual(args,{kit:"/lost-laptop.jtkit",into:"/recovered",snapshot:1,recovery:"",backup:""});
+          return {folder:"/recovered/Restored snapshot 1",summary:"Restored and verified 11 files"};
         case "start_drive":
           assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[]});
           port=7543;return;
@@ -221,6 +255,30 @@ const { createInterface } = require("node:readline");
     await desktop.screenshot({path:"target/readme/setup.png",fullPage:true});
     await desktop.evaluate(()=>window.drop({payload:{type:"drop",paths:["/test.json"]}}));
     await desktop.waitForSelector("#verified");
+    // The first sign-in offers the vault recovery code, shown only on request.
+    await desktop.waitForSelector("#vault:not([hidden])");
+    assert.equal(await desktop.textContent("#code"), "");
+    await desktop.click("#revealCode");
+    await desktop.getByText(/0000aaaa-1111bbbb/).waitFor();
+    await desktop.click("#codeSaved");
+    await desktop.waitForSelector("#vault[hidden]", { state: "attached" });
+    assert.equal(await desktop.textContent("#code"), "");
+    // A backup key is stored through the agent and cleared from the form.
+    await desktop.evaluate(() => (document.querySelector("#setup details").open = true));
+    await desktop.fill("#backupKey", "ab".repeat(32));
+    await desktop.click("#storeBackup");
+    await desktop.getByText(/Backup key: stored on this computer/).waitFor();
+    assert.equal(await desktop.inputValue("#backupKey"), "");
+    // A recovery kit restores a chosen snapshot into a new folder.
+    await desktop.evaluate(() => (document.querySelector("#fromKit").open = true));
+    await desktop.click("#chooseKit");
+    await desktop.click("#readKit");
+    await desktop.waitForSelector("#kitSnapshot:enabled");
+    await desktop.selectOption("#kitSnapshot", "1");
+    await desktop.click("#chooseKitInto");
+    await desktop.click("#runKit");
+    await desktop.getByText(/Restored and verified 11 files/).waitFor();
+    await desktop.evaluate(() => (document.querySelector("#setup details").open = false));
     for(const selector of ["#chooseSource","#chooseRestore","#startup","#start"]) await desktop.click(selector);
     await desktop.waitForSelector("#main");
     assert(startup);
@@ -286,8 +344,11 @@ const { createInterface } = require("node:readline");
     assert.deepEqual(errors, []);
     console.log("Browser flow passed");
   } catch (e) {
-    console.log(await page.locator("body").innerText());
-    throw e;
+    // Keep what the page showed: a one-off failure is otherwise hard to explain.
+    console.log(await page.locator("body").innerText().catch(() => ""));
+    await page.screenshot({ path: "target/readme/failure.png", fullPage: true }).catch(() => {});
+    console.error("Browser flow failed: " + (e?.stack || e) + "\nScreenshot: target/readme/failure.png");
+    process.exitCode = 1;
   } finally {
     fixture.kill();
     await browser.close();

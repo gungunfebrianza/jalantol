@@ -35,7 +35,7 @@ use tokio::{
 
 /// A folder as people write it: Windows canonical paths carry a `\\?\`
 /// prefix (`\\?\UNC\` for network shares) that only confuses.
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     let text = path.display().to_string();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")

@@ -581,7 +581,7 @@ Pepatah para admin sistem: ***backup yang belum pernah di-restore belum terbukti
 
 > 🔐 **Kunci-kunci yang harus kamu simpan** (idealnya di password manager):
 >
-> - **Recovery code**: dicetak **sekali** saat kunci vault lokal pertama kali dibuat. Simpan offline.
+> - **Recovery code**: dibuat bersama kunci vault lokal. Mulai 0.8.2, aplikasi desktop menampilkannya setelah Google terhubung pertama kali, dan `drive unlock --show-recovery-code` menampilkannya lagi kapan saja. Simpan offline.
 > - **Kunci enkripsi backup**, kalau kamu mengaktifkan enkripsi.
 > - **File OAuth JSON**.
 > - **Recovery kit**: ekspor dari menu **Recovery**, lalu simpan di luar komputer ini.

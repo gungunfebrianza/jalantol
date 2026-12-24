@@ -54,7 +54,8 @@ impl<R: Read> Read for Counted<R> {
 }
 
 /// Bytes for people: `2.5 MB`, `419.4 MB`, `1.2 GB`.
-fn size(bytes: u64) -> String {
+/// Bytes as people write them: 19.6 MB.
+pub fn size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
         format!("{:.1} GB", b / 1e9)

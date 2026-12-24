@@ -236,6 +236,55 @@ impl Google {
         }
         Ok(parent)
     }
+    /// The folder `folder` made for `path`, without creating anything.
+    pub fn find_folder(&self, path: &str) -> Result<Option<String>> {
+        let mut parent = "root".to_string();
+        for name in path.split('/') {
+            let tag = hex::encode(Sha256::digest(format!("{parent}/{name}")));
+            let q = format!(
+                "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
+            );
+            let v = self.json(self.http.get(self.url("files")).query(&[
+                ("q", &q[..]),
+                ("fields", "files(id)"),
+                ("spaces", "drive"),
+            ]))?;
+            match v["files"][0]["id"].as_str() {
+                Some(id) if valid_id(id) => parent = id.to_owned(),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(parent))
+    }
+    /// Everything directly inside a folder that is not in the Trash.
+    pub fn children(&self, parent: &str) -> Result<Vec<Value>> {
+        ensure!(valid_id(parent), "invalid id");
+        let q = format!("'{parent}' in parents and trashed=false");
+        let mut out = vec![];
+        let mut token = String::new();
+        loop {
+            let mut query = vec![
+                ("q", q.clone()),
+                (
+                    "fields",
+                    "nextPageToken,files(id,name,mimeType,size,sha256Checksum,appProperties,createdTime)"
+                        .into(),
+                ),
+                ("spaces", "drive".into()),
+                ("pageSize", "1000".into()),
+            ];
+            if !token.is_empty() {
+                query.push(("pageToken", token.clone()));
+            }
+            let v = self.json(self.http.get(self.url("files")).query(&query))?;
+            out.extend(v["files"].as_array().cloned().unwrap_or_default());
+            match v["nextPageToken"].as_str() {
+                Some(t) if !t.is_empty() && t != token => token = t.to_owned(),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
     pub fn create_empty(&self, body: &Value) -> Result<Value> {
         self.json(
             self.http

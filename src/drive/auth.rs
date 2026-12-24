@@ -76,6 +76,84 @@ pub fn env_key(name: &str) -> Result<Option<Zeroizing<[u8; 32]>>> {
     }
 }
 
+/// Keys `drive keys set` can keep on this computer, sealed with the vault key
+/// (like the Google sign-in), and the file each one is kept in.
+pub const STORED_KEYS: [(&str, &str); 2] = [
+    ("JALANTOL_BACKUP_KEY", "backup-key.bin"),
+    ("JALANTOL_RECOVERY_KEY", "recovery-key.bin"),
+];
+
+fn stored_file(base: &Path, env: &str) -> Result<std::path::PathBuf> {
+    let (_, file) = STORED_KEYS
+        .iter()
+        .find(|(name, _)| *name == env)
+        .context("this key cannot be stored")?;
+    Ok(base.join(file))
+}
+
+/// Whether `drive keys set` stored this key on this computer.
+pub fn key_stored(base: &Path, env: &str) -> Result<bool> {
+    Ok(stored_file(base, env)?.is_file())
+}
+
+/// A key from the environment or, when it is not set there, the copy sealed
+/// on this computer. The environment wins, so a one-off command can still use
+/// another key. `vault` opens the stored copy; it is only read when needed.
+pub fn key_or_stored(
+    base: &Path,
+    env: &str,
+    vault: impl FnOnce() -> Result<Zeroizing<[u8; 32]>>,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    if let Some(key) = env_key(env)? {
+        return Ok(Some(key));
+    }
+    if !key_stored(base, env)? {
+        return Ok(None);
+    }
+    stored_key(base, env, &*vault()?)
+}
+
+/// The copy of a key stored on this computer, ignoring the environment.
+pub fn stored_key(base: &Path, env: &str, vault: &[u8; 32]) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    let path = stored_file(base, env)?;
+    let sealed = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let plain = Zeroizing::new(
+        unseal(vault, &sealed, &format!("key/{env}")).with_context(|| {
+            format!("stored {env} unreadable: run jalantol drive keys set again")
+        })?,
+    );
+    Ok(Some(parse_key(env, std::str::from_utf8(&plain)?)?))
+}
+
+/// Seals `key` with the vault key and keeps it on this computer.
+pub fn store_key(base: &Path, vault: &[u8; 32], env: &str, key: &[u8; 32]) -> Result<()> {
+    let dest = stored_file(base, env)?;
+    let plain = Zeroizing::new(hex::encode(key));
+    let mut temp = crate::files::stage(&dest)?;
+    temp.write_all(&seal(vault, plain.as_bytes(), &format!("key/{env}"))?)?;
+    super::catalog::persist_durable(temp, &dest)
+}
+
+/// Removes the stored copy of a key. Returns whether there was one.
+pub fn forget_key(base: &Path, env: &str) -> Result<bool> {
+    match fs::remove_file(stored_file(base, env)?) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Reads a key typed or pasted at a hidden prompt (or piped on standard input).
+pub fn read_key(label: &str, env: &str) -> Result<Zeroizing<[u8; 32]>> {
+    eprint!("{label} (input hidden): ");
+    let line = Zeroizing::new(crate::prompt::hidden()?);
+    parse_key(env, line.trim())
+}
+
 /// Groups a key as XXXX-XXXX-... for writing down.
 pub fn recovery_code(key: &[u8; 32]) -> Zeroizing<String> {
     let hex = Zeroizing::new(hex::encode(key));

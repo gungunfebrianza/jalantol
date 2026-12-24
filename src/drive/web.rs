@@ -107,7 +107,7 @@ impl Hub {
         }
         Ok(result)
     }
-    fn snapshot(&self, query: &Value) -> Result<Value> {
+    pub(super) fn snapshot(&self, query: &Value) -> Result<Value> {
         let last = self
             .config("last_dest")?
             .unwrap_or_else(|| "Archive".into());
@@ -122,6 +122,23 @@ impl Hub {
             );
         let fts = self.config("fts")?.as_deref() == Some("1");
         let db = self.reader()?;
+        // How far the newest recovery kit lags behind the catalog.
+        let kit = match self
+            .config("kit")?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            Some(k) => {
+                let newer: i64 = db.query_row(
+                    "SELECT count(*) FROM ready_snapshots WHERE id>?",
+                    [k["snapshot"].as_i64().unwrap_or(0)],
+                    |r| r.get(0),
+                )?;
+                json!({"at":k["at"],"file":k["file"],"newer":newer})
+            }
+            None => {
+                json!({"at":null,"file":null,"newer":db.query_row("SELECT count(*) FROM ready_snapshots",[],|r|r.get::<_,i64>(0))?})
+            }
+        };
         let search = query["search"].as_str().unwrap_or("");
         // Keyset cursor "finished:id" for history pages; `offset` still works.
         let before = query["before"]
@@ -177,7 +194,7 @@ impl Hub {
         })?;
         let count: u64 = db.query_row("SELECT n FROM backlog WHERE id=1", [], |r| r.get(0))?;
         Ok(
-            json!({"info":info,"device":self.device,"last":last,"saved":saved,"power":power,"jobs":jobs,"schedules":schedules,"history":history,"folders":folders,"older":stale,"encrypted":self.encrypted,"count":count,"proven":proven,
+            json!({"info":info,"device":self.device,"last":last,"saved":saved,"power":power,"jobs":jobs,"schedules":schedules,"history":history,"folders":folders,"older":stale,"encrypted":self.encrypted,"count":count,"proven":proven,"kit":kit,
                 "next":history.last().map(|h| format!("{}:{}", h["finished"], h["id"]))}),
         )
     }
@@ -533,6 +550,31 @@ async fn api(
             .unwrap()
             .retain(|k, _| !authenticated(&headers, k));
         return Json(json!({})).into_response();
+    }
+    if !peer && v["op"] == "kit_download" {
+        // Hand the newest local recovery kit to the browser, so it can be saved
+        // straight to a USB drive or another disk. The kit is already encrypted.
+        let hub = s.hub.clone();
+        let name = v["file"].as_str().unwrap_or_default().to_owned();
+        return match tokio::task::spawn_blocking(move || hub.kit_file(&name)).await {
+            Ok(Ok((name, file, size))) => (
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{name}\""),
+                    ),
+                    (header::CACHE_CONTROL, "no-store".to_owned()),
+                    (header::CONTENT_LENGTH, size.to_string()),
+                ],
+                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(
+                    tokio::fs::File::from_std(file),
+                )),
+            )
+                .into_response(),
+            Ok(Err(e)) => Json(json!({"error":e.to_string()})).into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
     }
     if !peer && v["op"] == "events" {
         use axum::response::sse::{Event, Sse};

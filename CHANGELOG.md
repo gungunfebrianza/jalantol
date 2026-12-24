@@ -12,6 +12,59 @@ Release notes for each tagged version. Older releases are described on the
   and records the result under **Backup health**, replacing "Never proven".
   Before, only the optional monthly check could record a proven restore.
   Paired devices need restore permission to run it.
+- The dashboard waits for the result and says "Test restore passed" with the
+  file, or why it failed.
+- A successful folder or file restore to the same device also counts as a
+  proven restore.
+- When monthly test restores are off, **Backup health** offers to turn them
+  on in one click.
+
+### Keys and the vault recovery code
+
+- `jalantol drive keys set backup|recovery` stores a key typed at a hidden
+  prompt (or piped on standard input), sealed with this computer's vault after
+  a Windows Hello, Touch ID or polkit check. Scheduled and sign-in launches no
+  longer need the key in an environment variable, which still takes
+  precedence. `keys status` shows where each key comes from with a short
+  fingerprint; `keys forget` removes a stored key. Storing a different backup
+  key than the stored one requires `--replace`.
+- The desktop app stores both keys from **Encryption and paired devices**.
+- The desktop app now shows the vault recovery code after the first Google
+  connection. Before, it was printed to a terminal the app never showed.
+  **Connection diagnostics → Show vault recovery code** and
+  `jalantol drive unlock --show-recovery-code` show it again after a local
+  sign-in check.
+
+### Recovery kits
+
+- Kits are named `jalantol-DEVICE-YYYY-MM-DD-HHMMSS.jtkit`.
+- After an export, **Download a copy** saves the kit elsewhere from the
+  browser, or through a Save dialog in the desktop app.
+- **Backup health** shows how old the latest kit is and how many newer
+  snapshots it is missing.
+- `jalantol drive unpack KIT --summary` lists a kit's snapshots offline
+  (`--json` for scripts) without writing the catalog out.
+- `jalantol drive restore-kit KIT DIR --path Kerja/report.docx` restores one
+  file: its newest version, or the one in `--snapshot`.
+- The desktop app restores a snapshot from a kit under **Restore from a
+  recovery kit (new computer)**, into a new `Restored snapshot N` folder.
+
+### Restore without a catalog or kit
+
+- `jalantol drive restore-drive --device NAME DIR` restores the newest copy of
+  every file a device uploaded, straight from Google Drive, and verifies each
+  one. `--dest` limits it to one destination folder. It reports the older
+  versions left on Drive and lists any file that failed its check.
+- New unencrypted uploads record their SHA-256 on the Drive object, so a file
+  changed on Drive after upload is detected even without the catalog.
+
+### Clearer restore folders
+
+- Restores land in folders named after what they hold and when, such as
+  `restore-snapshot-4-2026-12-24-213807-6fde`, `restore-file-…` and
+  `restore-test-…`.
+- Paths in the kit dialog and restore reports no longer show the Windows
+  `\\?\` prefix.
 
 ## 0.8.1
 

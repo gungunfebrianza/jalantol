@@ -76,10 +76,14 @@ impl Hub {
             }
             "diff" => return self.diff(id, v["other"].as_i64().context("missing snapshot")?),
             "kit" => {
-                let key = auth::env_key("JALANTOL_RECOVERY_KEY")?
-                    .context("Set JALANTOL_RECOVERY_KEY on the source and restart the agent")?;
+                let base = self.dir.parent().context("Missing data folder")?;
+                let key = auth::key_or_stored(base, "JALANTOL_RECOVERY_KEY", || {
+                    Ok(self.vault.clone())
+                })?
+                .context("Set JALANTOL_RECOVERY_KEY on the source and restart the agent, or run jalantol drive keys set recovery there")?;
                 let file = self.kit(&key)?;
-                return Ok(json!({"file":file.file_name().unwrap().to_string_lossy()}));
+                return Ok(json!({"file":file.file_name().unwrap().to_string_lossy(),
+                    "path":crate::server::shown(&file)}));
             }
             "prove" => {
                 // On-demand health canary: a real restore of one small file.
@@ -188,7 +192,7 @@ impl Hub {
         folder: bool,
     ) -> Result<Value> {
         let h = self.clone();
-        let run = format!("restore-{}", hex::encode(auth::random::<8>()?));
+        let run = transfer::run_name(if folder { "snapshot" } else { "file" }, id)?;
         let first = if folder {
             self.dispatch(&source, json!({"op":"manifest","id":id}))?
         } else {
@@ -196,6 +200,10 @@ impl Hub {
             json!({"count":1,"total":j["size"],"jobs":[{"id":id,"job":j}]})
         };
         self.dispatch(&target, json!({"op":"space","size":first["total"]}))?;
+        let shown = first["jobs"][0]["job"]["path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let directory = run.clone();
         std::thread::spawn(move || {
             let mut complete = 0;
@@ -223,10 +231,25 @@ impl Hub {
                 }
                 Ok(())
             })();
-            let summary = match result {
+            let summary = match &result {
                 Ok(()) => format!("Restored {complete} files to {target} / {directory}"),
                 Err(e) => format!("Restore stopped after {complete} files · {e}"),
             };
+            // Every file was downloaded, decrypted and checked: that proves this
+            // device's backups restore. Only the device that owns the catalog
+            // records it, as it does for its own test restores.
+            if result.is_ok() && source == h.device {
+                let what = if folder {
+                    format!(
+                        "snapshot {id} · {complete} file{}",
+                        if complete == 1 { "" } else { "s" }
+                    )
+                } else {
+                    shown.clone()
+                };
+                let proof = json!({"at":now(),"ok":true,"path":what,"test":false,"detail":summary});
+                let _ = h.set("proven", &proof.to_string());
+            }
             h.log("restore", &summary);
         });
         Ok(json!({"run":run}))

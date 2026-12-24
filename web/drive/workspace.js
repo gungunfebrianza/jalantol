@@ -388,8 +388,9 @@ function workspace(list) {
     }).join("");
     parts.push('<section class="entry st health"><div class="st-row"><h3>Backup health</h3><strong>'+
       online.reduce((n,d)=>n+(d.info.verified||0),0)+' verified / '+issues+' flagged versions</strong></div><div class="st-stats">'+health+'</div><small>'+
-      (devices.length-online.length)+" offline / "+(prefs().scrub_files?prefs().scrub_files+" objects per daily check":"Scheduled scrubbing off")+
-      ' / '+(prefs().heal?"Automatic repair on":"Manual repair")+'</small></section>');
+      (prefs().monthly?"Monthly test restore on / ":"")+(devices.length-online.length)+" offline / "+(prefs().scrub_files?prefs().scrub_files+" objects per daily check":"Scheduled scrubbing off")+
+      ' / '+(prefs().heal?"Automatic repair on":"Manual repair")+'</small>'+
+      (prefs().monthly?"":'<small>A monthly test restore keeps this proof fresh without you remembering.</small><div class="tools">'+button("monthly","Turn on monthly test restore")+"</div>")+"</section>");
   }
   if(tab==="Devices")parts.push(entry("Peer authentication",overview.tls?"Mutual TLS / certificate SHA-256 "+overview.tls:"Pairing keys / mutual TLS not configured"));
   if (["Overview", "Devices", "Recovery"].includes(tab)) {
@@ -429,7 +430,7 @@ function workspace(list) {
       parts.push(
         entry(
           "Recover after device loss",
-          "Store the .jtkit file off this machine. Keep JALANTOL_RECOVERY_KEY and the backup key separately. Use drive unpack to recover file IDs and checksums.",
+          "Store the .jtkit file off this machine. Keep JALANTOL_RECOVERY_KEY and the backup key separately. On a new computer, restore it from the desktop app or with jalantol drive restore-kit. Without a kit, jalantol drive restore-drive restores the newest copies.",
           '<div class="tools">' + button("backups", "Browse snapshots") + "</div>",
         ),
       );
@@ -555,11 +556,58 @@ function proven(d) {
   const p = d.proven ?? d.info?.proven;
   if (!p) return "";
   const text = !p.at
-    ? "Never proven · run a test restore"
+    ? "Never proven · select Test restore"
     : p.ok
       ? "Last proven restore: " + ago(p.at) + (p.path ? " · " + p.path : "")
       : "Proven restore failed " + ago(p.at) + (p.detail ? " · " + p.detail : "");
-  return '<small class="' + (p.at && p.ok ? "" : "warn") + '" title="' + esc(p.at ? date(p.at) : "") + '">' + esc(text) + "</small>";
+  return '<small class="' + (p.at && p.ok ? "" : "warn") + '" title="' + esc(p.at ? date(p.at) : "") + '">' + esc(text) + "</small>" + kitAge(d);
+}
+// How far the newest recovery kit lags behind the backups it describes.
+function kitAge(d) {
+  const k = d.kit ?? d.info?.kit;
+  if (!k) return "";
+  const n = k.newer || 0,
+    later = n === 1 ? "1 newer snapshot is not in it" : n + " newer snapshots are not in it";
+  const text = !k.at
+    ? "No recovery kit exported yet · select Export recovery kit"
+    : "Recovery kit: " + ago(k.at) + (n ? " · " + later : " · up to date");
+  return '<small class="' + (!k.at || n ? "warn" : "") + '" title="' + esc(k.file || "") + '">' + esc(text) + "</small>";
+}
+// Waits for the test restore just started on `device` and says how it went.
+async function awaitProof(device, since) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    await refresh().catch(() => {});
+    const x = devices.find((x) => x.device === device),
+      p = x?.proven ?? x?.info?.proven;
+    if (p?.at >= since && p.test !== false)
+      return notify(p.ok ? "Test restore passed · " + p.path : "Test restore failed · " + (p.detail || "see Activity log"));
+  }
+  notify("Test restore still running · Check Activity log");
+}
+// Saves a copy of a recovery kit this computer exported, outside this machine.
+async function downloadKit(file) {
+  if (nativeDrive) {
+    const saved = await nativeDrive("save_kit", { file });
+    if (saved) notify("Recovery kit copied to " + saved);
+    return;
+  }
+  const res = await fetch("/api", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + owner, "Content-Type": "application/json" },
+    redirect: "error",
+    body: JSON.stringify({ op: "kit_download", file }),
+  });
+  if (!res.ok) throw Error("Download failed. Check the agent.");
+  if ((res.headers.get("content-type") || "").includes("json")) throw Error((await res.json()).error || "Download failed");
+  const url = URL.createObjectURL(await res.blob()),
+    a = document.createElement("a");
+  a.href = url;
+  a.download = file;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 const logEntries = (items) =>
   items.map((e) =>
@@ -927,6 +975,10 @@ $("main").addEventListener(
       device = d?.device,
       id = +el.dataset.snap;
     if (op === "source") $("new").click();
+    if (op === "monthly") {
+      if (await saveSettings({ monthly: true })) notify("Monthly test restore on · one random small file each month");
+      return refresh();
+    }
     if (op === "layout") {
       view = view === "list" ? "grid" : "list";
       localStorage.jtView = view;
@@ -1068,8 +1120,33 @@ $("main").addEventListener(
         revoke: "Block this satellite on the coordinator. Re-pairing requires a new device identity.",
       };
       modal(el.textContent, "<p>" + esc(device) + " · " + hints[op] + "</p>", "Confirm", async () => {
+        const since = Math.floor(Date.now() / 1000) - 1;
         const result = await api(op, { device });
         if(op==="repair")return notify(result.linked+" recovered / "+result.queued+" replacements queued");
+        if (op === "prove") {
+          notify("Test restore started · the result appears here in a moment");
+          awaitProof(device, since).catch(report);
+          return;
+        }
+        if (op === "kit" && result.file) {
+          // The kit sits next to the restores on that device: offer a copy elsewhere.
+          const local = device === overview.devices[0];
+          modal(
+            "Recovery kit saved",
+            "<p>" + esc(device) + " · " + esc(result.path || result.file) + "</p><p>" +
+              (local
+                ? "Save a copy off this computer too: a USB drive, another disk or another cloud. It is encrypted with JALANTOL_RECOVERY_KEY, so keep that key apart from it."
+                : "Copy it off " + esc(device) + " too: a USB drive, another disk or another cloud.") +
+              "</p>",
+            local ? "Download a copy" : "Close",
+            async () => {
+              if (!local) return false;
+              await downloadKit(result.file);
+              return true;
+            },
+          );
+          return true;
+        }
         notify(result.file || "Request accepted · Check Activity log");
       });
     }

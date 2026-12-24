@@ -2,7 +2,7 @@
 title: "Backup ke Google Drive yang Benar-Benar Bisa Dipulihkan: Enkripsi, Jadwal, Uji Restore, dan Recovery Kit"
 date: 2026-12-24 20:47
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.1 (tombol Test restore mulai 0.8.2)
+version: Jalantol 0.8.2 (bagian yang butuh 0.8.2 diberi tanda 🆕)
 tags: [tutorial, google-drive, backup, restore, enkripsi, windows, pemula]
 ---
 
@@ -28,6 +28,8 @@ Yang akan kita bahas:
 
 Semua screenshot di artikel ini **asli**: dashboard dan perintah yang benar-benar dijalankan. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
 
+> 🆕 **Artikel ini ditulis untuk Jalantol 0.8.2.** Fitur yang baru hadir di 0.8.2 diberi tanda 🆕: tombol **Test restore**, penyimpanan kunci di vault (`drive keys`), unduh recovery kit dari dashboard, `drive unpack --summary`, `restore-kit --path`, wizard restore di aplikasi desktop, dan `drive restore-drive`. Di 0.8.1, bagian itu memakai cara lama yang saya sebutkan di tempatnya.
+
 ---
 
 ## Daftar isi
@@ -35,14 +37,14 @@ Semua screenshot di artikel ini **asli**: dashboard dan perintah yang benar-bena
 1. [Prinsip dasar sebelum mulai](#1-prinsip-dasar-sebelum-mulai)
 2. [Peta kunci: siapa membuka apa](#2-peta-kunci-siapa-membuka-apa)
 3. [Langkah 1: Buat kunci backup dan kunci recovery](#3-langkah-1-buat-kunci-backup-dan-kunci-recovery)
-4. [Langkah 2: Jalankan Jalantol dengan kunci di environment](#4-langkah-2-jalankan-jalantol-dengan-kunci-di-environment)
+4. [Langkah 2: Simpan kunci supaya Jalantol bisa memakainya](#4-langkah-2-simpan-kunci-supaya-jalantol-bisa-memakainya)
 5. [Langkah 3: Backup pertama yang terenkripsi](#5-langkah-3-backup-pertama-yang-terenkripsi)
 6. [Langkah 4: Jadwal otomatis setiap malam](#6-langkah-4-jadwal-otomatis-setiap-malam)
 7. [Langkah 5: Buktikan backup-nya bisa dipulihkan](#7-langkah-5-buktikan-backup-nya-bisa-dipulihkan)
 8. [Langkah 6: Restore folder dari snapshot lama](#8-langkah-6-restore-folder-dari-snapshot-lama)
 9. [Langkah 7: Ekspor recovery kit](#9-langkah-7-ekspor-recovery-kit)
 10. [Skenario A: laptop hilang, pulihkan di laptop baru](#10-skenario-a-laptop-hilang-pulihkan-di-laptop-baru)
-11. [Skenario B: katalog dan recovery kit ikut hilang](#11-skenario-b-katalog-dan-recovery-kit-ikut-hilang)
+11. [Skenario B: recovery kit pun tidak ada](#11-skenario-b-recovery-kit-pun-tidak-ada)
 12. [Checklist bulanan 10 menit](#12-checklist-bulanan-10-menit)
 13. [Troubleshooting dan FAQ](#13-troubleshooting-dan-faq)
 14. [Contekan](#14-contekan)
@@ -74,7 +76,7 @@ Poin kedua di kolom kanan justru fitur penyelamat: kalau kamu tidak sengaja meng
 
 ### 1.3 Yang perlu disiapkan
 
-- Jalantol **0.8.1** atau lebih baru, sudah terpasang seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
+- Jalantol **0.8.2** atau lebih baru (0.8.1 juga bisa, dengan cara lama di bagian bertanda 🆕), sudah terpasang seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
 - **Google OAuth client** (file JSON *Desktop app*) dan login Google yang sudah berhasil, juga dari panduan itu (bagian 12.2).
 - **Password manager**, misalnya Bitwarden, 1Password, KeePassXC, atau yang bawaan browser. Kita akan menyimpan beberapa kunci di sana.
 - Satu media di luar laptop untuk recovery kit, misalnya flashdisk, harddisk eksternal, atau akun cloud lain.
@@ -98,7 +100,21 @@ Dua hal yang wajib diingat:
 
 > 🔑 **Kunci backup dan kunci recovery harus beda**, dan keduanya harus bisa kamu ambil **tanpa laptop ini**. Kalau semuanya hanya tersimpan di laptop yang hilang, backup terenkripsimu ikut hilang.
 
-> 🧾 **Vault recovery code** dicetak di terminal saat kunci vault lokal pertama kali dibuat, biasanya saat `drive login` pertama. Bunyinya `Vault recovery code (shown once; store it offline)`. Kalau kamu melewatkannya, kode itu tidak akan ditampilkan lagi. Itulah alasan saya menyarankan login pertama lewat terminal, supaya kodenya terlihat jelas.
+> 🧾 **Vault recovery code** dibuat bersama kunci vault lokal, biasanya saat login Google pertama. Lewat terminal, kodenya dicetak sekali dengan tulisan `Vault recovery code (shown once; store it offline)`.
+
+🆕 Di aplikasi desktop 0.8.2, kodenya langsung muncul setelah kamu menghubungkan Google untuk pertama kali:
+
+![Aplikasi desktop: kotak Write down your vault recovery code berisi kode heksadesimal berkelompok, dengan tombol Show code dan I wrote it down](images/2026-12-24-backup-google-drive-dan-restore/01-desktop-kode-recovery.png)
+
+*Tulis kodenya di password manager, lalu klik **I wrote it down**. Kode di gambar hanya contoh.*
+
+Terlewat? Tidak masalah lagi. Kodenya bisa ditampilkan ulang setelah konfirmasi Windows Hello: di aplikasi desktop lewat **Connection diagnostics → Show vault recovery code**, atau di terminal:
+
+```powershell
+.\jalantol.exe drive unlock --show-recovery-code
+```
+
+(Di 0.8.1 kode ini hanya tampil sekali, saat `drive login` pertama di terminal.)
 
 ---
 
@@ -111,7 +127,7 @@ Buka PowerShell di folder Jalantol, lalu buat dua kunci acak:
 .\jalantol.exe drive keygen
 ```
 
-![Dua kali drive keygen menghasilkan dua kunci heksadesimal 64 karakter yang berbeda](images/2026-12-24-backup-google-drive-dan-restore/01-buat-kunci.png)
+![Dua kali drive keygen menghasilkan dua kunci heksadesimal 64 karakter yang berbeda](images/2026-12-24-backup-google-drive-dan-restore/02-buat-kunci.png)
 
 *Setiap `drive keygen` mencetak kunci acak 256-bit (64 karakter heksadesimal). Kunci di gambar hanya contoh. Jangan dipakai, buat milikmu sendiri.*
 
@@ -124,19 +140,56 @@ Simpan keduanya **sekarang juga** di password manager, dengan nama yang jelas:
 
 Penasaran perintah Drive apa saja yang ada? Jalankan `.\jalantol.exe drive --help`:
 
-![Daftar perintah jalantol drive: unlock, identity, companion, login, keygen, recover, unpack, restore-kit, bundle, trigger, select, logout, run](images/2026-12-24-backup-google-drive-dan-restore/02-perintah-drive.png)
+![Daftar perintah jalantol drive: unlock, identity, companion, login, keygen, keys, recover, unpack, restore-kit, restore-drive, bundle, trigger, select, logout, run](images/2026-12-24-backup-google-drive-dan-restore/03-perintah-drive.png)
 
-*Tiga perintah yang akan kita pakai di bagian pemulihan: `unpack`, `restore-kit`, dan `recover`. Ketiganya dijelaskan di bagian 10 dan 11.*
+*`keys` menyimpan kunci di komputer ini (bagian 4). `unpack`, `restore-kit`, `restore-drive`, dan `recover` adalah perintah pemulihan, dijelaskan di bagian 9 sampai 11.*
 
 ---
 
-## 4. Langkah 2: Jalankan Jalantol dengan kunci di environment
+## 4. Langkah 2: Simpan kunci supaya Jalantol bisa memakainya
 
-Jalantol membaca kunci dari **variabel lingkungan** (*environment variable*), bukan dari file konfigurasi. Kuncinya tidak pernah ditulis ke disk oleh Jalantol, dan tidak diteruskan ke program lain yang dijalankan Jalantol (seperti PowerShell atau browser).
+Password manager adalah tempat **cadangan** kuncinya. Tapi Jalantol juga butuh kunci itu di komputer ini, setiap kali backup berjalan, termasuk backup terjadwal jam 2 pagi saat kamu tidur.
 
-### 4.1 Cara yang saya sarankan: per jendela PowerShell
+### 4.1 🆕 Cara yang saya sarankan: simpan di vault komputer ini
 
-Kunci hanya hidup selama jendela PowerShell itu terbuka, tidak terlihat di layar, dan tidak tersimpan di riwayat perintah:
+Mulai 0.8.2, Jalantol bisa menyimpan kunci di **vault** yang sama dengan katalognya: terenkripsi, terkunci ke akun Windows-mu, dan dibuka lewat Windows Hello saat disimpan. Kuncinya tidak pernah ditulis sebagai teks biasa.
+
+**Di aplikasi desktop**, buka **Encryption and paired devices**, tempel kunci di **Backup key**, klik **Store**, lalu lakukan hal yang sama di **Recovery key**:
+
+![Aplikasi desktop: bagian Encryption and paired devices dengan status Backup key not set, Recovery key not set, serta kolom Backup key dan Recovery key masing-masing dengan tombol Store](images/2026-12-24-backup-google-drive-dan-restore/05-desktop-simpan-kunci.png)
+
+*Baris kecil di atas kolom menunjukkan status kunci. Setelah disimpan, kolomnya dikosongkan lagi dan statusnya berubah menjadi `stored on this computer`.*
+
+**Atau lewat terminal.** Kuncinya diketik di prompt tersembunyi, jadi tidak muncul di layar maupun di riwayat perintah:
+
+```powershell
+.\jalantol.exe drive keys set backup
+.\jalantol.exe drive keys set recovery
+.\jalantol.exe drive keys status
+```
+
+![Bantuan drive keys: perintah set, forget, dan status](images/2026-12-24-backup-google-drive-dan-restore/04-bantuan-keys.png)
+
+*`keys status` menampilkan kunci mana yang tersimpan dan **sidik jari** pendeknya (12 karakter pertama hash kunci), tanpa pernah menampilkan kuncinya. Cocokkan sidik jari itu antar komputer untuk memastikan kuncinya sama.*
+
+Setelah itu, centang **Encrypt uploads with the configured backup key** di aplikasi desktop, atau jalankan agent lewat terminal:
+
+```powershell
+.\jalantol.exe drive run "D:\Dokumen Penting" --device pc-rumah --restore-dir "D:\Jalantol-Restores" --encrypt
+```
+
+Kalau kunci backup belum ada, agent menolak berjalan dengan pesan `--encrypt requires JALANTOL_BACKUP_KEY (or run jalantol drive keys set backup)`. Itu disengaja: lebih baik gagal di awal daripada diam-diam meng-upload tanpa enkripsi.
+
+Dua pengaman yang perlu kamu tahu:
+
+- Kalau komputer ini sudah menyimpan kunci backup **lain**, `keys set backup` menolak menimpanya. Backup lama hanya bisa dibuka dengan kunci lamanya. Tambahkan `--replace` hanya kalau kamu benar-benar yakin.
+- Kunci yang tersimpan tetap **wajib** ada di password manager. Vault ikut hilang bersama laptopnya.
+
+Karena kuncinya ada di vault, **Launch Jalantol when I sign in** dan backup terjadwal langsung bisa berjalan tanpa jendela PowerShell.
+
+### 4.2 Alternatif: kunci di environment, per jendela PowerShell
+
+Kalau tidak mau menyimpan kunci di komputer sama sekali, isi kunci di environment. Kunci hanya hidup selama jendela PowerShell itu terbuka, dan selalu didahulukan dibanding kunci yang tersimpan:
 
 ```powershell
 $k = Read-Host "Backup key" -AsSecureString
@@ -146,38 +199,9 @@ $env:JALANTOL_RECOVERY_KEY = [Net.NetworkCredential]::new('', $k).Password
 Remove-Variable k
 ```
 
-Tempel kunci dari password manager setiap kali diminta (yang muncul hanya bintang-bintang).
+Lalu jalankan `.\jalantol-desktop.exe` atau `drive run` dari **jendela yang sama**. Konsekuensinya, backup terjadwal hanya berjalan selama jendela itu terbuka.
 
-Lalu, dari **jendela yang sama**, jalankan Jalantol. Pilih salah satu:
-
-**Aplikasi desktop:**
-
-```powershell
-.\jalantol-desktop.exe
-```
-
-Aplikasi desktop meneruskan kunci tadi ke agent backup yang dijalankannya. Di layar setup, buka **Encryption and paired devices** dan centang **Encrypt uploads with the configured backup key**.
-
-**Atau lewat terminal:**
-
-```powershell
-.\jalantol.exe drive run "D:\Dokumen Penting" --device pc-rumah --restore-dir "D:\Jalantol-Restores" --encrypt
-```
-
-Kalau kamu lupa mengisi `JALANTOL_BACKUP_KEY`, agent menolak berjalan dengan pesan `--encrypt requires JALANTOL_BACKUP_KEY`. Itu disengaja: lebih baik gagal di awal daripada diam-diam meng-upload tanpa enkripsi.
-
-### 4.2 Kalau ingin backup jalan otomatis saat login Windows
-
-Fitur **Launch Jalantol when I sign in** menjalankan Jalantol tanpa jendela PowerShell, jadi kuncinya harus tersedia di environment akun Windows-mu:
-
-```powershell
-[Environment]::SetEnvironmentVariable("JALANTOL_BACKUP_KEY", "<tempel kunci backup>", "User")
-[Environment]::SetEnvironmentVariable("JALANTOL_RECOVERY_KEY", "<tempel kunci recovery>", "User")
-```
-
-Setelah itu, keluar lalu login ulang ke Windows supaya variabelnya terbaca.
-
-> ⚖️ **Pertimbangkan dulu.** Cara ini menyimpan kunci sebagai teks biasa di profil Windows-mu, dan bisa dibaca program apa pun yang berjalan di akunmu. Ini kompromi antara kenyamanan dan keamanan. Untuk laptop pribadi yang terenkripsi BitLocker dan selalu dikunci saat ditinggal, banyak orang menerimanya. Yang penting: **kunci tetap harus ada di password manager**, karena laptop ini bisa hilang.
+> ⚖️ Di 0.8.1 belum ada `drive keys`. Untuk backup otomatis saat login, satu-satunya cara adalah menyimpan kunci sebagai variabel environment akun Windows dengan `[Environment]::SetEnvironmentVariable("JALANTOL_BACKUP_KEY", "<kunci>", "User")`. Kuncinya tersimpan sebagai teks biasa dan bisa dibaca program apa pun di akunmu. Setelah update ke 0.8.2, pindahkan ke `drive keys set`, lalu hapus variabel itu.
 
 ### 4.3 Dua aturan emas enkripsi
 
@@ -190,13 +214,13 @@ Setelah itu, keluar lalu login ulang ke Windows supaya variabelnya terbaca.
 
 Di dashboard, klik **New upload**, pilih **Entire approved folder**, biarkan **When** di **Now**, lalu klik **Preview**:
 
-![Jendela New upload dengan ringkasan preview: 11 file, 19,96 MB, tujuan My Drive / Jalantol / studio / Archive, dan daftar file](images/2026-12-24-backup-google-drive-dan-restore/03-preview-backup-terenkripsi.png)
+![Jendela New upload dengan ringkasan preview: 11 file, 19,96 MB, tujuan My Drive / Jalantol / studio / Archive, dan daftar file](images/2026-12-24-backup-google-drive-dan-restore/06-preview-backup-terenkripsi.png)
 
 *Preview sebelum upload. Periksa jumlah file, total ukuran, dan tujuannya. Di contoh ini perangkatnya bernama `studio` dan tujuannya `Archive`.*
 
 Klik **Queue upload**. Tunggu sampai statusnya **Queue complete**:
 
-![Dashboard Drive uploads dengan status Queue complete dan antrean kosong](images/2026-12-24-backup-google-drive-dan-restore/04-backup-pertama-selesai.png)
+![Dashboard Drive uploads dengan status Queue complete dan antrean kosong](images/2026-12-24-backup-google-drive-dan-restore/07-backup-pertama-selesai.png)
 
 *Backup pertama selesai. Di panel kanan, **Source devices** menampilkan **Encryption on**, tanda bahwa kunci backup terbaca dan dipakai.*
 
@@ -208,19 +232,19 @@ Setiap upload yang selesai mencatat satu **snapshot**: daftar lengkap file pada 
 
 Backup yang harus diingat-ingat akan terlupa. Buka menu **Schedules → New schedule**:
 
-![Form New schedule: perangkat studio, Entire approved folder, tujuan Archive, When diisi Every day jam 02:00](images/2026-12-24-backup-google-drive-dan-restore/05-jadwal-baru.png)
+![Form New schedule: perangkat studio, Entire approved folder, tujuan Archive, When diisi Every day jam 02:00](images/2026-12-24-backup-google-drive-dan-restore/08-jadwal-baru.png)
 
 *Pilihan **When**: **Watch for changes** (backup setiap ada perubahan), **Every day**, atau **Sundays**, dengan jam lokal perangkat sumber. Kotak di bawahnya mengingatkan bahwa upload jadwal ini terenkripsi.*
 
 Untuk pemula saya sarankan **Every day** jam **02:00**, saat laptop biasanya tidak dipakai. Klik **Preview**, periksa ringkasannya, lalu simpan:
 
-![Daftar Scheduled folders berisi Entire source, studio, Archive, daily@02:00, dengan jadwal berikutnya besok jam 2 pagi](images/2026-12-24-backup-google-drive-dan-restore/06-jadwal-tersimpan.png)
+![Daftar Scheduled folders berisi Entire source, studio, Archive, daily@02:00, dengan jadwal berikutnya besok jam 2 pagi](images/2026-12-24-backup-google-drive-dan-restore/09-jadwal-tersimpan.png)
 
 *Jadwal tersimpan. Terlihat kapan backup berikutnya berjalan. **Run now** menjalankannya saat itu juga.*
 
 Beberapa hal yang perlu diketahui:
 
-- Jadwal hanya berjalan kalau **agent Jalantol menyala** dan komputernya tidak tidur. Kalau laptop mati jam 2 pagi, backup berjalan di putaran berikutnya.
+- Jadwal hanya berjalan kalau **agent Jalantol menyala**. Kalau laptop mati atau tidur jam 2 pagi, backup yang terlewat **langsung berjalan begitu agent menyala lagi**, satu kali saja, lalu jadwal kembali ke jam 2 berikutnya. Dengan **Launch Jalantol when I sign in**, artinya backup menyusul tak lama setelah kamu login.
 - **Watch for changes** cocok untuk folder yang sering berubah, misalnya folder kerja. Jalantol hanya meng-upload file yang berubah. Lewat **Upload settings** kamu bisa mengatur agar file yang baru saja ditulis ditunggu dulu sebelum di-upload.
 - File yang tidak berubah **tidak di-upload ulang**. Snapshot baru memakai ulang salinan yang sudah ada di Drive.
 
@@ -230,9 +254,9 @@ Beberapa hal yang perlu diketahui:
 
 Ini inti artikel ini. Buka menu **Recovery**:
 
-![Recovery: Backup health 11 verified, peringatan kuning Never proven run a test restore, dan tombol Reconnect, Check Drive copies, Verify contents, Export recovery kit](images/2026-12-24-backup-google-drive-dan-restore/07-recovery-belum-terbukti.png)
+![Recovery: Backup health 11 verified, peringatan kuning Never proven select Test restore dan No recovery kit exported yet, tombol Turn on monthly test restore, serta tombol Reconnect, Check Drive copies, Test restore, Verify contents, Export recovery kit](images/2026-12-24-backup-google-drive-dan-restore/10-recovery-belum-terbukti.png)
 
-*Perhatikan tulisan kuning **Never proven · run a test restore**. Jalantol jujur: upload memang sudah terverifikasi, tapi belum pernah ada restore sungguhan yang membuktikan semuanya bisa dikembalikan.*
+*Dua tulisan kuning: **Never proven · select Test restore** dan **No recovery kit exported yet**. Jalantol jujur: upload memang sudah terverifikasi, tapi belum pernah ada restore sungguhan yang membuktikan semuanya bisa dikembalikan, dan belum ada recovery kit untuk hari buruk.*
 
 Ada tiga tingkat pemeriksaan, dari yang paling ringan:
 
@@ -242,21 +266,27 @@ Ada tiga tingkat pemeriksaan, dari yang paling ringan:
 | **Verify contents** | Mengunduh sebagian objek, mendekripsi kalau terenkripsi, dan memeriksa checksum-nya, tanpa menyimpan hasilnya. Setiap klik melanjutkan ke objek berikutnya. | Memakai kuota internet sebesar objek yang dicek |
 | **Test restore** | Me-restore **satu file kecil** dari ujung ke ujung: unduh, dekripsi, cek checksum, lalu tulis ke folder restore. | Kecil, cukup satu file |
 
-**Test restore** adalah yang menghapus tulisan kuning tadi. Klik, lalu konfirmasi:
+🆕 **Test restore** adalah yang menghapus tulisan kuning pertama. Klik, lalu konfirmasi:
 
-![Dialog Test restore: Restore one small backed-up file end to end: download, decrypt, check its checksum and write it to the restore folder](images/2026-12-24-backup-google-drive-dan-restore/13-test-restore-konfirmasi.png)
+![Dialog Test restore: Restore one small backed-up file end to end: download, decrypt, check its checksum and write it to the restore folder](images/2026-12-24-backup-google-drive-dan-restore/11-test-restore-konfirmasi.png)
 
 *Konfirmasi Test restore. Jalantol memilih satu file kecil yang sudah terverifikasi secara acak.*
 
-Beberapa detik kemudian, **Backup health** berubah:
+Dashboard menunggu hasilnya, lalu memberi tahu lulus atau gagal di bagian bawah layar:
 
-![Backup health kini menampilkan Last proven restore: just now beserta nama file yang di-restore](images/2026-12-24-backup-google-drive-dan-restore/14-recovery-terbukti.png)
+![Notifikasi Test restore passed beserta nama file, dan Backup health menampilkan Last proven restore: just now](images/2026-12-24-backup-google-drive-dan-restore/12-test-restore-lulus.png)
 
-*Sekarang tertulis **Last proven restore: just now** beserta nama filenya. Bukti nyata bahwa jalur unduh, dekripsi, dan tulis berfungsi dengan kunci yang kamu pakai.*
+*Notifikasi **Test restore passed · Kerja/Anggaran-2027.xlsx**, dan **Backup health** kini menulis **Last proven restore: just now**. Bukti nyata bahwa jalur unduh, dekripsi, dan tulis berfungsi dengan kunci yang kamu pakai. Kalau gagal, notifikasinya menyebut penyebabnya.*
 
-> 🆕 **Tombol Test restore hadir mulai Jalantol 0.8.2.** Di 0.8.1, tulisan *Never proven* baru terisi oleh pemeriksaan bulanan otomatis. Aktifkan lewat ikon **Upload settings** (gerigi di kanan atas) dengan mencentang **Verify a random backup each month**. Setelah itu, sebulan sekali Jalantol me-restore satu file kecil secara acak dan mencatat hasilnya di tempat yang sama.
+Restore folder atau file biasa yang berhasil ke perangkat yang sama (bagian 8) juga dihitung sebagai bukti, jadi tulisan ini tetap segar selama kamu rutin me-restore.
 
-Setelah tes otomatis lulus, **buka sendiri file hasil restore-nya** di folder restore. Mesin bisa memeriksa checksum, tapi hanya kamu yang tahu apakah PDF itu memang dokumen yang benar.
+Supaya tidak perlu ingat, klik **Turn on monthly test restore**. Sebulan sekali Jalantol me-restore satu file kecil secara acak dan mencatat hasilnya di tempat yang sama:
+
+![Backup health dengan Last proven restore just now, Recovery kit just now up to date, dan Monthly test restore on](images/2026-12-24-backup-google-drive-dan-restore/13-uji-bulanan-aktif.png)
+
+*Tulisan **Monthly test restore on** menandakan pemeriksaan bulanan aktif. Baris **Recovery kit** kita bahas di bagian 9. Pengaturan yang sama ada di **Upload settings → Verify a random backup each month**, satu-satunya cara di 0.8.1.*
+
+Setelah tes lulus, **buka sendiri file hasil restore-nya** di folder restore. Mesin bisa memeriksa checksum, tapi hanya kamu yang tahu apakah PDF itu memang dokumen yang benar.
 
 ---
 
@@ -266,7 +296,7 @@ Skenario sehari-hari: seminggu setelah backup pertama, kamu mengubah satu spread
 
 Buka menu **Backups**:
 
-![Menu Backups dengan dua snapshot: #2 dan #1, masing-masing dengan tombol Restore folder dan Compare](images/2026-12-24-backup-google-drive-dan-restore/08-daftar-snapshot.png)
+![Menu Backups dengan dua snapshot: #2 dan #1, masing-masing dengan tombol Restore folder dan Compare](images/2026-12-24-backup-google-drive-dan-restore/14-daftar-snapshot.png)
 
 *Setiap baris adalah satu snapshot: nomor, perangkat, jumlah file, dan tujuan. Snapshot terbaru ada di atas.*
 
@@ -274,7 +304,7 @@ Buka menu **Backups**:
 
 Klik **Compare** pada snapshot lama (#1), pilih snapshot pembanding, lalu klik **Compare**:
 
-![Dialog Compare snapshots: Added natal-01.jpg, Changed Anggaran-2027.xlsx, Removed Laporan-Q3.docx, Added Proposal-Klien-Baru.docx](images/2026-12-24-backup-google-drive-dan-restore/09-bandingkan-snapshot.png)
+![Dialog Compare snapshots: Added natal-01.jpg, Changed Anggaran-2027.xlsx, Removed Laporan-Q3.docx, Added Proposal-Klien-Baru.docx](images/2026-12-24-backup-google-drive-dan-restore/15-bandingkan-snapshot.png)
 
 *Perbedaan dari snapshot #1 ke #2: satu foto dan satu proposal ditambahkan, satu spreadsheet berubah, dan **Laporan-Q3.docx dihapus**. Sekarang kita tahu snapshot mana yang masih menyimpannya.*
 
@@ -282,21 +312,21 @@ Klik **Compare** pada snapshot lama (#1), pilih snapshot pembanding, lalu klik *
 
 Tutup dialognya. Pada snapshot **#1**, klik **Restore folder**:
 
-![Dialog Restore folder: Download verified copies into a new restore directory, dengan pilihan Destination studio](images/2026-12-24-backup-google-drive-dan-restore/10-restore-folder.png)
+![Dialog Restore folder: Download verified copies into a new restore directory, dengan pilihan Destination studio](images/2026-12-24-backup-google-drive-dan-restore/16-restore-folder.png)
 
 *Pilih perangkat tujuan. Untuk backup terenkripsi, perangkat tujuan harus memakai kunci backup yang sama.*
 
 Klik **Restore**. Progresnya bisa dipantau di **Activity log**:
 
-![Activity log: studio restore, Restored 11 files to studio / restore-…](images/2026-12-24-backup-google-drive-dan-restore/11-activity-restore-selesai.png)
+![Activity log: studio restore, Restored 11 files to studio / restore-snapshot-1-…](images/2026-12-24-backup-google-drive-dan-restore/17-activity-restore-selesai.png)
 
 *`Restored 11 files`: seluruh isi snapshot #1 sudah diunduh, didekripsi, dan dicek checksum-nya.*
 
 Hasilnya masuk ke folder **baru** di dalam folder restore. Folder asli tidak disentuh sama sekali:
 
-![PowerShell Get-ChildItem di D:\Jalantol-Restores: folder restore-… berisi 11 file termasuk Kerja\Laporan-Q3.docx, plus satu folder hasil Test restore dan file recovery kit](images/2026-12-24-backup-google-drive-dan-restore/12-isi-folder-restore.png)
+![PowerShell Get-ChildItem di D:\Jalantol-Restores: folder restore-snapshot-1-… berisi 11 file termasuk Kerja\Laporan-Q3.docx, satu folder restore-test-… hasil Test restore, dan file recovery kit](images/2026-12-24-backup-google-drive-dan-restore/18-isi-folder-restore.png)
 
-*Isi folder restore. `Kerja\Laporan-Q3.docx` kembali. Folder bernama `restore-<angka>-…` yang hanya berisi satu file adalah hasil Test restore, dan file `.jtkit` adalah recovery kit dari langkah berikutnya.*
+*Isi folder restore. `Kerja\Laporan-Q3.docx` kembali. 🆕 Nama foldernya menjelaskan isinya: `restore-snapshot-1-<tanggal>-<jam>-…` untuk snapshot #1, `restore-test-…` untuk Test restore, dan `restore-file-…` untuk satu file dari Drive history. File `.jtkit` adalah recovery kit dari langkah berikutnya. (Di 0.8.1 namanya hanya `restore-<angka>-…`.)*
 
 Salin file yang kamu butuhkan dari folder restore ke tempat aslinya. Jalantol sengaja tidak melakukannya otomatis: **restore tidak pernah menimpa file yang ada**, jadi tidak ada risiko versi lama menimpa pekerjaan terbarumu.
 
@@ -321,40 +351,51 @@ Jadi kit ini kecil dan aman dicadangkan di mana saja, asal kunci recovery-nya di
 
 Di menu **Recovery**, klik **Export recovery kit**:
 
-![Dialog Export recovery kit: Write an encrypted catalog to the restore folder on this device. Keep your keys separately](images/2026-12-24-backup-google-drive-dan-restore/15-ekspor-recovery-kit.png)
+![Dialog Export recovery kit: Write an encrypted catalog to the restore folder on this device. Keep your keys separately](images/2026-12-24-backup-google-drive-dan-restore/19-ekspor-recovery-kit.png)
 
 *Di komputer sungguhan, Windows akan meminta konfirmasi dengan Windows Hello atau PIN sebelum kit ditulis. Ini salah satu tindakan yang dilindungi otorisasi sistem operasi.*
 
-Setelah dikonfirmasi, nama file kit muncul di bagian bawah layar:
+Setelah dikonfirmasi, Jalantol menunjukkan di mana kit-nya ditulis:
 
-![Notifikasi jalantol-studio-1798120011.jtkit setelah ekspor](images/2026-12-24-backup-google-drive-dan-restore/16-recovery-kit-tersimpan.png)
+![Dialog Recovery kit saved: studio, D:\Jalantol-Restores\jalantol-studio-2026-12-24-213826.jtkit, saran menyimpan salinan di luar komputer, dan tombol Download a copy](images/2026-12-24-backup-google-drive-dan-restore/20-recovery-kit-tersimpan.png)
 
-*Kit ditulis ke folder restore dengan nama `jalantol-<perangkat>-<waktu>.jtkit`.*
+*Kit ditulis ke folder restore dengan nama `jalantol-<perangkat>-<tanggal>-<jam>.jtkit`, jadi mudah tahu mana yang terbaru. (Di 0.8.1 namanya memakai angka detik, misalnya `jalantol-studio-1798120011.jtkit`.)*
 
 Sekarang yang terpenting: **pindahkan kit itu keluar dari laptop**, misalnya ke flashdisk, harddisk eksternal, atau cloud lain. Kit yang hanya ada di laptop yang hilang tidak ada gunanya.
 
+🆕 Klik **Download a copy** untuk langsung menyimpannya ke tempat lain: di browser, kit diunduh seperti file biasa; di aplikasi desktop, jendela **Save** terbuka sehingga kamu bisa langsung memilih flashdisk. Tombol ini hanya muncul untuk perangkat yang sedang kamu buka dashboard-nya.
+
+Setelah itu, **Backup health** menulis **Recovery kit: just now · up to date** (lihat gambar di bagian 7). Kalau ada snapshot baru setelah kit terakhir, tulisannya berubah kuning, misalnya **Recovery kit: 12 days ago · 3 newer snapshots are not in it**. Itu tanda saatnya ekspor ulang.
+
 Kapan perlu ekspor ulang?
 
+- Saat baris **Recovery kit** berwarna kuning.
 - Setelah backup penting, misalnya akhir bulan.
 - Setelah **Repair damaged versions**, karena kit lama merujuk ke ID file Drive yang lama.
 - Sebelum meng-update Jalantol ke versi baru.
 
 ### 9.1 Pastikan kit-nya bisa dibuka
 
-Kit yang belum pernah dibuka sama nilainya dengan backup yang belum pernah di-restore. Untungnya, membuka kit bisa dilakukan **offline**, tanpa Google sama sekali:
+Kit yang belum pernah dibuka sama nilainya dengan backup yang belum pernah di-restore. Untungnya, membuka kit bisa dilakukan **offline**, tanpa Google sama sekali. 🆕 `--summary` menampilkan isinya sebagai tabel:
 
 ```powershell
-# Isi $env:JALANTOL_RECOVERY_KEY dulu seperti di bagian 4.1
-.\jalantol.exe drive unpack .\jalantol-studio-1798120011.jtkit .\inventory.jsonl
+# Kunci recovery dari drive keys set recovery, atau dari $env:JALANTOL_RECOVERY_KEY
+.\jalantol.exe drive unpack .\jalantol-studio-2026-12-24-213826.jtkit --summary
 ```
 
-![drive unpack membuka kit menjadi inventory.jsonl berisi 40 baris, lalu daftar snapshot 1 dan 2](images/2026-12-24-backup-google-drive-dan-restore/17-buka-kit-offline.png)
+![drive unpack --summary: Recovery kit for studio, 14 versions, 0 flagged, dan tabel snapshot 2 dan 1 dengan tanggal, tujuan Archive, jumlah file, dan ukuran](images/2026-12-24-backup-google-drive-dan-restore/21-ringkasan-kit-offline.png)
 
-*`drive unpack` berhasil membuka kit dengan kunci recovery. Isinya 40 baris JSON, dan perintah terakhir menampilkan nomor snapshot yang tercatat di dalamnya: 1 dan 2, sama dengan yang terlihat di menu Backups.*
+*Kit berhasil dibuka dengan kunci recovery. Tabelnya menampilkan snapshot #2 (12 file, 22.9 MB) dan #1 (11 file, 20.0 MB), sama dengan yang terlihat di menu Backups. Nomor di kolom **Snapshot** inilah yang dipakai `restore-kit --snapshot`.*
 
-Kalau kuncinya salah atau kit-nya rusak, `unpack` gagal dan tidak menulis apa pun. `unpack` juga tidak pernah menimpa file yang sudah ada.
+Kalau kuncinya salah atau kit-nya rusak, `unpack` gagal dan tidak menampilkan apa pun.
 
-> ⚠️ File `inventory.jsonl` hasil `unpack` **tidak terenkripsi**. Isinya nama file, ukuran, checksum, dan ID Drive. Hapus setelah selesai mengecek, atau simpan di tempat yang sama amannya dengan dokumen pribadimu.
+Butuh detail per file, misalnya nomor versi untuk `restore-kit --version`? Buka kit lengkap ke file JSON lines. `unpack` tidak pernah menimpa file yang sudah ada:
+
+```powershell
+.\jalantol.exe drive unpack .\jalantol-studio-2026-12-24-213826.jtkit .\inventory.jsonl
+```
+
+> ⚠️ File `inventory.jsonl` hasil `unpack` **tidak terenkripsi**. Isinya nama file, ukuran, checksum, dan ID Drive. Hapus setelah selesai mengecek, atau simpan di tempat yang sama amannya dengan dokumen pribadimu. `--summary` tidak menulis file apa pun.
 
 ---
 
@@ -371,59 +412,106 @@ Hari buruk itu datang. Laptop lama hilang, dan kamu punya laptop baru. Inilah sa
 **Langkah-langkahnya:**
 
 1. Pasang Jalantol di laptop baru seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
-2. Login ke Google dengan client JSON yang sama:
+2. Hubungkan Google dengan client JSON yang sama, lewat langkah **1 Google Drive** di aplikasi desktop atau lewat terminal:
 
    ```powershell
    .\jalantol.exe drive login "$HOME\Documents\client_secret_xxxx.apps.googleusercontent.com.json"
    ```
 
-   Akun Google yang berbeda akan ditolak saat restore, karena objek di Drive terikat ke akun pemiliknya.
+   Akun Google yang berbeda akan ditolak saat restore, karena objek di Drive terikat ke akun pemiliknya. Catat **vault recovery code** laptop baru ini juga (bagian 2).
 
-3. Isi kedua kunci di jendela PowerShell yang sama (bagian 4.1).
-4. Lihat isi kit dan pilih snapshot-nya (bagian 9.1), lalu restore ke folder **baru**:
+3. Simpan kedua kunci di laptop baru (bagian 4.1), atau isi di environment.
 
-   ```powershell
-   .\jalantol.exe drive restore-kit D:\Arsip-Aman\jalantol-studio-1798120011.jtkit D:\Pulihan --snapshot 2
-   ```
+### 10.1 🆕 Lewat aplikasi desktop
 
-   Atau satu versi file saja. Nomor versinya adalah kolom `id` di baris `inventory.jsonl` yang berisi `job` dengan path file tersebut:
+Di layar setup, buka **Restore from a recovery kit (new computer)**:
 
-   ```powershell
-   .\jalantol.exe drive restore-kit D:\Arsip-Aman\jalantol-studio-1798120011.jtkit D:\Pulihan-Satu-File --version 7
-   ```
+![Aplikasi desktop: Restore from a recovery kit (new computer), dengan kolom Recovery kit berisi E:\Cadangan\jalantol-studio-2026-12-24-213826.jtkit, Recovery key, tombol Show snapshots, pilihan Snapshot #2 12 files, Backup key, Restore into D:\Pulihan, dan tombol Restore snapshot](images/2026-12-24-backup-google-drive-dan-restore/22-desktop-restore-kit.png)
 
-![Bantuan drive restore-kit: Restore a snapshot or version directly from a portable recovery kit into a new directory, dengan opsi --snapshot dan --version](images/2026-12-24-backup-google-drive-dan-restore/18-bantuan-restore-kit.png)
+1. **Recovery kit**: klik **Browse** dan pilih file `.jtkit` dari flashdisk.
+2. **Recovery key**: kosongkan kalau sudah disimpan di langkah 3, atau tempel dari password manager.
+3. Klik **Show snapshots**, lalu pilih snapshot di **Snapshot**. Snapshot terbaru ada di atas.
+4. **Backup key**: untuk backup terenkripsi. Kosongkan kalau sudah disimpan.
+5. **Restore into**: pilih folder tujuan, lalu klik **Restore snapshot**.
 
-*`restore-kit` mengunduh langsung dari Drive berdasarkan isi kit, ke direktori baru. Pilih `--snapshot` untuk satu folder utuh, atau `--version` untuk satu versi file.*
+Jalantol membuat folder baru `Restored snapshot 2` di dalam folder tujuan, mengunduh dan memeriksa setiap file, lalu membuka folder itu di Explorer.
 
-5. Buka beberapa file hasil pemulihan dan pastikan semuanya utuh.
-6. Untuk melanjutkan backup dari laptop baru, mulailah dengan **nama perangkat baru**, misalnya `laptop-baru`, dan backup pertama yang baru. Catalog lama tetap bisa kamu pulihkan dari kit kapan saja.
+### 10.2 Lewat terminal
+
+Lihat isi kit dan pilih snapshot-nya (bagian 9.1), lalu restore ke folder **baru**:
+
+```powershell
+.\jalantol.exe drive restore-kit E:\Cadangan\jalantol-studio-2026-12-24-213826.jtkit D:\Pulihan --snapshot 2
+```
+
+🆕 Hanya butuh satu file? Sebut path-nya seperti di backup. Tanpa `--snapshot`, Jalantol mengambil versi terbarunya. Dengan `--snapshot`, versi yang ada di snapshot itu:
+
+```powershell
+.\jalantol.exe drive restore-kit E:\Cadangan\jalantol-studio-2026-12-24-213826.jtkit D:\Pulihan-Laporan --path "Kerja/Laporan-Q3.docx" --snapshot 1
+```
+
+Masih bisa juga memilih satu versi berdasarkan nomornya, yaitu kolom `id` di baris `inventory.jsonl` yang berisi `job` dengan path file tersebut: `--version 7`.
+
+![Bantuan drive restore-kit: Restore a snapshot, one file or one version directly from a portable recovery kit into a new directory, dengan opsi --snapshot, --path, dan --version](images/2026-12-24-backup-google-drive-dan-restore/23-bantuan-restore-kit.png)
+
+*`restore-kit` mengunduh langsung dari Drive berdasarkan isi kit, ke direktori baru. Pilih `--snapshot` untuk satu folder utuh, `--path` untuk satu file, atau `--version` untuk satu versi tertentu.*
+
+### 10.3 Setelah pulih
+
+1. Buka beberapa file hasil pemulihan dan pastikan semuanya utuh.
+2. Untuk melanjutkan backup dari laptop baru, mulailah dengan **nama perangkat baru**, misalnya `laptop-baru`, dan backup pertama yang baru. Katalog lama tetap bisa kamu pulihkan dari kit kapan saja.
 
 ---
 
-## 11. Skenario B: katalog dan recovery kit ikut hilang
+## 11. Skenario B: recovery kit pun tidak ada
 
-Skenario terburuk: laptop hilang **dan** kamu belum pernah mengekspor recovery kit. Apakah datanya hilang?
+Skenario terburuk: laptop hilang **dan** kamu belum pernah mengekspor recovery kit. Apakah datanya hilang? Tidak, selama kunci backup dan akun Google-nya masih ada.
 
-**Kalau backup-nya tidak terenkripsi**, tidak. Buka Google Drive di browser, masuk ke folder **Jalantol / *nama-perangkat* / *tujuan***, lalu unduh file-filenya seperti biasa.
+### 11.1 🆕 Semua file sekaligus: `drive restore-drive`
 
-**Kalau backup-nya terenkripsi**, masih bisa, tapi satu per satu:
+Jalantol menandai setiap file yang di-upload dengan informasi secukupnya untuk dipulihkan tanpa katalog. `restore-drive` membaca folder **Jalantol / *nama-perangkat*** di Drive, lalu mengunduh **versi terbaru setiap file**, mendekripsinya, dan memeriksa checksum-nya:
+
+```powershell
+.\jalantol.exe drive login "$HOME\Documents\client_secret_xxxx.json"
+.\jalantol.exe drive keys set backup
+.\jalantol.exe drive restore-drive --device studio D:\Pulihan
+```
+
+![Bantuan drive restore-drive: Restore the newest copy of every file a device uploaded, straight from Google Drive, dengan opsi --device dan --dest](images/2026-12-24-backup-google-drive-dan-restore/24-bantuan-restore-drive.png)
+
+*`--device` adalah nama perangkat yang dulu dipakai untuk backup. Tambahkan `--dest Archive` kalau hanya ingin satu folder tujuan.*
+
+Hasilnya berbentuk ringkasan seperti `Restored and verified 12 of 12 files into D:\Pulihan`. Yang perlu diketahui:
+
+- File yang sudah kamu hapus di laptop tetap ikut kembali, karena salinannya masih ada di Drive.
+- Hanya versi **terbaru** yang diambil. Versi lama tetap di Drive, dan ringkasan menyebutkan jumlahnya (`older versions left on Drive: a recovery kit restores those`). Untuk mengambil snapshot lama, kamu butuh recovery kit.
+- Kalau ada file yang gagal diperiksa, misalnya kuncinya salah atau objek di Drive berubah, semua file lain tetap dipulihkan dan file yang gagal disebutkan satu per satu di bawah `Failed:`.
+
+### 11.2 Satu file tanpa login: `drive recover`
+
+Kalau login Google pun tidak memungkinkan, satu file masih bisa dibuka:
+
+**Kalau backup-nya tidak terenkripsi**, buka Google Drive di browser, masuk ke folder **Jalantol / *nama-perangkat* / *tujuan***, lalu unduh file-filenya seperti biasa.
+
+**Kalau backup-nya terenkripsi:**
 
 1. Di Google Drive (web), buka file `.jtenc` yang ingin dipulihkan, lalu unduh.
 2. Catat **ID file Drive**-nya dari alamat di browser. Bentuknya `https://drive.google.com/file/d/<ID>/view`, dan bagian `<ID>` itulah yang dibutuhkan.
-3. Isi `$env:JALANTOL_BACKUP_KEY`, lalu:
+3. Dengan kunci backup tersimpan (atau di `$env:JALANTOL_BACKUP_KEY`), jalankan:
 
    ```powershell
    .\jalantol.exe drive recover --drive-id <ID> .\Laporan-Q3.docx.jtenc .\Laporan-Q3.docx
    ```
 
-![Bantuan drive recover: Decrypt a downloaded .jtenc file even if the local catalog was lost, dengan --drive-id](images/2026-12-24-backup-google-drive-dan-restore/19-bantuan-recover.png)
+![Bantuan drive recover: Decrypt a downloaded .jtenc file even if the local catalog was lost, dengan --drive-id](images/2026-12-24-backup-google-drive-dan-restore/25-bantuan-recover.png)
 
 *`drive recover` tidak butuh katalog, kit, maupun login Google. Cukup file `.jtenc`, ID Drive aslinya, dan kunci backup.*
 
 Kenapa ID Drive diperlukan? Setiap potongan terenkripsi "terkunci" ke ID file aslinya, sehingga file tidak bisa ditukar diam-diam. Akibatnya, **salinan** file yang kamu buat di Drive punya ID baru dan tidak bisa dipakai. Selalu gunakan file aslinya.
 
-Pelajarannya jelas: **ekspor recovery kit**. Dengan kit, ribuan file kembali dengan satu perintah. Tanpa kit, kamu memulihkannya satu per satu.
+Pelajarannya tetap sama: **ekspor recovery kit**. Dengan kit, kamu bisa memilih snapshot mana pun, termasuk versi lama dari sebelum file berubah atau rusak. Tanpa kit, kamu hanya mendapatkan versi terbaru.
+
+> ℹ️ `restore-drive` juga bisa memulihkan file yang di-upload Jalantol 0.8.1, karena versi itu sudah menandai setiap file dan folder. File biasa yang tidak terenkripsi dari 0.8.1 diperiksa dengan checksum Google Drive. Mulai 0.8.2, checksum aslinya juga ikut dicatat saat upload, sehingga perubahan di Drive pun terdeteksi.
 
 ---
 
@@ -431,12 +519,13 @@ Pelajarannya jelas: **ekspor recovery kit**. Dengan kit, ribuan file kembali den
 
 Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 
-- [ ] **Recovery → Backup health**: jumlah *flagged versions* `0`, dan *Last proven restore* belum lewat sebulan.
-- [ ] Klik **Test restore**, lalu buka file hasilnya.
+- [ ] **Recovery → Backup health**: jumlah *flagged versions* `0`, *Last proven restore* belum lewat sebulan, dan **Monthly test restore on**.
+- [ ] Klik **Test restore**, tunggu **Test restore passed**, lalu buka file hasilnya.
 - [ ] Klik **Verify contents** satu kali.
 - [ ] **Backups**: snapshot terbaru bertanggal kemarin atau hari ini (kalau jadwal harian).
-- [ ] **Export recovery kit**, pindahkan ke flashdisk atau cloud lain, lalu hapus kit lama yang sudah tidak perlu.
-- [ ] Pastikan kunci backup dan recovery masih bisa kamu buka di password manager **dari perangkat lain**.
+- [ ] Baris **Recovery kit** kuning? **Export recovery kit**, klik **Download a copy** ke flashdisk atau cloud lain, lalu hapus kit lama yang sudah tidak perlu.
+- [ ] Jalankan `drive unpack <kit> --summary` pada kit di flashdisk: snapshot terbarunya harus ada di tabel.
+- [ ] Pastikan kunci backup, kunci recovery, dan vault recovery code masih bisa kamu buka di password manager **dari perangkat lain**. Sidik jari di `drive keys status` harus sama dengan kunci di password manager.
 - [ ] Setahun sekali: latihan Skenario A di komputer lain, dengan folder uji kecil.
 
 ---
@@ -445,13 +534,17 @@ Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 
 | Masalah | Penyebab dan solusi |
 | --- | --- |
-| `--encrypt requires JALANTOL_BACKUP_KEY` | Agent dijalankan dengan enkripsi, tapi kunci belum ada di environment. Isi kuncinya (bagian 4) di jendela yang sama, lalu jalankan ulang. |
-| `Set JALANTOL_RECOVERY_KEY on the source and restart the agent` saat ekspor kit | Agent sumber belum punya kunci recovery. Isi variabelnya, lalu hentikan dan jalankan ulang agent. |
+| `--encrypt requires JALANTOL_BACKUP_KEY (or run jalantol drive keys set backup)` | Agent dijalankan dengan enkripsi, tapi kunci belum tersimpan maupun ada di environment. Jalankan `drive keys set backup` (bagian 4.1), lalu jalankan ulang agent. |
+| `Set JALANTOL_RECOVERY_KEY on the source and restart the agent, or run jalantol drive keys set recovery there` saat ekspor kit | Komputer sumber belum punya kunci recovery. `drive keys set recovery` di komputer itu langsung berlaku tanpa restart. Kalau memakai variabel environment, agent perlu dijalankan ulang. |
+| `a different backup key is already stored` | Komputer ini sudah menyimpan kunci backup lain. Cocokkan sidik jarinya dengan `drive keys status`. Ganti dengan `--replace` hanya kalau backup lama tidak lagi butuh kunci lamanya, atau kunci lamanya tetap ada di password manager. |
+| `set JALANTOL_RECOVERY_KEY or run jalantol drive keys set recovery` saat `unpack` | Kunci recovery belum tersedia. Simpan dengan `drive keys set recovery`, atau isi variabelnya. |
 | `No verified file to restore yet` saat Test restore | Belum ada upload yang selesai dan terverifikasi. Jalankan backup dulu. |
 | Backup tiba-tiba berhenti dan diminta login ulang | Untuk aplikasi Google berstatus *Testing*, Google membatasi login sekitar tujuh hari. Jalankan `drive login` lagi, lalu **Recovery → Reconnect**. |
 | `sign into the original Google account` saat `restore-kit` | Kamu login dengan akun Google lain. Backup terikat ke akun aslinya. Jalankan `drive logout`, lalu `drive login` dengan akun yang benar. |
 | `catalog mismatch. Keep the same account, source, encryption mode and backup key or choose a new device name` | Akun, folder sumber, mode enkripsi, atau kunci backup berbeda dari yang dipakai sejak awal untuk nama perangkat ini. Kembalikan pengaturan aslinya, atau mulai dengan nama perangkat baru. |
-| `choose a new output folder` | `restore-kit` hanya menulis ke folder yang belum ada. Pilih nama folder baru. |
+| `choose a new output folder` | `restore-kit` dan `restore-drive` hanya menulis ke folder yang belum ada. Pilih nama folder baru. |
+| `no Jalantol/<perangkat> folder made by Jalantol in this Drive account` | Nama perangkat di `restore-drive --device` salah, atau kamu login dengan akun Google lain. Lihat nama folder di **My Drive / Jalantol** lewat browser. |
+| `wrong backup key, or the object was changed` | Kunci backup berbeda dari yang dipakai saat upload. Cocokkan sidik jari di `drive keys status`. |
 | Ada versi yang ditandai di **Review** | File berubah saat di-upload, atau salinan di Drive diubah, dipindah, atau dibuang. Periksa daftarnya. **Check Drive copies** memeriksa semua versi. |
 
 **Apakah Google bisa membaca file terenkripsi saya?** Tidak bisa membaca isinya. Isi file dienkripsi dengan XChaCha20-Poly1305 di komputermu sebelum dikirim. Google tetap melihat nama file, ukuran, dan struktur folder.
@@ -468,27 +561,32 @@ Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 
 ```powershell
 # 1. Buat kunci (sekali), lalu simpan di password manager
-.\jalantol.exe drive keygen    # -> JALANTOL_BACKUP_KEY
-.\jalantol.exe drive keygen    # -> JALANTOL_RECOVERY_KEY
+.\jalantol.exe drive keygen    # -> kunci backup
+.\jalantol.exe drive keygen    # -> kunci recovery
 
-# 2. Isi kunci untuk jendela ini saja
-$k = Read-Host "Backup key" -AsSecureString
-$env:JALANTOL_BACKUP_KEY = [Net.NetworkCredential]::new('', $k).Password
-$k = Read-Host "Recovery key" -AsSecureString
-$env:JALANTOL_RECOVERY_KEY = [Net.NetworkCredential]::new('', $k).Password
-Remove-Variable k
+# 2. Simpan kunci di vault komputer ini (prompt tersembunyi + Windows Hello)
+.\jalantol.exe drive keys set backup
+.\jalantol.exe drive keys set recovery
+.\jalantol.exe drive keys status
 
-# 3. Jalankan backup terenkripsi (atau .\jalantol-desktop.exe dan centang enkripsi)
+# 3. Catat ulang vault recovery code kapan saja
+.\jalantol.exe drive unlock --show-recovery-code
+
+# 4. Jalankan backup terenkripsi (atau .\jalantol-desktop.exe dan centang enkripsi)
 .\jalantol.exe drive run "D:\Dokumen Penting" --device pc-rumah --restore-dir "D:\Jalantol-Restores" --encrypt
 
-# 4. Buka recovery kit secara offline untuk memastikan kit-nya sehat
-.\jalantol.exe drive unpack .\jalantol-pc-rumah-XXXXXXXXXX.jtkit .\inventory.jsonl
+# 5. Cek recovery kit secara offline
+.\jalantol.exe drive unpack .\jalantol-pc-rumah-2026-12-24-213826.jtkit --summary
 
-# 5. Laptop hilang: pulihkan satu snapshot di laptop baru
+# 6. Laptop hilang: pulihkan satu snapshot, atau satu file, di laptop baru
 .\jalantol.exe drive login "$HOME\Documents\client_secret_xxxx.json"
-.\jalantol.exe drive restore-kit .\jalantol-pc-rumah-XXXXXXXXXX.jtkit D:\Pulihan --snapshot 2
+.\jalantol.exe drive restore-kit .\jalantol-pc-rumah-2026-12-24-213826.jtkit D:\Pulihan --snapshot 2
+.\jalantol.exe drive restore-kit .\jalantol-pc-rumah-2026-12-24-213826.jtkit D:\Pulihan-Laporan --path "Kerja/Laporan-Q3.docx"
 
-# 6. Tanpa katalog dan kit: pulihkan satu file .jtenc dari Drive
+# 7. Tanpa kit: versi terbaru semua file langsung dari Drive
+.\jalantol.exe drive restore-drive --device pc-rumah D:\Pulihan
+
+# 8. Tanpa login: satu file .jtenc yang diunduh dari Drive
 .\jalantol.exe drive recover --drive-id <ID> .\file.jtenc .\file-asli
 ```
 
@@ -498,4 +596,4 @@ Backup yang baik bukan yang paling canggih, tapi yang **sudah pernah kamu coba p
 
 ---
 
-*Ditulis untuk Jalantol 0.8.1. Tombol **Test restore** baru tersedia mulai 0.8.2. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**. Karena itu, angka kapasitas seperti "6.42 TB of 20 TB", nama perangkat `studio`, dan isi folder adalah data demo, bukan akun sungguhan. Semua langkah benar-benar dijalankan: upload, jadwal, snapshot, compare, restore folder, test restore, verifikasi, dan ekspor kit. Screenshot PowerShell berisi output asli build rilis Windows 0.8.1, termasuk `drive keygen` dan `drive unpack` pada kit hasil ekspor tadi. Kunci di gambar hanya kunci demo. Di screenshot, folder kerja ditampilkan sebagai `D:\Jalantol-Restores` dan `D:\Arsip-Aman`. Di komputer sungguhan, ekspor kit dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. `drive restore-kit` dan `drive recover` hanya ditampilkan bantuannya karena keduanya membutuhkan akun Google dan file Drive sungguhan.*
+*Ditulis untuk Jalantol 0.8.2. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**. Karena itu, angka kapasitas, nama perangkat `studio`, dan isi folder adalah data demo, bukan akun sungguhan. Semua langkah benar-benar dijalankan: upload, jadwal, snapshot, compare, restore folder, test restore, verifikasi, ekspor dan unduh kit, serta pemeriksaan bulanan. Screenshot PowerShell berisi output asli build Windows Jalantol, termasuk `drive keygen` dan `drive unpack --summary` pada kit hasil ekspor tadi. Screenshot aplikasi desktop adalah halaman setup aslinya yang dibuka di browser, dengan jawaban dari aplikasi desktop diganti data uji; daftar snapshot di wizard restore diambil dari kit yang sama. Kunci dan kode di gambar hanya contoh. Di screenshot, folder kerja ditampilkan sebagai `D:\Jalantol-Restores` dan `D:\Arsip-Aman`. Di komputer sungguhan, menyimpan kunci, menampilkan vault recovery code, ekspor kit, dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. `drive restore-kit`, `drive restore-drive`, dan `drive recover` hanya ditampilkan bantuannya karena ketiganya membutuhkan akun Google dan file Drive sungguhan; ketiganya diuji otomatis terhadap server Drive simulasi di repository.*

@@ -9,6 +9,7 @@ mod operations;
 mod peer_tls;
 mod queue;
 mod reliability;
+mod rescue;
 mod scan;
 mod schema;
 mod security;
@@ -34,9 +35,54 @@ use std::{
 };
 
 #[derive(Subcommand)]
+pub enum KeyAction {
+    /// Store a key typed at a hidden prompt (or piped on standard input).
+    Set {
+        #[arg(value_enum)]
+        key: KeyName,
+        /// Replace a different stored backup key. Backups made with the old
+        /// key then need that key in JALANTOL_BACKUP_KEY to restore.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove a stored key from this computer.
+    Forget {
+        #[arg(value_enum)]
+        key: KeyName,
+    },
+    /// Show which keys this computer has and where they come from (no secrets).
+    Status,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum KeyName {
+    Backup,
+    Recovery,
+}
+impl KeyName {
+    fn env(self) -> &'static str {
+        match self {
+            KeyName::Backup => "JALANTOL_BACKUP_KEY",
+            KeyName::Recovery => "JALANTOL_RECOVERY_KEY",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            KeyName::Backup => "Backup key",
+            KeyName::Recovery => "Recovery key",
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum Action {
     /// Check the local OS vault without printing Google credentials.
-    Unlock,
+    Unlock {
+        /// After local sign-in (Windows Hello, Touch ID or polkit), print this
+        /// computer's vault recovery code so it can be written down again.
+        #[arg(long)]
+        show_recovery_code: bool,
+    },
     /// Generate a fresh mutual TLS identity for this machine's Tailscale IPv4 address.
     Identity {
         directory: PathBuf,
@@ -53,6 +99,12 @@ pub enum Action {
     },
     /// Generate a random 256-bit secret. Store it in a password manager.
     Keygen,
+    /// Keep the backup or recovery key sealed on this computer, so scheduled
+    /// and desktop backups run without an environment variable.
+    Keys {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// Decrypt a downloaded .jtenc file even if the local catalog was lost.
     Recover {
         #[arg(long)]
@@ -61,15 +113,42 @@ pub enum Action {
         output: PathBuf,
     },
     /// Unseal a portable recovery catalog to JSON lines. Never overwrites.
-    Unpack { input: PathBuf, output: PathBuf },
-    /// Restore a snapshot or version directly from a portable recovery kit into a new directory.
+    Unpack {
+        input: PathBuf,
+        #[arg(required_unless_present = "summary")]
+        output: Option<PathBuf>,
+        /// List the kit's snapshots instead of writing the catalog out.
+        #[arg(long, conflicts_with = "output")]
+        summary: bool,
+        /// With --summary: print JSON instead of a table.
+        #[arg(long, requires = "summary")]
+        json: bool,
+    },
+    /// Restore a snapshot, one file or one version directly from a portable recovery kit into a new directory.
     RestoreKit {
         input: PathBuf,
         output: PathBuf,
-        #[arg(long, required_unless_present = "version", conflicts_with = "version")]
+        /// Snapshot number, as `drive unpack --summary` lists them.
+        #[arg(long, required_unless_present_any = ["version", "path"], conflicts_with = "version")]
         snapshot: Option<i64>,
-        #[arg(long, required_unless_present = "snapshot")]
+        /// One file by its path in the backup, e.g. Kerja/Laporan-Q3.docx: the
+        /// newest version, or the one in --snapshot.
+        #[arg(long, conflicts_with = "version")]
+        path: Option<String>,
+        /// One version by its catalog number.
+        #[arg(long)]
         version: Option<i64>,
+    },
+    /// Restore the newest copy of every file a device uploaded, straight from
+    /// Google Drive, when neither the catalog nor a recovery kit is left.
+    RestoreDrive {
+        /// The device name the backups were made with.
+        #[arg(long)]
+        device: String,
+        /// Only this destination folder, e.g. Archive.
+        #[arg(long)]
+        dest: Option<String>,
+        output: PathBuf,
     },
     /// Make an optional uncompressed archive of an approved small-file tree.
     Bundle {
@@ -154,6 +233,75 @@ fn now() -> i64 {
 fn day() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
+/// A key the command cannot work without: from the environment, or stored on
+/// this computer by `drive keys set`.
+fn needed(base: &std::path::Path, env: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    let short = if env == "JALANTOL_BACKUP_KEY" {
+        "backup"
+    } else {
+        "recovery"
+    };
+    auth::key_or_stored(base, env, || auth::vault(false))?
+        .with_context(|| format!("set {env} or run jalantol drive keys set {short}"))
+}
+
+/// `drive keys`: keep the backup and recovery keys sealed on this computer.
+fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
+    match action {
+        KeyAction::Status => {
+            for (env, _) in auth::STORED_KEYS {
+                let name = if env == "JALANTOL_BACKUP_KEY" {
+                    "Backup key"
+                } else {
+                    "Recovery key"
+                };
+                let from = if auth::env_key(env)?.is_some() {
+                    format!("from {env} (overrides any stored copy)")
+                } else if auth::key_stored(base, env)? {
+                    "stored on this computer".to_owned()
+                } else {
+                    "not set".to_owned()
+                };
+                // A short fingerprint tells keys apart without revealing them.
+                let print = auth::key_or_stored(base, env, || auth::vault(false))
+                    .ok()
+                    .flatten()
+                    .map(|k| format!(" · fingerprint {}", &transfer::fingerprint(&k)[..12]))
+                    .unwrap_or_default();
+                println!("{name}: {from}{print}");
+            }
+            Ok(())
+        }
+        KeyAction::Forget { key } => {
+            security::verify_user()?;
+            if auth::forget_key(base, key.env())? {
+                println!("{} removed from this computer.", key.label());
+            } else {
+                println!("No stored {}.", key.label().to_lowercase());
+            }
+            Ok(())
+        }
+        KeyAction::Set { key, replace } => {
+            let new = auth::read_key(key.label(), key.env())?;
+            security::verify_user()?;
+            let vault = auth::vault(true)?;
+            if let Some(old) = auth::stored_key(base, key.env(), &vault).ok().flatten() {
+                ensure!(
+                    *old == *new || replace || matches!(key, KeyName::Recovery),
+                    "a different backup key is already stored. Backups made with it need it to restore. Add --replace to store the new key anyway"
+                );
+            }
+            auth::store_key(base, &vault, key.env(), &new)?;
+            println!(
+                "{} stored on this computer (fingerprint {}). Keep a copy in your password manager too.",
+                key.label(),
+                &transfer::fingerprint(&new)[..12]
+            );
+            Ok(())
+        }
+    }
+}
+
 fn data_path() -> Result<PathBuf> {
     let p = dirs::data_local_dir()
         .context("no local app data folder")?
@@ -524,7 +672,7 @@ pub fn run(action: Action) -> Result<()> {
         output,
     } = action
     {
-        let key = auth::env_key("JALANTOL_BACKUP_KEY")?.context("set JALANTOL_BACKUP_KEY")?;
+        let key = needed(&data_path()?, "JALANTOL_BACKUP_KEY")?;
         return transfer::recover(&drive_id, &input, &output, &key);
     }
     if matches!(action, Action::Keygen) {
@@ -556,11 +704,26 @@ pub fn run(action: Action) -> Result<()> {
             open::that(format!("http://127.0.0.1:{port}/#source={encoded}"))?;
             return Ok(());
         }
-        Action::Unpack { input, output } => {
+        Action::Unpack {
+            input,
+            output,
+            summary,
+            json,
+        } => {
+            let key = needed(&data_path()?, "JALANTOL_RECOVERY_KEY")?;
+            if *summary {
+                let summary = catalog::kit_summary(input, &key)?;
+                if *json {
+                    println!("{summary}");
+                } else {
+                    print!("{}", catalog::summary_table(&summary));
+                }
+                return Ok(());
+            }
             return catalog::unpack(
                 input,
-                output,
-                &*auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
+                output.as_deref().context("choose an output file")?,
+                &key,
             );
         }
         Action::Bundle {
@@ -572,8 +735,15 @@ pub fn run(action: Action) -> Result<()> {
     }
     let base = data_path()?;
     let opts = match action {
-        Action::Unlock => {
+        Action::Unlock { show_recovery_code } => {
             security::verify_user()?;
+            if show_recovery_code {
+                // The code is the vault key itself, grouped for writing down,
+                // so it can be shown again after local sign-in.
+                let vault = auth::vault(false)?;
+                println!("{}", auth::recovery_code(&vault).as_str());
+                return Ok(());
+            }
             // Without Drive set up there is no keyring item to open: the
             // desktop app also locks a folder share, and the sign-in is enough.
             if base.join("oauth.bin").is_file() {
@@ -595,23 +765,49 @@ pub fn run(action: Action) -> Result<()> {
             client_json,
             no_browser,
         } => return auth::login(&base, client_json.as_deref(), no_browser),
+        Action::Keys { action } => return keys(&base, action),
         Action::RestoreKit {
             input,
             output,
             snapshot,
+            path,
             version,
         } => {
             let vault = auth::vault(false)?;
             let google = google::Google::new(auth::Credentials::load(&base, &vault)?)?;
+            let open = || Ok(vault.clone());
             return catalog::restore_kit(
                 &input,
                 &output,
-                &*auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
-                auth::env_key("JALANTOL_BACKUP_KEY")?.as_deref(),
+                &*auth::key_or_stored(&base, "JALANTOL_RECOVERY_KEY", open)?
+                    .context("set JALANTOL_RECOVERY_KEY or run jalantol drive keys set recovery")?,
+                auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", open)?.as_deref(),
                 &google,
-                snapshot,
-                version,
+                catalog::Selection {
+                    snapshot,
+                    path,
+                    version,
+                },
             );
+        }
+        Action::RestoreDrive {
+            device,
+            dest,
+            output,
+        } => {
+            validate_device(&device)?;
+            let vault = auth::vault(false)?;
+            let google = google::Google::new(auth::Credentials::load(&base, &vault)?)?;
+            let backup = auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?;
+            let report = rescue::restore_drive(
+                &google,
+                &device,
+                dest.as_deref(),
+                &output,
+                backup.as_deref(),
+            )?;
+            println!("{report}");
+            return Ok(());
         }
         Action::Trigger { device, schedule } => {
             validate_device(&device)?;
@@ -662,10 +858,10 @@ pub fn run(action: Action) -> Result<()> {
     lock.try_lock()
         .context("this device already has an agent")?;
     let vault = auth::vault(false)?;
-    let backup = auth::env_key("JALANTOL_BACKUP_KEY")?;
+    let backup = auth::key_or_stored(&base, "JALANTOL_BACKUP_KEY", || Ok(vault.clone()))?;
     ensure!(
         !opts.encrypt || backup.is_some(),
-        "--encrypt requires JALANTOL_BACKUP_KEY"
+        "--encrypt requires JALANTOL_BACKUP_KEY (or run jalantol drive keys set backup)"
     );
     let google = google::Google::new(auth::Credentials::load(&base, &vault)?)?;
     let mut peers = BTreeMap::new();

@@ -27,6 +27,41 @@ struct Store {
     corrupt_download: bool,
     tags: BTreeMap<String, Value>,
     trashed: Vec<String>,
+    /// Name, parents, kind and creation order of every file and folder.
+    meta: BTreeMap<String, Value>,
+    created: usize,
+}
+impl Store {
+    fn record(&mut self, id: &str, m: &Value) {
+        self.created += 1;
+        let at = format!("2026-01-01T00:00:00.{:06}Z", self.created);
+        self.meta.insert(
+            id.to_owned(),
+            json!({"name":m["name"],"parents":m["parents"],"mimeType":m["mimeType"],
+                "appProperties":m["appProperties"],"createdTime":at}),
+        );
+    }
+    /// Answers a files.list query: a tagged folder lookup or a folder listing.
+    fn list(&self, q: &str) -> Value {
+        let parent = q.split('\'').nth(1).unwrap_or_default();
+        let tag = q.split("value='").nth(1).and_then(|t| t.split('\'').next());
+        let files: Vec<Value> = self
+            .meta
+            .iter()
+            .filter(|(id, m)| {
+                m["parents"].as_array().is_some_and(|p| p.iter().any(|x| x == parent))
+                    && !self.trashed.contains(id)
+                    && tag.is_none_or(|t| m["appProperties"]["jt"] == t)
+            })
+            .map(|(id, m)| {
+                let size = self.files.get(id).map_or(0, |b| b.len());
+                json!({"id":id,"name":m["name"],"mimeType":m["mimeType"],"appProperties":m["appProperties"],
+                    "createdTime":m["createdTime"],"size":size.to_string(),
+                    "sha256Checksum":hex::encode(Sha256::digest(self.files.get(id).map(|b| &b[..]).unwrap_or_default()))})
+            })
+            .collect();
+        json!({ "files": files })
+    }
 }
 type Data = Arc<Mutex<Store>>;
 
@@ -65,14 +100,22 @@ async fn simulate(
     }
     if url == "/drive/v3/files" {
         if method == Method::GET {
-            return Json(json!({"files":[{"id":"folder"}]})).into_response();
+            let q = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .find(|(k, _)| k == "q")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            return Json(s.list(&q)).into_response();
         }
         let m: Value = serde_json::from_slice(&body).unwrap();
         let key = m["id"].as_str().unwrap().to_owned();
         if s.files.contains_key(&key) {
             return StatusCode::CONFLICT.into_response();
         }
-        s.id += 1;
+        // Folders are not backup objects: only files count as created.
+        if m["mimeType"] != "application/vnd.google-apps.folder" {
+            s.id += 1;
+        }
+        s.record(&key, &m);
         s.files.insert(key.clone(), vec![]);
         s.finished.insert(key.clone(), true);
         return metadata(&s, &key);
@@ -106,6 +149,7 @@ async fn simulate(
             return StatusCode::CONFLICT.into_response();
         }
         s.id += 1;
+        s.record(&key, &m);
         s.tags.insert(key.clone(), m["appProperties"].clone());
         s.files.insert(key.clone(), parts[data_at..end].to_vec());
         s.finished.insert(key.clone(), true);
@@ -121,6 +165,7 @@ async fn simulate(
         let key = m["id"].as_str().unwrap().to_owned();
         if !s.files.contains_key(&key) {
             s.id += 1;
+            s.record(&key, &m);
         }
         s.tags.insert(key.clone(), m["appProperties"].clone());
         s.files.insert(key.clone(), vec![]);
@@ -211,7 +256,11 @@ async fn simulate(
 }
 fn metadata(s: &Store, id: &str) -> Response {
     let bytes = &s.files[id];
-    Json(json!({"id":id,"appProperties":s.tags.get(id),"parents":["folder"],"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
+    let parents = s
+        .meta
+        .get(id)
+        .map_or(json!(["folder"]), |m| m["parents"].clone());
+    Json(json!({"id":id,"appProperties":s.tags.get(id),"parents":parents,"size":bytes.len().to_string(),"sha256Checksum":if s.corrupt{"bad".into()}else{hex::encode(Sha256::digest(bytes))}})).into_response()
 }
 fn account() -> Value {
     json!({"user":{"permissionId":"abc","emailAddress":"drive-test@example.invalid"},"storageQuota":{"limit":"20000000000000","usage":"6420000000000","usageInDrive":"6210000000000"}})
@@ -858,6 +907,7 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
     // Both fake endpoints represent the same account for a cross-device restore.
     other_data.lock().unwrap().files = data.lock().unwrap().files.clone();
     other_data.lock().unwrap().finished = data.lock().unwrap().finished.clone();
+    other_data.lock().unwrap().meta = data.lock().unwrap().meta.clone();
     let result = call(
         &json!({"op":"restore_group","device":"studio","target":"master","id":1,"folder":true}),
     )?;
@@ -1047,9 +1097,125 @@ fn test_restore_records_proof_on_demand() -> Result<()> {
     let proof: Value = serde_json::from_str(&proof.context("no proof recorded")?)?;
     assert_eq!(proof["ok"], true, "{proof}");
     assert_eq!(proof["path"], "small.txt");
+    assert_eq!(proof["test"], true);
+    assert!(
+        proof["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("Restored to restore-test-1-"),
+        "{proof}"
+    );
     // A paired device may run it with restore access only.
     assert!(security::allowed("restore", "prove"));
     assert!(!security::allowed("browse,upload", "prove"));
+    Ok(())
+}
+
+#[test]
+fn restore_drive_without_catalog_or_kit() -> Result<()> {
+    for encrypted in [true, false] {
+        let (tmp, h, data) = fixture(encrypted);
+        fs::create_dir_all(h.root.join("Kerja"))?;
+        fs::write(h.root.join("notes.txt"), b"first")?;
+        fs::write(
+            h.root.join("Kerja/report.docx"),
+            vec![7u8; transfer::CHUNK as usize + 99],
+        )?;
+        fs::write(h.root.join("empty.txt"), b"")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        fs::write(h.root.join("notes.txt"), b"second")?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        let out = tmp.path().join(format!("rescued-{encrypted}"));
+        let report = rescue::restore_drive(&h.google, "studio", None, &out, h.backup.as_deref())?;
+        assert!(
+            report.contains("3 of 3 files") && report.contains("1 older versions"),
+            "{report}"
+        );
+        assert_eq!(fs::read(out.join("archive/notes.txt"))?, b"second");
+        assert_eq!(
+            fs::read(out.join("archive/Kerja/report.docx"))?.len(),
+            transfer::CHUNK as usize + 99
+        );
+        assert_eq!(fs::read(out.join("archive/empty.txt"))?, b"");
+        // A destination folder alone, and nothing is ever written twice.
+        let only = tmp.path().join(format!("only-{encrypted}"));
+        rescue::restore_drive(
+            &h.google,
+            "studio",
+            Some("archive"),
+            &only,
+            h.backup.as_deref(),
+        )?;
+        assert!(only.join("archive/notes.txt").is_file());
+        assert!(
+            rescue::restore_drive(&h.google, "studio", None, &out, h.backup.as_deref()).is_err()
+        );
+        assert!(
+            rescue::restore_drive(&h.google, "other", None, &tmp.path().join("x"), None).is_err()
+        );
+        if encrypted {
+            let wrong = rescue::restore_drive(
+                &h.google,
+                "studio",
+                None,
+                &tmp.path().join("wrong"),
+                Some(&[1; 32]),
+            );
+            assert!(wrong.unwrap_err().to_string().contains("wrong backup key"));
+            assert!(
+                rescue::restore_drive(&h.google, "studio", None, &tmp.path().join("nokey"), None)
+                    .is_err()
+            );
+        } else {
+            // A changed object on Drive is caught by its checksum.
+            let job: i64 = h.db().query_row(
+                "SELECT id FROM jobs WHERE j_path='Kerja/report.docx'",
+                [],
+                |r| r.get(0),
+            )?;
+            let id = h.version(job)?.remote;
+            data.lock().unwrap().files.get_mut(&id).unwrap()[0] ^= 1;
+            let bad =
+                rescue::restore_drive(&h.google, "studio", None, &tmp.path().join("bad"), None);
+            assert!(bad.unwrap_err().to_string().contains("Failed"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn keys_are_sealed_with_the_vault() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path();
+    let env = "JALANTOL_RECOVERY_KEY";
+    assert!(auth::stored_key(base, env, &[8; 32])?.is_none());
+    auth::store_key(base, &[8; 32], env, &[5; 32])?;
+    assert!(auth::key_stored(base, env)?);
+    assert_eq!(*auth::stored_key(base, env, &[8; 32])?.unwrap(), [5; 32]);
+    let sealed = fs::read(base.join("recovery-key.bin"))?;
+    assert!(!String::from_utf8_lossy(&sealed).contains(&hex::encode([5; 32])));
+    // Another vault cannot open it, and the copy names its purpose.
+    assert!(auth::stored_key(base, env, &[9; 32]).is_err());
+    fs::copy(base.join("recovery-key.bin"), base.join("backup-key.bin"))?;
+    assert!(auth::stored_key(base, "JALANTOL_BACKUP_KEY", &[8; 32]).is_err());
+    assert!(auth::store_key(base, &[8; 32], "JALANTOL_VAULT_KEY", &[5; 32]).is_err());
+    assert!(auth::forget_key(base, env)?);
+    assert!(!auth::forget_key(base, env)?);
+    assert!(auth::stored_key(base, env, &[8; 32])?.is_none());
+    Ok(())
+}
+
+#[test]
+fn restore_folders_say_what_and_when() -> Result<()> {
+    let name = transfer::run_name("snapshot", 12)?;
+    let parts: Vec<&str> = name.split('-').collect();
+    assert_eq!(&parts[..3], ["restore", "snapshot", "12"], "{name}");
+    assert!(
+        google::valid_id(&name) && name.len() == "restore-snapshot-12-2026-12-24-204700-ab12".len()
+    );
+    assert_ne!(name, transfer::run_name("snapshot", 12)?);
     Ok(())
 }
 
@@ -1107,16 +1273,100 @@ fn catalog_roundtrip_and_snapshot_restore() -> Result<()> {
     let key = [6u8; 32];
     let kit = h.kit(&key)?;
     let dest = h.restore.join("after-loss");
+    let pick = |snapshot, path: Option<&str>, version| catalog::Selection {
+        snapshot,
+        path: path.map(String::from),
+        version,
+    };
     catalog::restore_kit(
         &kit,
         &dest,
         &key,
         h.backup.as_deref(),
         &h.google,
-        Some(1),
-        None,
+        pick(Some(1), None, None),
     )?;
     assert_eq!(fs::read(dest.join("model.onnx"))?, b"first");
+    // One file by path: the newest version, or the one in a given snapshot.
+    let newest = h.restore.join("by-path");
+    catalog::restore_kit(
+        &kit,
+        &newest,
+        &key,
+        h.backup.as_deref(),
+        &h.google,
+        pick(None, Some("model.onnx"), None),
+    )?;
+    assert_eq!(fs::read(newest.join("model.onnx"))?, b"new");
+    let older = h.restore.join("by-path-in-1");
+    catalog::restore_kit(
+        &kit,
+        &older,
+        &key,
+        h.backup.as_deref(),
+        &h.google,
+        pick(Some(1), Some("model.onnx"), None),
+    )?;
+    assert_eq!(fs::read(older.join("model.onnx"))?, b"first");
+    let missing = catalog::restore_kit(
+        &kit,
+        &h.restore.join("none"),
+        &key,
+        h.backup.as_deref(),
+        &h.google,
+        pick(None, Some("other.bin"), None),
+    );
+    assert!(missing.unwrap_err().to_string().contains("missing"));
+    assert!(
+        catalog::restore_kit(
+            &kit,
+            &h.restore.join("both"),
+            &key,
+            None,
+            &h.google,
+            pick(Some(1), None, Some(1))
+        )
+        .is_err()
+    );
+    // The summary lists snapshots, newest first, without writing anything.
+    let summary = catalog::kit_summary(&kit, &key)?;
+    assert_eq!(summary["device"], "studio");
+    assert_eq!(summary["versions"], 2);
+    assert_eq!(summary["snapshots"][0]["snapshot"], 2);
+    assert_eq!(summary["snapshots"][1]["files"], 1);
+    assert_eq!(summary["snapshots"][1]["bytes"], 5);
+    let table = catalog::summary_table(&summary);
+    assert!(
+        table.contains("Recovery kit for studio") && table.contains("archive"),
+        "{table}"
+    );
+    // Columns line up: numbers are padded like the headings.
+    let rows: Vec<&str> = table.lines().skip(3).collect();
+    assert!(
+        rows[0].starts_with("Snapshot") && rows[1].starts_with("       2  "),
+        "{table}"
+    );
+    assert_eq!(rows[1].len(), rows[2].len(), "{table}");
+    assert!(catalog::kit_summary(&kit, &[0; 32]).is_err());
+    let name = kit.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.starts_with("jalantol-studio-20")
+            && name.len() == "jalantol-studio-2026-12-24-204700.jtkit".len(),
+        "{name}"
+    );
+    // The dashboard can say the kit is current, and stream it for download.
+    let status = h.snapshot(&json!({}))?;
+    assert_eq!(status["kit"]["newer"], 0);
+    assert_eq!(status["kit"]["file"], name);
+    assert_eq!(h.kit_file(name)?.2, fs::metadata(&kit)?.len());
+    for bad in [
+        "../oauth.bin",
+        "catalog.jtdb",
+        "jalantol-x/../../y.jtkit",
+        "jalantol-missing.jtkit",
+    ] {
+        assert!(h.kit_file(bad).is_err(), "{bad}");
+    }
     let output = h.restore.join("catalog.jsonl");
     assert!(catalog::unpack(&kit, &output, &[0; 32]).is_err());
     assert!(!output.exists());
@@ -1128,10 +1378,9 @@ fn catalog_roundtrip_and_snapshot_restore() -> Result<()> {
     fs::write(&kit, bytes)?;
     assert!(catalog::unpack(&kit, &h.restore.join("damaged"), &key).is_err());
     let result = h.recover_group("studio".into(), "studio".into(), 1, true)?;
-    let dest = h
-        .restore
-        .join(result["run"].as_str().unwrap())
-        .join("model.onnx");
+    let run = result["run"].as_str().unwrap();
+    assert!(run.starts_with("restore-snapshot-1-20"), "{run}");
+    let dest = h.restore.join(run).join("model.onnx");
     for _ in 0..200 {
         if dest.is_file() {
             break;
@@ -1140,6 +1389,17 @@ fn catalog_roundtrip_and_snapshot_restore() -> Result<()> {
     }
     assert_eq!(fs::read(dest)?, b"first");
     assert_eq!(fs::read(h.root.join("model.onnx"))?, b"new");
+    // A whole snapshot restored and verified counts as a proven restore.
+    let mut proof = Value::Null;
+    for _ in 0..200 {
+        proof = serde_json::from_str(&h.config("proven")?.unwrap_or_else(|| "null".into()))?;
+        if proof["ok"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(proof["path"], "snapshot 1 · 1 file", "{proof}");
+    assert_eq!(proof["test"], false);
     Ok(())
 }
 #[test]

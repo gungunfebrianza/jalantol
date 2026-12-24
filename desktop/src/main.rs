@@ -764,6 +764,81 @@ fn claim(state: &Shared, kind: &'static str, stopped: bool) -> Result<Busy> {
 /// Runs a short-lived agent command, tracked so quitting kills it.
 fn run_helper(state: &Shared, mut cmd: Command, limit: Duration) -> Result<ExitStatus> {
     let child = cmd.spawn().map_err(error)?;
+    wait_helper(state, child, limit)
+}
+/// What a helper printed, and whether it succeeded.
+struct Output {
+    ok: bool,
+    out: String,
+    err: String,
+}
+impl Output {
+    /// The helper's own explanation of a failure, or `fallback`.
+    fn failure(&self, fallback: &str) -> String {
+        let line = self
+            .err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches("Error: ");
+        if line.is_empty() {
+            fallback.into()
+        } else {
+            line.into()
+        }
+    }
+}
+/// Like `run_helper`, but feeds `input` to the command and keeps what it
+/// prints (at most 1 MiB of each stream).
+fn run_capture(
+    state: &Shared,
+    mut cmd: Command,
+    input: Option<String>,
+    limit: Duration,
+) -> Result<Output> {
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(error)?;
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        let _ = pipe.write_all(text.as_bytes());
+        let _ = pipe.write_all(b"\n");
+    }
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(p) = pipe {
+                let _ = p.take(1 << 20).read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let status = wait_helper(state, child, limit)?;
+    Ok(Output {
+        ok: status.success(),
+        out: out.join().unwrap_or_default(),
+        err: err.join().unwrap_or_default(),
+    })
+}
+fn wait_helper(state: &Shared, child: Child, limit: Duration) -> Result<ExitStatus> {
     job::assign(&child);
     state.lock().unwrap().helper = Some(child);
     let deadline = Instant::now() + limit;
@@ -1019,6 +1094,8 @@ async fn pick(app: tauri::AppHandle, client: bool, purpose: Option<String>) -> O
         Some("share") => Some("Choose the folder to share"),
         Some("source") => Some("Choose the folder to back up"),
         Some("restore") => Some("Choose where restored files go"),
+        Some("kit") => Some("Choose a recovery kit (.jtkit)"),
+        Some("kit_out") => Some("Choose where the recovered files go"),
         _ if client => Some("Choose your Desktop OAuth client JSON"),
         _ => None,
     } {
@@ -1028,13 +1105,20 @@ async fn pick(app: tauri::AppHandle, client: bool, purpose: Option<String>) -> O
         dialog
             .add_filter("Google Desktop OAuth", &["json"])
             .blocking_pick_file()
+    } else if purpose.as_deref() == Some("kit") {
+        dialog
+            .add_filter("Jalantol recovery kit", &["jtkit"])
+            .blocking_pick_file()
     } else {
         dialog.blocking_pick_folder()
     }?;
     p.into_path().ok()
 }
 #[tauri::command]
-async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Result<()> {
+async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Result<Value> {
+    // The first sign-in creates this computer's vault key. Its recovery code is
+    // offered right after, because the desktop never shows the agent's output.
+    let first = !base()?.join("oauth.bin").is_file();
     let shared = state.inner().clone();
     let busy = claim(&shared, "Google sign-in", true)?;
     if !path.is_absolute()
@@ -1068,7 +1152,242 @@ async fn connect_google(state: tauri::State<'_, Shared>, path: PathBuf) -> Resul
     if !ok.success() {
         return Err("Google sign-in failed or timed out. Check the Drive API, test user and operating system keyring.".into());
     }
-    Ok(())
+    Ok(json!({"first":first}))
+}
+/// This computer's vault recovery code, after local sign-in (Windows Hello,
+/// Touch ID or polkit). It reopens the catalog and sign-in if the keyring is lost.
+#[tauri::command]
+async fn recovery_code(state: tauri::State<'_, Shared>) -> Result<String> {
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "recovery code", false)?;
+    let mut cmd = agent()?;
+    cmd.args(["unlock", "--show-recovery-code"]);
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, None, Duration::from_secs(300))
+    })
+    .await
+    .map_err(error)??;
+    let code = o.out.trim();
+    if !o.ok || code.is_empty() {
+        return Err(o.failure("Authenticate locally to show the recovery code."));
+    }
+    Ok(code.to_owned())
+}
+fn key_name(name: &str) -> Result<&'static str> {
+    match name {
+        "backup" => Ok("backup"),
+        "recovery" => Ok("recovery"),
+        _ => Err("Unknown key".into()),
+    }
+}
+/// Which keys this computer has, and their fingerprints (never the keys).
+#[tauri::command]
+async fn keys_status(state: tauri::State<'_, Shared>) -> Result<String> {
+    let shared = state.inner().clone();
+    let mut cmd = agent()?;
+    cmd.args(["keys", "status"]);
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        run_capture(&shared, cmd, None, Duration::from_secs(120))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Could not read the stored keys."));
+    }
+    Ok(o.out.trim().to_owned())
+}
+/// Seals a backup or recovery key in this computer's vault, after local sign-in.
+#[tauri::command]
+async fn store_key(
+    state: tauri::State<'_, Shared>,
+    name: String,
+    value: String,
+    replace: bool,
+) -> Result<String> {
+    let name = key_name(&name)?;
+    let clean: String = value
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if clean.len() != 64 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("A key is 64 hexadecimal characters, as drive keygen prints it.".into());
+    }
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "key storage", false)?;
+    let mut cmd = agent()?;
+    cmd.args(["keys", "set", name]);
+    if replace {
+        cmd.arg("--replace");
+    }
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, Some(clean), Duration::from_secs(300))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Authenticate locally to store the key."));
+    }
+    Ok(o.out.trim().to_owned())
+}
+/// A kit name as the agent writes them, never a path.
+fn kit_name(file: &str) -> Result<()> {
+    if file.starts_with("jalantol-")
+        && file.ends_with(".jtkit")
+        && file.len() <= 200
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        Ok(())
+    } else {
+        Err("Invalid recovery kit name".into())
+    }
+}
+/// Copies a kit the agent exported into the restore folder to a place the
+/// person picks, such as a USB drive.
+#[tauri::command]
+async fn save_kit(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Shared>,
+    file: String,
+) -> Result<Option<String>> {
+    kit_name(&file)?;
+    let restore = state
+        .lock()
+        .unwrap()
+        .config
+        .as_ref()
+        .map(|c| c.restore.clone())
+        .ok_or("Start the Drive agent first.")?;
+    let from = restore.join(&file);
+    if !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+        return Err("Recovery kit not found in the restore folder.".into());
+    }
+    let Some(to) = app
+        .dialog()
+        .file()
+        .set_title("Save a copy of the recovery kit")
+        .set_file_name(&file)
+        .add_filter("Jalantol recovery kit", &["jtkit"])
+        .blocking_save_file()
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(None);
+    };
+    if to.canonicalize().ok() == from.canonicalize().ok() {
+        return Err("Choose another place than the restore folder.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::copy(&from, &to).map_err(error)?;
+        std::fs::File::open(&to)
+            .and_then(|f| f.sync_all())
+            .map_err(error)?;
+        Ok::<_, String>(to.display().to_string())
+    })
+    .await
+    .map_err(error)?
+    .map(Some)
+}
+/// Keys typed into the restore form; empty ones fall back to stored keys.
+fn with_keys(cmd: &mut Command, recovery: &str, backup: &str) {
+    for (name, value) in [
+        ("JALANTOL_RECOVERY_KEY", recovery.trim()),
+        ("JALANTOL_BACKUP_KEY", backup.trim()),
+    ] {
+        if !value.is_empty() {
+            cmd.env(name, value);
+        }
+    }
+}
+/// The snapshots in a recovery kit, read offline with the recovery key.
+#[tauri::command]
+async fn kit_summary(
+    state: tauri::State<'_, Shared>,
+    kit: PathBuf,
+    recovery: String,
+) -> Result<Value> {
+    if !kit.is_absolute() || !kit.is_file() {
+        return Err("Choose a recovery kit file.".into());
+    }
+    let shared = state.inner().clone();
+    let mut cmd = agent()?;
+    cmd.arg("unpack").arg(&kit).args(["--summary", "--json"]);
+    with_keys(&mut cmd, &recovery, "");
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        run_capture(&shared, cmd, None, Duration::from_secs(600))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Could not open the recovery kit. Check the recovery key."));
+    }
+    serde_json::from_str(o.out.trim()).map_err(|_| "Unexpected kit summary".into())
+}
+/// Restores one snapshot from a kit into a new folder inside `into`.
+#[tauri::command]
+async fn restore_from_kit(
+    state: tauri::State<'_, Shared>,
+    kit: PathBuf,
+    into: PathBuf,
+    snapshot: i64,
+    recovery: String,
+    backup: String,
+) -> Result<Value> {
+    if !kit.is_absolute() || !kit.is_file() || !into.is_absolute() || !into.is_dir() {
+        return Err("Choose a recovery kit and an existing folder.".into());
+    }
+    if snapshot <= 0 {
+        return Err("Choose a snapshot.".into());
+    }
+    // A new folder each time: restores never write into existing files.
+    let output = (1..1000)
+        .map(|n| {
+            into.join(if n == 1 {
+                format!("Restored snapshot {snapshot}")
+            } else {
+                format!("Restored snapshot {snapshot} ({n})")
+            })
+        })
+        .find(|p| !p.exists())
+        .ok_or("Too many restored folders here")?;
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "restore", false)?;
+    let mut cmd = agent()?;
+    cmd.arg("restore-kit")
+        .arg(&kit)
+        .arg(&output)
+        .arg("--snapshot")
+        .arg(snapshot.to_string());
+    with_keys(&mut cmd, &recovery, &backup);
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, None, Duration::from_secs(48 * 3600))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Restore failed. Check the keys and the Google account."));
+    }
+    reveal(&output);
+    Ok(json!({"folder":output,"summary":o.out.trim()}))
+}
+/// Opens a folder in the file manager, best effort.
+fn reveal(folder: &Path) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = Command::new(program)
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 #[tauri::command]
 async fn start_drive(state: tauri::State<'_, Shared>, config: Config) -> Result<()> {
@@ -1409,6 +1728,12 @@ fn main() {
             startup,
             pick,
             connect_google,
+            recovery_code,
+            keys_status,
+            store_key,
+            save_kit,
+            kit_summary,
+            restore_from_kit,
             start_drive,
             drive_request,
             unlock,

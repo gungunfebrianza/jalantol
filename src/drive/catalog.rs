@@ -412,10 +412,14 @@ impl Hub {
     }
     pub fn kit(&self, key: &[u8; 32]) -> Result<PathBuf> {
         let tag = hex::encode(auth::random::<16>()?);
-        let out = self
-            .restore
-            .join(format!("jalantol-{}-{}.jtkit", self.device, now()));
+        // A readable local date, plus seconds so two exports never collide.
+        let out = self.restore.join(format!(
+            "jalantol-{}-{}.jtkit",
+            self.device,
+            chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+        ));
         let mut tmp = files::stage(&out)?;
+        let newest: i64;
         tmp.write_all(b"JTK1")?;
         tmp.write_all(tag.as_bytes())?;
         {
@@ -460,6 +464,9 @@ impl Hub {
                 tx.commit()?;
             }
             let db = &snapshot;
+            newest = db.query_row("SELECT coalesce(max(id),0) FROM ready_snapshots", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
             let mut stmt=db.prepare("SELECT id,data,finished,id IN(SELECT job FROM invalid) FROM jobs WHERE state IN ('done','restoring') ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
@@ -489,11 +496,38 @@ impl Hub {
             buf.flush()?;
         }
         files::commit(tmp, &out, None)?;
+        // What the dashboard needs to say how fresh the newest kit is.
+        self.set(
+            "kit",
+            &json!({"at":now(),"snapshot":newest,"file":out.file_name().map(|n| n.to_string_lossy())})
+                .to_string(),
+        )?;
         self.log(
             "recovery",
             "Encrypted catalog exported to the restore directory",
         );
         Ok(out)
+    }
+}
+
+impl Hub {
+    /// A recovery kit this device exported, by file name, for download.
+    pub fn kit_file(&self, name: &str) -> Result<(String, fs::File, u64)> {
+        ensure!(
+            name.starts_with("jalantol-")
+                && name.ends_with(".jtkit")
+                && name.len() <= 200
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+            "invalid recovery kit name"
+        );
+        let path = self.restore.join(name);
+        let meta = fs::symlink_metadata(&path).context("recovery kit not found on this device")?;
+        ensure!(meta.is_file(), "recovery kit not found on this device");
+        let file = fs::File::open(&path)?;
+        let size = file.metadata()?.len();
+        Ok((name.to_owned(), file, size))
     }
 }
 
@@ -533,20 +567,126 @@ pub fn unpack(input: &Path, output: &Path, key: &[u8; 32]) -> Result<()> {
     })?;
     files::commit(tmp, output, None)
 }
+/// What `drive restore-kit` restores: a snapshot, one path (newest, or in that
+/// snapshot), or one version.
+pub struct Selection {
+    pub snapshot: Option<i64>,
+    pub path: Option<String>,
+    pub version: Option<i64>,
+}
+
+/// Snapshots, sizes and dates in a kit, without writing its catalog anywhere.
+pub fn kit_summary(input: &Path, key: &[u8; 32]) -> Result<Value> {
+    let mut header = Value::Null;
+    let mut sizes = BTreeMap::new();
+    let mut versions = 0u64;
+    let mut flagged = 0u64;
+    let mut snaps: BTreeMap<i64, (i64, String, String, u64, u64)> = BTreeMap::new();
+    read_kit(input, key, |r| {
+        if r["format"] == 1 {
+            header = r;
+        } else if r["job"].is_object() {
+            versions += 1;
+            if r["invalid"] == true {
+                flagged += 1;
+            }
+            sizes.insert(
+                r["id"].as_i64().context("missing job id")?,
+                r["job"]["size"].as_u64().unwrap_or(0),
+            );
+        } else if let Some(snap) = r["snap"].as_i64() {
+            // Jobs come before members in a kit, so each size is known here.
+            let size = r["job_id"].as_i64().and_then(|id| sizes.get(&id)).copied();
+            let e = snaps.entry(snap).or_insert((
+                r["at"].as_i64().unwrap_or(0),
+                r["dest"].as_str().unwrap_or_default().to_owned(),
+                r["source"].as_str().unwrap_or_default().to_owned(),
+                0,
+                0,
+            ));
+            e.3 += 1;
+            e.4 += size.unwrap_or(0);
+        }
+        Ok(())
+    })?;
+    let snapshots: Vec<Value> = snaps
+        .into_iter()
+        .rev()
+        .map(|(id, (at, dest, source, files, bytes))| {
+            json!({"snapshot":id,"at":at,"dest":dest,"source":source,"files":files,"bytes":bytes})
+        })
+        .collect();
+    Ok(
+        json!({"device":header["device"],"exported":header["at"],"versions":versions,
+        "flagged":flagged,"snapshots":snapshots}),
+    )
+}
+
+/// `kit_summary` as a table for a terminal.
+pub fn summary_table(v: &Value) -> String {
+    let date = |t: &Value| {
+        t.as_i64()
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "unknown".into())
+    };
+    let mut out = format!(
+        "Recovery kit for {}, exported {}\n{} versions ({} flagged)\n\n{:>8}  {:<16}  {:<14}  {:>6}  {:>10}\n",
+        v["device"].as_str().unwrap_or("?"),
+        date(&v["exported"]),
+        v["versions"].as_u64().unwrap_or(0),
+        v["flagged"].as_u64().unwrap_or(0),
+        "Snapshot",
+        "Taken",
+        "Destination",
+        "Files",
+        "Size"
+    );
+    for s in v["snapshots"].as_array().into_iter().flatten() {
+        let folder = match s["source"].as_str().unwrap_or_default() {
+            "" => s["dest"].as_str().unwrap_or_default().to_owned(),
+            src => format!("{}/{src}", s["dest"].as_str().unwrap_or_default()),
+        };
+        out.push_str(&format!(
+            "{:>8}  {:<16}  {:<14}  {:>6}  {:>10}\n",
+            s["snapshot"].as_i64().unwrap_or(0),
+            date(&s["at"]),
+            folder,
+            s["files"].as_u64().unwrap_or(0),
+            crate::client::size(s["bytes"].as_u64().unwrap_or(0))
+        ));
+    }
+    if v["snapshots"].as_array().is_none_or(|a| a.is_empty()) {
+        out.push_str("No snapshots in this kit.\n");
+    }
+    out
+}
+
 pub fn restore_kit(
     input: &Path,
     output: &Path,
     key: &[u8; 32],
     backup: Option<&[u8; 32]>,
     google: &google::Google,
-    snapshot: Option<i64>,
-    version: Option<i64>,
+    pick: Selection,
 ) -> Result<()> {
+    let Selection {
+        snapshot,
+        path,
+        version,
+    } = pick;
     ensure!(!output.try_exists()?, "choose a new output folder");
     ensure!(
-        version.is_some() != snapshot.is_some(),
-        "select one version or snapshot"
+        version.is_some() != (snapshot.is_some() || path.is_some()),
+        "select one version, one snapshot or one path"
     );
+    if let Some(p) = &path {
+        files::validate(p)?;
+    }
     let file = tempfile::NamedTempFile::new()?;
     let mut db = sealed_db(file.path(), &auth::random()?)?;
     let tx = db.transaction()?;
@@ -576,13 +716,25 @@ pub fn restore_kit(
     if let Some(id) = version {
         tx.execute("INSERT INTO selected VALUES(?)", [id])?;
     }
+    if let (Some(p), None) = (&path, snapshot) {
+        // The newest good version of that path.
+        tx.execute(
+            "INSERT INTO selected SELECT max(id) FROM copies WHERE json_extract(data,'$.path')=? HAVING count(*)>0",
+            [p],
+        )?;
+    }
     tx.commit()?;
-    let (n,missing,total):(u64,u64,u64)=db.query_row("SELECT count(*),count(*)-count(data),coalesce(sum(json_extract(data,'$.size')),0) FROM selected LEFT JOIN copies USING(id)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let (n, missing): (u64, u64) = db.query_row(
+        "SELECT count(*),count(*)-count(data) FROM selected LEFT JOIN copies USING(id)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     ensure!(
         n > 0 && missing == 0,
         "selection missing or incomplete in this recovery kit"
     );
     // Kits from before membership roots carry none; newer ones must match.
+    // The whole snapshot is checked even when only one of its files is wanted.
     if let Some(root) = sealed_root {
         let members = db
             .prepare("SELECT id,json_extract(data,'$.path') FROM selected JOIN copies USING(id)")?
@@ -593,6 +745,21 @@ pub fn restore_kit(
             "this recovery kit's file list does not match the snapshot it was sealed with"
         );
     }
+    if let (Some(p), Some(snap)) = (&path, snapshot) {
+        db.execute(
+            "DELETE FROM selected WHERE id NOT IN (SELECT id FROM copies WHERE json_extract(data,'$.path')=?)",
+            [p],
+        )?;
+        ensure!(
+            db.query_row("SELECT count(*) FROM selected", [], |r| r.get::<_, u64>(0))? > 0,
+            "{p} is not in snapshot {snap}"
+        );
+    }
+    let (n, total): (u64, u64) = db.query_row(
+        "SELECT count(*),coalesce(sum(json_extract(data,'$.size')),0) FROM selected JOIN copies USING(id)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     ensure!(
         google.account()?["user"]["permissionId"] == account.context("no account id")?,
         "sign into the original Google account"

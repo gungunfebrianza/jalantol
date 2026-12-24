@@ -159,11 +159,11 @@ Open the coordinator URL on your Mac. If the Mac only controls other machines, o
 
 ## 5 · Optional encryption and offline recovery
 
-Generate a third independent 64-character hex key for `JALANTOL_BACKUP_KEY` with `jalantol drive keygen`. Save it somewhere independent of the source device and Drive. Set it before launching the agent with `--encrypt` from its first run. Keep the same key and flag across restarts. Switching encryption mode, account or source root requires a different device catalog. Reusing a device name with a different identity is rejected.
+Generate a third independent 64-character hex key for `JALANTOL_BACKUP_KEY` with `jalantol drive keygen`. Save it somewhere independent of the source device and Drive. Store it with `jalantol drive keys set backup` (a hidden prompt; the key is sealed with this computer's vault after a Windows Hello, Touch ID or polkit check), or set the variable before launching the agent with `--encrypt` from its first run. A variable takes precedence over a stored key, so scheduled and sign-in launches need only the stored copy. `drive keys status` shows where each key comes from and a short fingerprint to compare across machines; `drive keys forget backup` removes the stored copy. Storing a different backup key than the one already stored requires `--replace`. Keep the same key and flag across restarts. Switching encryption mode, account or source root requires a different device catalog. Reusing a device name with a different identity is rejected.
 
 Encryption protects file contents. Names, sizes, directory layout and timing remain visible. The v1 format uses XChaCha20-Poly1305 from RustCrypto in independent frames up to 8 MiB, with a fresh random nonce per frame. Each frame authenticates the original Drive file ID, index and plaintext length. Keep the original file ID alongside the key. A new copy made in Drive has a different ID.
 
-If the catalog is unavailable, download the original `.jtenc` object, set `JALANTOL_BACKUP_KEY`, and provide its original ID from the Drive URL.
+If the catalog is unavailable, download the original `.jtenc` object, provide the backup key (stored or in `JALANTOL_BACKUP_KEY`), and give its original ID from the Drive URL.
 
 ```sh
 ./jalantol drive recover --drive-id ORIGINAL_ID ./video.mp4.jtenc ./recovered.mp4
@@ -173,18 +173,33 @@ There is no password reset for encrypted files. Test recovery before a large tra
 
 ## 6 · Restore a snapshot or recover after device loss
 
-**Backups** shows the latest 40 snapshots per device. Compare two snapshots to see up to 500 changed paths. A snapshot records the files included by the scan, including reused versions. Check the excluded or pending count. Empty directories and files skipped by the scan are absent. Wait for all recorded jobs to finish. A failed or cancelled member makes that snapshot incomplete. **Restore folder** checks disk space and downloads to a new directory on the chosen agent. A partial failure leaves only files already verified. No source files are replaced. Use the same backup key on a destination restoring encrypted files.
+**Backups** shows the latest 40 snapshots per device. Compare two snapshots to see up to 500 changed paths. A snapshot records the files included by the scan, including reused versions. Check the excluded or pending count. Empty directories and files skipped by the scan are absent. Wait for all recorded jobs to finish. A failed or cancelled member makes that snapshot incomplete. **Restore folder** checks disk space and downloads to a new directory on the chosen agent, named after what it holds and when, such as `restore-snapshot-4-2026-12-24-213807-6fde` (single files use `restore-file-…`, test restores `restore-test-…`). A partial failure leaves only files already verified. No source files are replaced. Use the same backup key on a destination restoring encrypted files.
 
-For a portable catalog, generate a fresh key with `drive keygen`, store it safely as `JALANTOL_RECOVERY_KEY` and restart the source agent with that variable. Choose **Recovery → Export recovery kit**. Copy the resulting `.jtkit` from the restore folder to independent storage. Export again after important backups. The kit contains version metadata and Drive IDs. It omits file contents, OAuth credentials, active sessions and secret keys.
+**Recovery → Test restore** restores one small verified file end to end and reports the result; a successful folder or file restore to the same device also counts. **Backup health** shows the last proven restore, whether monthly test restores are on, and how old the latest recovery kit is.
 
-On a replacement machine sign into the same Google account and OAuth application. Supply the recovery key and, for encrypted content, the original backup key. Choose a new destination. The example IDs below must match your kit.
+For a portable catalog, generate a fresh key with `drive keygen`, keep a copy safely and store it with `drive keys set recovery` on the source (or set `JALANTOL_RECOVERY_KEY` and restart the agent). Choose **Recovery → Export recovery kit**. The kit is written to the restore folder as `jalantol-DEVICE-YYYY-MM-DD-HHMMSS.jtkit`; **Download a copy** saves it elsewhere from the browser or the desktop app. Copy it to independent storage. **Backup health** turns the kit line yellow when newer snapshots are missing from it; export again then. The kit contains version metadata and Drive IDs. It omits file contents, OAuth credentials, active sessions and secret keys.
+
+On a replacement machine sign into the same Google account and OAuth application. Supply the recovery key and, for encrypted content, the original backup key, stored or in the environment. Choose a new destination. The desktop app offers the same restore under **Restore from a recovery kit (new computer)**: choose the kit, list its snapshots, pick one and a folder. The example numbers below must match your kit.
 
 ```sh
+# Lists the kit's snapshots offline; add --json for scripts.
+./jalantol drive unpack archive.jtkit --summary
+./jalantol drive restore-kit archive.jtkit ./recovered-folder --snapshot 4
+# One file by its backup path: the newest version, or the one in --snapshot.
+./jalantol drive restore-kit archive.jtkit ./recovered-file --path Kerja/report.docx
+./jalantol drive restore-kit archive.jtkit ./recovered-version --version 27
 # Optional. The resulting JSON lines are plaintext and should be kept private.
 ./jalantol drive unpack archive.jtkit inventory.jsonl
-./jalantol drive restore-kit archive.jtkit ./recovered-folder --snapshot 4
-./jalantol drive restore-kit archive.jtkit ./recovered-version --version 27
 ```
+
+Without a kit, sign in and restore the newest copy of every file a device uploaded straight from Drive. It needs no catalog, verifies every file and reports how many older versions it left behind; only a kit restores those.
+
+```sh
+./jalantol drive restore-drive --device studio ./recovered-latest
+./jalantol drive restore-drive --device studio --dest Archive ./recovered-archive
+```
+
+The vault recovery code reopens the local catalog and Google sign-in if the OS keyring is reset. The desktop app shows it after the first Google connection; `./jalantol drive unlock --show-recovery-code` (or **Connection diagnostics → Show vault recovery code**) shows it again after a local sign-in check.
 
 If the Google login expires, repeat **drive login** on that device and choose **Devices → Reconnect**. A different account is rejected. To rotate the file key, export and test a kit first, retain the old keys, then create a new device catalog with a different device name and a new backup key. Existing objects keep their original keys. For a vault change, keep the old vault and state together, test recovery and initialize a fresh login and device identity. Rotate pairing secrets on both ends and restart them.
 

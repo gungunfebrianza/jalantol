@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
 
 pub const CHUNK: u64 = 8 * 1024 * 1024;
-const OVERHEAD: u64 = 40;
+pub(super) const OVERHEAD: u64 = 40;
 /// Objects up to this size go up in one multipart request: one round trip instead of three.
 pub const SMALL: u64 = 5 * 1024 * 1024;
 /// Frame format of new encrypted uploads. 1 = random nonces with stored partial
@@ -13,6 +13,17 @@ pub const FORMAT: u8 = 2;
 
 fn legacy_format() -> u8 {
     1
+}
+
+/// A new restore folder name people can read: what was restored, which
+/// snapshot or version, and when. Four random hex digits keep two restores
+/// started in the same second apart.
+pub fn run_name(kind: &str, id: i64) -> Result<String> {
+    Ok(format!(
+        "restore-{kind}-{id}-{}-{}",
+        chrono::Local::now().format("%Y-%m-%d-%H%M%S"),
+        hex::encode(auth::random::<2>()?)
+    ))
 }
 
 // Offline recovery uses the original Drive ID and the authenticated frame sizes.
@@ -450,7 +461,14 @@ impl Job {
             (true, 2..) => "encrypted-v2",
             (true, _) => "encrypted-v1",
         };
-        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string()}});
+        let mut props =
+            json!({"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string()});
+        if !self.encrypted {
+            // Lets `drive restore-drive` check a plain file without the catalog:
+            // Drive's own checksum describes whatever is stored now.
+            props["sha256"] = json!(self.hash);
+        }
+        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":props});
         if total == 0 {
             let m = h.google.create_empty(&body)?;
             return self.finish(h, id, m, None);
@@ -746,13 +764,16 @@ impl Hub {
                     chrono::Local::now().format("%F %R")
                 ));
             }
-            let rel = format!("restore-{id}-{}/{}", now(), job.path);
+            let run = run_name(if canary { "test" } else { "file" }, id)?;
+            let rel = format!("{run}/{}", job.path);
             self.materialize(&job, &rel)?;
             Ok(format!("Restored to {rel}"))
         })();
-        if canary {
-            // The health canary proves a real download and decryption end to end.
-            let proof = json!({"at":now(),"ok":res.is_ok(),"path":job.path,
+        // The health canary proves a real download and decryption end to end,
+        // and so does any restore that wrote a verified file. A failed manual
+        // restore is reported in the log but does not undo an earlier proof.
+        if canary || (!verify && res.is_ok()) {
+            let proof = json!({"at":now(),"ok":res.is_ok(),"path":job.path,"test":canary,
                 "detail":res.as_ref().map_or_else(|e| e.to_string(), |m| m.clone())});
             let _ = self.set("proven", &proof.to_string());
         }

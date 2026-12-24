@@ -20,6 +20,8 @@ function ready() {
     !el("restore").value && "choose a restore destination",
   ].filter(Boolean);
   el("start").disabled = busy || missing.length > 0;
+  el("kitSnapshot").disabled = busy || !el("kitSnapshot").value;
+  el("runKit").disabled = busy || !el("kitSnapshot").value || !el("kitInto").value;
   el("missing").textContent = missing.length ? "To continue: " + missing.join(", ") + "." : "";
 }
 el("device").oninput = ready;
@@ -46,9 +48,68 @@ async function login(path) {
   if(!path)return;
   client=path;
   el("message").textContent="Approve Jalantol in your browser within five minutes…";
-  await invoke("connect_google",{path});
+  const result=await invoke("connect_google",{path});
   await inspect();
+  // The first sign-in made this computer's vault key: ask to write its code down.
+  if(result?.first)el("vault").hidden=false;
 }
+// The vault recovery code, after local sign-in. It is shown, never stored.
+async function showCode(){
+  el("vault").hidden=false;
+  el("code").textContent=await invoke("recovery_code");
+}
+el("revealCode").onclick=()=>task("Authenticate to show the recovery code…",showCode);
+el("showCode").onclick=()=>task("Authenticate to show the recovery code…",showCode);
+el("codeSaved").onclick=()=>{el("code").textContent="";el("vault").hidden=true;};
+async function keyStatus(){
+  el("keyStatus").textContent=await invoke("keys_status").catch(e=>String(e));
+}
+for(const [name,id] of [["backup","backupKey"],["recovery","recoveryKey"]])
+  el(name==="backup"?"storeBackup":"storeRecovery").onclick=()=>task("Authenticate to store the key…",async()=>{
+    const value=el(id).value;
+    let done;
+    try{done=await invoke("store_key",{name,value,replace:false});}
+    catch(e){
+      if(!String(e).includes("--replace"))throw e;
+      if(!confirm("A different backup key is already stored. Backups made with it still need it to restore. Store the new key anyway?"))return;
+      done=await invoke("store_key",{name,value,replace:true});
+    }
+    el(id).value="";
+    el("message").textContent=done;
+    await keyStatus();
+  });
+// Restoring from a recovery kit on a new computer.
+let kitPath="";
+el("chooseKit").onclick=()=>task("",async()=>{
+  const path=await invoke("pick",{client:false,purpose:"kit"});
+  if(path){kitPath=path;el("kit").value=path;}
+});
+el("chooseKitInto").onclick=()=>task("",async()=>{
+  const path=await invoke("pick",{client:false,purpose:"kit_out"});
+  if(path)el("kitInto").value=path;
+});
+const day=t=>new Date(t*1000).toLocaleString();
+el("readKit").onclick=()=>task("Opening the recovery kit…",async()=>{
+  if(!kitPath)throw Error("Choose a recovery kit first.");
+  const summary=await invoke("kit_summary",{kit:kitPath,recovery:el("kitRecovery").value});
+  const pick=el("kitSnapshot");
+  pick.replaceChildren(...summary.snapshots.map(x=>{
+    const o=document.createElement("option");
+    o.value=x.snapshot;
+    o.textContent="#"+x.snapshot+" · "+day(x.at)+" · "+x.dest+(x.source?"/"+x.source:"")+" · "+x.files+" files";
+    return o;
+  }));
+  if(!summary.snapshots.length)throw Error("This kit has no snapshots.");
+  el("kitResult").textContent="Kit from "+summary.device+", exported "+day(summary.exported)+".";
+});
+el("runKit").onclick=()=>task("Restoring and verifying every file. Large snapshots can take a while…",async()=>{
+  const snapshot=+el("kitSnapshot").value;
+  if(!kitPath||!snapshot||!el("kitInto").value)throw Error("Open a kit, choose a snapshot and a folder first.");
+  const r=await invoke("restore_from_kit",{kit:kitPath,into:el("kitInto").value,snapshot,
+    recovery:el("kitRecovery").value,backup:el("kitBackup").value});
+  el("kitBackup").value="";
+  el("kitResult").textContent=r.summary+" · "+r.folder;
+});
 el("sign").onclick=el("change").onclick=()=>task("Select your Desktop OAuth client…",async()=>login(await invoke("pick",{client:true})));
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(({payload})=>{
   el("drop").classList.toggle("active",payload.type==="over"||payload.type==="enter");
@@ -75,4 +136,4 @@ el("recheck").onclick=()=>task("Checking…",()=>inspect());
 for(const id of ["startup","launch"])el(id).onchange=()=>task("",async()=>{
   try{await invoke("startup",{enable:el(id).checked});}finally{await inspect();}
 });
-task("",()=>inspect(true));
+task("",async()=>{await inspect(true);await keyStatus();});
