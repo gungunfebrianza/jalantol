@@ -20,7 +20,7 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 type Result<T> = std::result::Result<T, String>;
 type Shared = Arc<Mutex<Supervisor>>;
@@ -308,10 +308,21 @@ mod awake {
 #[cfg(not(windows))]
 mod awake {
     use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
     /// An inhibitor process that also ends on its own when the share exits.
     pub struct Awake(Child);
     impl Drop for Awake {
+        /// The share has stopped by now, so the inhibitor and its watcher
+        /// (`tail` under systemd-inhibit) end within a second. Killing it
+        /// first would leave that watcher behind until the share is gone.
         fn drop(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if !matches!(self.0.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
@@ -502,15 +513,19 @@ impl Sharing {
         }
         info
     }
-    /// The tray item that stops this share.
-    fn label(&self) -> String {
+    /// The shared folder's name, short enough for a menu or a question.
+    fn name(&self) -> String {
         let name = self
             .options
             .folder
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.options.folder.display().to_string());
-        let name: String = name.chars().take(40).collect();
+        name.chars().take(40).collect()
+    }
+    /// The tray item that stops this share.
+    fn label(&self) -> String {
+        let name = self.name();
         let access = if self.options.write {
             "read + write"
         } else {
@@ -548,6 +563,8 @@ impl Banner {
 
 /// The port a share uses when it is free.
 const SHARE_PORT: u16 = 7433;
+/// The inactivity lock for a share when Drive has set none: the dashboard's default.
+const SHARE_IDLE_SECONDS: u64 = 900;
 fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
     start_sharing_with(executable, options, log)
 }
@@ -700,6 +717,14 @@ impl Supervisor {
             self.locked = true;
         }
         self.locked
+    }
+    /// A started share is input too. Without Drive the dashboard never set a
+    /// limit, so the share brings its own: the key must not stay on screen.
+    fn share_started(&mut self) {
+        self.last_input = Some(Instant::now());
+        if self.idle_seconds == 0 {
+            self.idle_seconds = SHARE_IDLE_SECONDS;
+        }
     }
     /// Notices a share that stopped on its own.
     fn reap_share(&mut self) {
@@ -1166,7 +1191,7 @@ async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> 
         }
         let info = sharing.info(false);
         s.share = Some(sharing);
-        s.last_input = s.last_input.map(|_| Instant::now());
+        s.share_started();
         drop(s);
         // Remembered for next time; the key never is.
         if let Ok(path) = share_settings() {
@@ -1181,7 +1206,7 @@ async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> 
 #[tauri::command]
 fn share_activity(state: tauri::State<Shared>) {
     let mut s = state.lock().unwrap();
-    if !s.lock_now() && s.last_input.is_some() {
+    if !s.lock_now() {
         s.last_input = Some(Instant::now());
     }
 }
@@ -1411,11 +1436,36 @@ fn main() {
                     "show" => show(app),
                     "share" => {
                         let state = app.state::<Shared>().inner().clone();
-                        // Waiting for open transfers blocks, so not on the UI thread.
+                        let app = app.clone();
+                        // The question and the wait for open transfers both
+                        // block, so not on the UI thread.
                         thread::spawn(move || {
-                            // Taken first, so the lock is free while it stops.
-                            let share = state.lock().unwrap().share.take();
-                            drop(share);
+                            let asked = state.lock().unwrap().share.as_ref().map(|r| (r.child.id(), r.name()));
+                            let Some((id, name)) = asked else {
+                                return;
+                            };
+                            let stop = app
+                                .dialog()
+                                .message(format!(
+                                    "Stop sharing {name}? Everyone using it loses access, and the next share gets a new key."
+                                ))
+                                .title("Stop sharing")
+                                .kind(MessageDialogKind::Warning)
+                                .buttons(MessageDialogButtons::OkCancelCustom(
+                                    "Stop sharing".into(),
+                                    "Keep sharing".into(),
+                                ))
+                                .blocking_show();
+                            if stop {
+                                // Only the share the question named; taken
+                                // first, so the lock is free while it stops.
+                                let share = {
+                                    let mut s = state.lock().unwrap();
+                                    s.share
+                                        .take_if(|r| r.child.id() == id)
+                                };
+                                drop(share);
+                            }
                         });
                     }
                     "quit" => app.exit(0),
@@ -1543,7 +1593,8 @@ mod tests {
         let saved: ShareOptions = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
         assert!(!saved.write && !saved.tailscale);
     }
-    /// The newest `jalantol` built by this workspace: CI builds release first.
+    /// The newest `jalantol` built by this workspace that knows desktop
+    /// shares: CI builds release first, and an older build lacks the flag.
     fn built_agent() -> Option<PathBuf> {
         let name = if cfg!(windows) {
             "jalantol.exe"
@@ -1555,8 +1606,25 @@ mod tests {
             .iter()
             .map(|p| root.join(p).join(name))
             .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+            .filter(|(_, p)| {
+                // An unknown flag fails before --help is reached.
+                Command::new(p)
+                    .args(["serve", "--desktop-child", "--help"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
             .max()
             .map(|(_, p)| p)
+    }
+    /// A scratch folder removed however the test ends.
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
     #[test]
     fn a_desktop_share_starts_locks_and_stops() {
@@ -1564,7 +1632,9 @@ mod tests {
             eprintln!("skipped: build jalantol first");
             return;
         };
-        let folder = std::env::temp_dir().join(format!("jalantol-share-{}", std::process::id()));
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("jalantol-share-{}", std::process::id())));
+        let folder = scratch.0.clone();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("hello.txt"), "hello").unwrap();
         // Holding the usual port proves a taken port falls back to a free one.
@@ -1617,7 +1687,21 @@ mod tests {
             "the share ignored its closed stdin"
         );
         assert!(std::net::TcpStream::connect(&address).is_err());
-        let _ = std::fs::remove_dir_all(&folder);
+    }
+    #[test]
+    fn a_share_without_drive_still_locks() {
+        let mut s = Supervisor::default();
+        s.share_started();
+        assert_eq!(s.idle_seconds, SHARE_IDLE_SECONDS);
+        assert!(!s.lock_now());
+        s.last_input = Some(Instant::now() - Duration::from_secs(SHARE_IDLE_SECONDS));
+        assert!(s.lock_now());
+        let mut drive = Supervisor {
+            idle_seconds: 120,
+            ..Default::default()
+        };
+        drive.share_started();
+        assert_eq!(drive.idle_seconds, 120, "the dashboard's limit wins");
     }
     #[test]
     fn lock_waits_for_the_dashboard_limit() {
@@ -1641,6 +1725,10 @@ mod tests {
         assert!(in_use("Address already in use (os error 98)"));
         assert!(in_use("Address already in use (os error 48)"));
         assert!(!in_use("No Tailscale IPv4 address found"));
+        // The error this platform really gives, as the agent prints it.
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let taken = TcpListener::bind(held.local_addr().unwrap()).unwrap_err();
+        assert!(in_use(&format!("Error: bind: {taken}")), "{taken}");
     }
     #[test]
     fn settings_are_replaced_whole() {

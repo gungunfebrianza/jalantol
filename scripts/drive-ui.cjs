@@ -259,10 +259,14 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.getAttribute("#key", "type"), "text");
     await desktop.click("#open");
     assert(opened);
-    // Locking hides the address and key but still allows stopping.
+    // Leaving the window hides the key; coming back to a locked desktop hides
+    // the address and key at once, without waiting for the next poll, but
+    // still allows stopping.
+    await desktop.evaluate(() => dispatchEvent(new Event("blur")));
+    assert.equal(await desktop.getAttribute("#key", "type"), "password");
     locked=true;
-    await desktop.reload();
-    await desktop.waitForSelector("#lockedStop:not([hidden])");
+    await desktop.evaluate(() => dispatchEvent(new Event("focus")));
+    await desktop.waitForSelector("#lockedStop:not([hidden])", {timeout:2000});
     assert.equal(await desktop.inputValue("#key"), "");
     assert(!(await desktop.content()).includes("ab".repeat(24)));
     await desktop.click("#lockedStop");

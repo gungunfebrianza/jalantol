@@ -6,6 +6,13 @@ Jalantol uploads a selected tree to **My Drive / Jalantol / device / destination
 
 This is an early implementation. The automated integration tests use a loopback Drive simulator. Test a small folder against your account and restore it before trusting the application with your only copy.
 
+## Upgrading to 0.8.0
+
+1. Do everything in [Upgrading to 0.7.0](#upgrading-to-070) first: export a recovery kit, stop the previous agent and copy its full local state directory.
+2. The first start upgrades the catalog in place and runs a full catalog check before any archive, cleanup, retention or storage change. Both can take time on a large catalog. Destructive work is refused until the check passes.
+3. Going back to an older release after 0.8.0 has opened the catalog is not supported. Restore the copy from step 1 instead.
+4. Resumable `.part` files are now kept for a week, so a paused upload can still resume after a weekend.
+
 ## Upgrading to 0.7.0
 
 1. Finish or pause transfers and export a recovery kit with your existing version. Keep the original vault, backup and recovery keys. Stop the previous agent for this device. Take a separate copy of the stopped agent's full local state directory before opening its catalog with the new version.

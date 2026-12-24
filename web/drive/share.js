@@ -115,4 +115,15 @@ el("reveal").onclick = () => {
 };
 // Notice a share that stopped on its own (folder removed, Tailscale down).
 setInterval(() => { if (!busy && !document.hidden) refresh().catch(() => {}); }, 5000);
+// The window may come back from the tray after the desktop locked: hide the
+// key while away, and ask again the moment the page is seen, not 5 s later.
+function away() {
+  el("key").type = "password";
+  el("reveal").textContent = "Show";
+  el("reveal").setAttribute("aria-pressed", "false");
+}
+function back() { if (!busy) refresh().catch(() => {}); }
+document.addEventListener("visibilitychange", () => document.hidden ? away() : back());
+addEventListener("blur", away);
+addEventListener("focus", back);
 task("", refresh);

@@ -427,7 +427,7 @@ Terminal akan menanyakan access key. Perhatikan bahwa path di sisi remote memaka
 
 ### 11.6 Tanpa terminal: share dari aplikasi desktop
 
-> 🆕 Fitur ini ada di rilis **sesudah 0.7.0**. Kalau aplikasi desktop kamu belum punya tab **Share a folder**, pakai cara PowerShell di atas dulu, lalu update nanti (lihat bagian 14).
+> 🆕 Fitur ini ada mulai rilis **0.8.0**. Kalau aplikasi desktop kamu belum punya tab **Share a folder**, pakai cara PowerShell di atas dulu, lalu update nanti (lihat bagian 14).
 
 Belum nyaman dengan PowerShell? Aplikasi desktop `jalantol-desktop.exe` (yang juga dipakai di Bagian C) bisa menjalankan share untukmu. Syaratnya sama: `jalantol.exe` harus ada di folder yang sama dengan `jalantol-desktop.exe`.
 
@@ -454,10 +454,11 @@ Setelah share jalan, kamu langsung melihat **Address** dan **Access key**, lengk
 Beberapa hal yang perlu kamu tahu:
 
 - **Firewall Windows.** Saat pertama kali share lewat Tailscale, Windows mungkin bertanya apakah Jalantol boleh memakai jaringan. Pilih **Allow** untuk *private networks*. Kalau terlanjur menolak, perangkat lain tidak bisa connect walau aplikasi menulis "Sharing on Tailscale". Buka *Windows Security → Firewall & network protection → Allow an app through firewall*, lalu izinkan `jalantol.exe`.
-- **PC tidak akan sleep** selama share aktif, jadi share tetap bisa dibuka. Layar tetap boleh mati.
-- **Menutup jendela tidak menghentikan share.** Aplikasi pindah ke tray (ikon dekat jam). Di menu tray ada baris seperti *Stop sharing Berbagi (read + write)*. Klik itu untuk berhenti tanpa membuka jendela.
+- **PC tidak akan sleep** selama share aktif, jadi share tetap bisa dibuka. Layar tetap boleh mati. Ini berlaku juga saat laptop memakai baterai, jadi colokkan charger untuk transfer yang lama. Menutup layar laptop (lid) tetap bisa membuat laptop tidur, jadi biarkan layarnya terbuka.
+- **Menutup jendela tidak menghentikan share.** Aplikasi pindah ke tray (ikon dekat jam). Di menu tray ada baris seperti *Stop sharing Berbagi (read + write)*. Klik itu, lalu pilih **Stop sharing** di kotak konfirmasi untuk berhenti tanpa membuka jendela. Pilih **Keep sharing** kalau tadi tidak sengaja mengklik.
 - **Key baru setiap kali share dimulai.** Klik **Stop sharing** dan semua orang yang memegang key lama langsung terkunci. Transfer yang sedang berjalan diberi waktu beberapa detik untuk selesai.
-- **Kunci dashboard juga mengunci halaman ini.** Kalau dashboard Drive terkunci karena lama tidak dipakai, halaman share menyembunyikan alamat dan key sampai kamu klik **Unlock** dan masuk dengan Windows Hello. Tombol **Stop sharing** tetap bisa dipakai walau terkunci.
+- **Aplikasi terkunci sendiri kalau lama tidak dipakai.** Setelah 15 menit tanpa aktivitas (atau batas waktu dashboard Drive kalau Drive sudah kamu pasang), halaman share menyembunyikan alamat dan key sampai kamu klik **Unlock** dan masuk dengan Windows Hello atau PIN Windows. Ini tetap berlaku walau kamu tidak memakai Google Drive sama sekali. Tombol **Stop sharing** tetap bisa dipakai walau terkunci.
+- **Key disembunyikan lagi saat kamu pindah jendela.** Begitu jendela Jalantol tidak aktif, key kembali jadi titik-titik. Klik **Show** lagi kalau perlu.
 - Aplikasi mengingat folder dan pilihan terakhirmu, tetapi **tidak pernah menyimpan key**.
 
 ---

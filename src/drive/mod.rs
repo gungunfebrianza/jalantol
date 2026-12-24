@@ -574,8 +574,12 @@ pub fn run(action: Action) -> Result<()> {
     let opts = match action {
         Action::Unlock => {
             security::verify_user()?;
-            let vault = auth::vault(false)?;
-            auth::Credentials::load(&base, &vault)?;
+            // Without Drive set up there is no keyring item to open: the
+            // desktop app also locks a folder share, and the sign-in is enough.
+            if base.join("oauth.bin").is_file() {
+                let vault = auth::vault(false)?;
+                auth::Credentials::load(&base, &vault)?;
+            }
             return Ok(());
         }
         Action::Companion => {
