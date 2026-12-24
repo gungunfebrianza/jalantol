@@ -739,7 +739,7 @@ fn startup_sweeps_abandoned_temp_files() {
 /// Open an upload that sends one byte and then waits, holding an upload slot.
 fn held_upload(addr: &str, path: &str) -> TcpStream {
     let mut socket = TcpStream::connect(addr).unwrap();
-    write!(socket, "PUT /file?path={path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: 100\r\n\r\nx").unwrap();
+    write!(socket, "PUT /file?path={path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {KEY}\r\nContent-Length: 1000000\r\n\r\nx").unwrap();
     socket
 }
 
@@ -756,7 +756,7 @@ fn busy_and_full_hosts_answer_before_reading_the_body() {
             .send()
             .unwrap()
     };
-    // Four uploads in flight take every slot: the fifth is told to retry.
+    // Four large uploads take every slot: the fifth is told to retry, however small.
     let mut held: Vec<_> = (0..4)
         .map(|i| held_upload(s.addr(), &format!("held{i}")))
         .collect();
@@ -815,6 +815,29 @@ fn busy_and_full_hosts_answer_before_reading_the_body() {
     let response = String::from_utf8_lossy(&response[..n]);
     assert!(response.starts_with("HTTP/1.1 507"), "{response}");
     assert!(!host.path().join("huge").exists());
+}
+
+/// Uploads in flight leave their unused slots to small files.
+#[test]
+fn small_uploads_run_beside_large_ones() {
+    let host = tempdir().unwrap();
+    let s = Server::start_with(host.path(), true, &[("JALANTOL_UPLOAD_IDLE_SECS", "30")]);
+    let _held: Vec<_> = (0..3)
+        .map(|i| held_upload(s.addr(), &format!("held{i}")))
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    let url = format!("{}/file", s.1);
+    let put = |path: &str, len: usize| {
+        client()
+            .put(format!("{url}?path={path}"))
+            .bearer_auth(KEY)
+            .body(vec![b'x'; len])
+            .send()
+            .unwrap()
+            .status()
+    };
+    assert_eq!(put("small", 4), 201);
+    assert_eq!(put("large", 300 * 1024), 201);
 }
 
 /// Ctrl+C (SIGINT) stops the host cleanly: it exits with success and removes

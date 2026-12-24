@@ -8,6 +8,13 @@ Release notes for each tagged version. Older releases are described on the
 0.8.3 was tagged but never released: its build stopped on a test that only
 failed on Linux. Everything it had is in 0.8.4.
 
+### Faster and safer transfers
+
+- Sending many small files to a host is faster: up to 32 at once instead of 4,
+  when the host is also 0.8.4 or later.
+- The browser now checks uploads of any size against their SHA-256.
+- The Drive dashboard uses one set of text sizes.
+
 ### Shares that run unattended
 
 - `jalantol service install FOLDER` runs a share as a systemd user service

@@ -47,8 +47,11 @@ pub fn shown(path: &Path) -> String {
 
 /// Advertised on every response so newer clients can use optional protocol
 /// features while older peers keep working.
-pub const FEATURES: &str = "tree,range,resume,delta";
-const MAX_UPLOADS: usize = 4;
+pub const FEATURES: &str = "tree,range,resume,delta,small";
+/// Upload slots. A small file takes one; anything else takes `LARGE_SLOTS`, so
+/// four large uploads or 32 small ones can run at once.
+const UPLOAD_SLOTS: u32 = 32;
+const LARGE_SLOTS: u32 = 8;
 /// Downloads of files up to this size get a digest even when it is not cached.
 const HASH_ON_DEMAND: u64 = 1 << 30;
 const CHUNK_LISTS: usize = 8;
@@ -142,7 +145,7 @@ pub async fn serve(
         host,
         scans: Arc::new(Semaphore::new(1)),
         archives: Arc::new(Semaphore::new(2)),
-        uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
+        uploads: Arc::new(Semaphore::new(UPLOAD_SLOTS as usize)),
         locks: LockMap::default(),
         chunks: Default::default(),
         idle: Duration::from_secs(idle),
@@ -894,8 +897,18 @@ async fn upload(
     body: Body,
 ) -> Result<StatusCode, Failure> {
     writable(&s)?;
-    let _permit = s.uploads.clone().try_acquire_owned().map_err(|_| BUSY)?;
     let size = declared(&headers)?;
+    // A resumable part is one piece of a large file, however short it is.
+    let slots = if q.offset.is_none() && size < crate::files::SMALL {
+        1
+    } else {
+        LARGE_SLOTS
+    };
+    let _permit = s
+        .uploads
+        .clone()
+        .try_acquire_many_owned(slots)
+        .map_err(|_| BUSY)?;
     let mut incoming = Incoming::new(body, s.idle);
     if let Some(offset) = q.offset {
         let hash = q.hash.clone().ok_or(INVALID)?;
@@ -1035,7 +1048,11 @@ async fn delta(
     body: Body,
 ) -> Result<StatusCode, Failure> {
     writable(&s)?;
-    let _permit = s.uploads.clone().try_acquire_owned().map_err(|_| BUSY)?;
+    let _permit = s
+        .uploads
+        .clone()
+        .try_acquire_many_owned(LARGE_SLOTS)
+        .map_err(|_| BUSY)?;
     let bad = (StatusCode::BAD_REQUEST, "Invalid delta");
     let (Some(hash), Some(old), Some(size)) = (q.hash.clone(), q.old.clone(), q.size) else {
         return Err(bad);

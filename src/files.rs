@@ -26,6 +26,9 @@ pub struct Entry {
     pub hash: Option<String>,
 }
 
+/// Files below this size are transferred many at a time.
+pub const SMALL: u64 = 256 * 1024;
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Listing {
     #[serde(default)]

@@ -212,12 +212,11 @@ el('picker').onchange = event => {
   upload(selected, current);
 };
 
-// The host verifies uploads against this hash. Hashing reads the file twice, so
-// very large files are sent without one.
-const hashLimit = 2 * 1024 * 1024 * 1024;
+// The host verifies uploads against this hash. Hashing reads the file twice and
+// shows its progress; Cancel stops it.
 let stopHashing = null;
 function digest(file, progress) {
-  if (!globalThis.Worker || file.size > hashLimit) return Promise.resolve(null);
+  if (!globalThis.Worker) return Promise.resolve(null);
   return new Promise(resolve => {
     const worker = new Worker('/hash-worker.js');
     const finish = hash => { worker.terminate(); stopHashing = null; resolve(hash); };

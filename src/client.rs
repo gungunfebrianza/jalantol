@@ -28,7 +28,6 @@ const WORKERS: usize = 4;
 /// Small downloads spend their time waiting for the disk to flush, and flushes
 /// that overlap are committed together, so more of them run at once.
 const SMALL_WORKERS: usize = 32;
-const SMALL: u64 = 256 * 1024;
 /// Files at least this large are uploaded and downloaded resumably.
 const RESUME_MIN: u64 = 4 << 20;
 /// A transfer fails when no bytes arrive for this long.
@@ -153,6 +152,8 @@ struct Features {
     range: bool,
     resume: bool,
     delta: bool,
+    /// The host takes many small uploads at once.
+    small: bool,
 }
 
 impl Features {
@@ -163,6 +164,7 @@ impl Features {
             range: has("range"),
             resume: has("resume"),
             delta: has("delta"),
+            small: has("small"),
         }
     }
 }
@@ -1086,9 +1088,11 @@ impl Peer {
         let total: u64 = jobs.iter().map(|j| j.size).sum();
         let finished = AtomicUsize::new(0);
         let over = AtomicBool::new(false);
-        // Uploads stay at WORKERS: the host accepts only that many.
-        let (small, rest): (Vec<&Job>, Vec<&Job>) =
-            jobs.iter().partition(|j| !j.push && j.size < SMALL);
+        // An older host accepts only WORKERS uploads at once.
+        let many_uploads = jobs.iter().any(|j| j.push) && self.features().small;
+        let (small, rest): (Vec<&Job>, Vec<&Job>) = jobs
+            .iter()
+            .partition(|j| (!j.push || many_uploads) && j.size < files::SMALL);
         std::thread::scope(|outer| {
             // Ends the progress thread however the workers finish: a panic
             // in one must not leave this scope waiting for it forever.

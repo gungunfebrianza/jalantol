@@ -18,9 +18,14 @@
 
   --font: "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, monospace;
+  --text-xs: 12px;
   --text-sm: 13px;
   --text: 14px;
+  --text-md: 16px;
   --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --text-3xl: 32px;
   --title: 32px;
 
   --space-1: 4px;

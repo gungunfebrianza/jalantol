@@ -1,0 +1,30 @@
+name: Re-run jobs GitHub never started
+# A hosted runner is sometimes not available (macOS most often). The job then
+# fails without running a single step, so run it again, at most twice.
+on:
+  workflow_run:
+    workflows: [Test Jalantol, Release Jalantol]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --paginate \
+            -q '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          for job in $jobs; do
+            if gh api "repos/$REPO/check-runs/$job/annotations" -q '.[].message' |
+              grep -q 'was not acquired by Runner'; then
+              gh run rerun "$RUN" --repo "$REPO" --failed
+              exit 0
+            fi
+          done
