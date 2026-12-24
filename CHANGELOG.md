@@ -64,6 +64,17 @@ failed on Linux. Everything it had is in 0.8.4.
   `jalantol key save` on the client. A run with no stored key and nobody to
   type one says to run `jalantol key save`.
 
+### Google Drive backups
+
+- Two uploads that started at once could both create the same Drive folder,
+  splitting its files between two folders of one name. Folders are now
+  created one at a time.
+- `drive restore-drive` and `drive fetch-kit` read every copy of a folder, so
+  backups made by earlier versions come back whole. Before, they read one
+  copy and missed the files in the other.
+- `restore-drive --list` says that `--before DATE` restores the older
+  versions it leaves out, as well as a recovery kit.
+
 ### Other
 
 - The Linux ARM64 (DGX Spark) download now includes the desktop app. Its

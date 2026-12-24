@@ -34,7 +34,13 @@ struct Store {
 impl Store {
     fn record(&mut self, id: &str, m: &Value) {
         self.created += 1;
-        let at = format!("2026-01-01T00:00:00.{:06}Z", self.created);
+        // Fixed times keep tests repeatable; a documentation capture asks for
+        // real ones, so `restore-drive --before` can be shown with a real time.
+        let at = if std::env::var_os("JALANTOL_FIXTURE_REAL_TIME").is_some() {
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+        } else {
+            format!("2026-01-01T00:00:00.{:06}Z", self.created)
+        };
         self.meta.insert(
             id.to_owned(),
             json!({"name":m["name"],"parents":m["parents"],"mimeType":m["mimeType"],
@@ -1451,6 +1457,7 @@ fn dashboard_fixture() {
     println!("Test source {}", h.root.display());
     println!("Test restore {}", h.restore.display());
     println!("Test dashboard {url}");
+    println!("Test google {}", h.google.base());
     h.start();
     runtime().block_on(async {
         let _ = tokio::time::timeout(
@@ -2251,5 +2258,54 @@ fn companion_dashboard_launch_requires_a_fresh_single_use_local_approval() -> Re
     assert_eq!(login("null")?.status(), 401);
     assert!(login(&url)?.json::<Value>()?["session"].is_string());
     assert_eq!(login(&url)?.status(), 401);
+    Ok(())
+}
+
+#[test]
+fn parallel_uploads_make_each_folder_once() {
+    let (_tmp, h, _data) = fixture(false);
+    let ids: Vec<String> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| h.google.folder("Jalantol/studio/archive/Kerja").unwrap()))
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(
+        h.google
+            .find_folders("Jalantol/studio/archive/Kerja")
+            .unwrap(),
+        [ids[0].clone()]
+    );
+}
+
+#[test]
+fn restore_drive_reads_every_copy_of_a_folder() -> Result<()> {
+    // Agents before 0.8.4 could make a folder twice when two uploads began at
+    // once; each copy holds some of the files.
+    let (tmp, h, _data) = fixture(false);
+    fs::write(h.root.join("a.txt"), b"first copy")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let studio = h.google.find_folders("Jalantol/studio")?;
+    let parent = &studio[0];
+    let tag = hex::encode(Sha256::digest(format!("{parent}/archive")));
+    let copy = h.google.create_empty(
+        &json!({"id":h.google.id()?,"name":"archive","parents":[parent],
+        "mimeType":"application/vnd.google-apps.folder","appProperties":{"jt":tag}}),
+    )?;
+    let copy = copy["id"].as_str().unwrap().to_owned();
+    h.google.create_empty(&json!({"id":h.google.id()?,"name":"b.txt","parents":[copy],
+        "appProperties":{"jalantol":"plain-v1","length":"0","sha256":hex::encode(Sha256::digest(b""))}}))?;
+    assert_eq!(h.google.find_folders("Jalantol/studio/archive")?.len(), 2);
+    let list = rescue::list(&h.google, &pick("studio", None))?;
+    assert!(
+        list.contains("archive/a.txt") && list.contains("archive/b.txt"),
+        "{list}"
+    );
+    let out = tmp.path().join("both");
+    let report = rescue::restore_drive(&h.google, &pick("studio", None), &out, false, None)?;
+    assert!(report.contains("2 of 2 files"), "{report}");
+    assert_eq!(fs::read(out.join("archive/a.txt"))?, b"first copy");
     Ok(())
 }

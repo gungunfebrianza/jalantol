@@ -419,6 +419,7 @@ Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian
 - [Backup Google Drive dan restore setelah laptop hilang](docs/blog/2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md): keys, encrypted backups, nightly schedules, test restores, snapshot compare, recovery kits and restoring on a new laptop.
 - [Share DGX Spark yang selalu hidup dengan systemd](docs/blog/2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md): a fixed key, a systemd user service that survives reboots and logouts, and an hourly sync from Windows Task Scheduler with the key encrypted by DPAPI.
 - [Bagikan folder dalam dua klik](docs/blog/2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md): the desktop app for people who avoid terminals, opening a share on a phone, the tray and the lock.
+- [Selamat dari ransomware](docs/blog/2026-12-25-0230-blog-selamat-dari-ransomware-pulihkan-file-dari-google-drive.md): spot an attack in snapshot compare, restore the last clean snapshot from the dashboard or with `restore-drive --before`, prove the files with hashes, and the settings that keep the next attack harmless.
 - [Setup and recovery guide](docs/drive/README.md) for Google Drive (in English).
 
 Writing a post? Go through [the checklist](docs/blog/CHECKLIST.md) first: screenshots are not scanned for keys or addresses.

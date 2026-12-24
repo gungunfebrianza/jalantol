@@ -109,9 +109,12 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
         );
         top = format!("{top}/{d}");
     }
-    let start = google
-        .find_folder(&top)?
-        .with_context(|| format!("no {top} folder made by Jalantol in this Drive account"))?;
+    // Every copy of the folder: older agents could make one twice.
+    let starts = google.find_folders(&top)?;
+    ensure!(
+        !starts.is_empty(),
+        "no {top} folder made by Jalantol in this Drive account"
+    );
     let mut inv = Inventory {
         top,
         newest: BTreeMap::new(),
@@ -121,7 +124,9 @@ fn scan(google: &google::Google, pick: &Pick) -> Result<Inventory> {
     };
     // Objects named by `.jtref` markers, looked up once each.
     let mut targets: BTreeMap<String, Option<Value>> = BTreeMap::new();
-    let mut stack = vec![(start, pick.dest.unwrap_or_default().to_owned())];
+    let prefix = pick.dest.unwrap_or_default().to_owned();
+    let mut stack: Vec<(String, String)> =
+        starts.into_iter().map(|s| (s, prefix.clone())).collect();
     while let Some((folder, prefix)) = stack.pop() {
         for item in google.children(&folder)? {
             let name = item["name"].as_str().unwrap_or_default();
@@ -292,7 +297,7 @@ fn notes(inv: &Inventory, pick: &Pick) -> String {
     let mut out = String::new();
     if inv.older > 0 {
         out.push_str(&format!(
-            "\n{} older versions left on Drive: a recovery kit restores those",
+            "\n{} older versions left on Drive: --before DATE or a recovery kit restores those",
             inv.older
         ));
     }
@@ -477,27 +482,40 @@ fn fetch(
 
 /// The newest recovery kit each device keeps on Drive.
 pub fn kits(google: &google::Google) -> Result<Vec<Value>> {
-    let Some(folder) = google.find_folder(KITS)? else {
-        return Ok(vec![]);
-    };
-    let mut out = vec![];
-    for device in google.children(&folder)? {
-        let (Some(name), Some(id)) = (device["name"].as_str(), device["id"].as_str()) else {
-            continue;
-        };
-        if device["mimeType"] != FOLDER || validate_device(name).is_err() || !google::valid_id(id) {
-            continue;
-        }
-        if let Some(kit) = newest_kit(google, id)? {
-            out.push(json!({"device":name,"name":kit["name"],"at":kit["createdTime"],"size":kit["size"]}));
+    // A device's kits may be split over copies of its folder: keep the newest.
+    let mut newest: BTreeMap<String, Value> = BTreeMap::new();
+    for folder in google.find_folders(KITS)? {
+        for device in google.children(&folder)? {
+            let (Some(name), Some(id)) = (device["name"].as_str(), device["id"].as_str()) else {
+                continue;
+            };
+            if device["mimeType"] != FOLDER
+                || validate_device(name).is_err()
+                || !google::valid_id(id)
+            {
+                continue;
+            }
+            if let Some(kit) = newest_kit(google, &[id.to_owned()])?
+                && newest
+                    .get(name)
+                    .is_none_or(|k| k["createdTime"].as_str() < kit["createdTime"].as_str())
+            {
+                newest.insert(name.to_owned(), kit);
+            }
         }
     }
-    Ok(out)
+    Ok(newest
+        .into_iter()
+        .map(|(device, kit)| json!({"device":device,"name":kit["name"],"at":kit["createdTime"],"size":kit["size"]}))
+        .collect())
 }
 
-fn kit_objects(google: &google::Google, folder: &str) -> Result<Vec<Value>> {
-    let mut kits: Vec<Value> = google
-        .children(folder)?
+fn kit_objects(google: &google::Google, folders: &[String]) -> Result<Vec<Value>> {
+    let mut kits = vec![];
+    for folder in folders {
+        kits.extend(google.children(folder)?);
+    }
+    let mut kits: Vec<Value> = kits
         .into_iter()
         .filter(|k| {
             k["appProperties"]["jalantol"] == "kit-v1"
@@ -513,8 +531,8 @@ fn kit_objects(google: &google::Google, folder: &str) -> Result<Vec<Value>> {
     Ok(kits)
 }
 
-fn newest_kit(google: &google::Google, folder: &str) -> Result<Option<Value>> {
-    Ok(kit_objects(google, folder)?.into_iter().next())
+fn newest_kit(google: &google::Google, folders: &[String]) -> Result<Option<Value>> {
+    Ok(kit_objects(google, folders)?.into_iter().next())
 }
 
 /// `drive fetch-kit`: downloads a device's newest kit from Drive to `output`,
@@ -522,10 +540,12 @@ fn newest_kit(google: &google::Google, folder: &str) -> Result<Option<Value>> {
 pub fn fetch_kit(google: &google::Google, device: &str, output: &Path) -> Result<String> {
     validate_device(device)?;
     ensure!(!output.try_exists()?, "choose a new file name for the kit");
-    let folder = google
-        .find_folder(&format!("{KITS}/{device}"))?
-        .with_context(|| format!("no recovery kit of {device} on Drive. Turn on \"Keep a recovery kit on Drive\" on that device"))?;
-    let kit = newest_kit(google, &folder)?
+    let folders = google.find_folders(&format!("{KITS}/{device}"))?;
+    ensure!(
+        !folders.is_empty(),
+        "no recovery kit of {device} on Drive. Turn on \"Keep a recovery kit on Drive\" on that device"
+    );
+    let kit = newest_kit(google, &folders)?
         .with_context(|| format!("no recovery kit of {device} on Drive"))?;
     let id = kit["id"].as_str().unwrap_or_default();
     let size = number(&kit["size"]).context("kit size unknown")?;
@@ -607,7 +627,10 @@ impl Hub {
             number(&m["size"]) == Some(total),
             "Drive did not store the whole kit"
         );
-        for old in kit_objects(&self.google, &folder)?.iter().skip(2) {
+        for old in kit_objects(&self.google, std::slice::from_ref(&folder))?
+            .iter()
+            .skip(2)
+        {
             if old["appProperties"]["catalog"] == self.catalog_tag()?.as_str() {
                 self.google
                     .move_to_trash(old["id"].as_str().unwrap_or_default())?;

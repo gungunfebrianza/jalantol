@@ -24,6 +24,10 @@ pub struct Google {
     token: Mutex<(String, Instant)>,
     base: String,
     folders: Mutex<std::collections::HashMap<String, String>>,
+    /// Held while a folder missing from the cache is looked up and created, so
+    /// two upload workers never both create it: Drive allows two folders of
+    /// one name, and files split between them.
+    creating: Mutex<()>,
     /// Pre-generated file IDs, so most uploads skip the generateIds round trip.
     ids: Mutex<Vec<String>>,
 }
@@ -87,6 +91,7 @@ impl Google {
             token: Mutex::new((String::new(), Instant::now())),
             base: "https://www.googleapis.com".into(),
             folders: Mutex::default(),
+            creating: Mutex::default(),
             ids: Mutex::default(),
         })
     }
@@ -100,8 +105,15 @@ impl Google {
             token: Mutex::new(("test".into(), Instant::now() + Duration::from_secs(3600))),
             base,
             folders: Mutex::default(),
+            creating: Mutex::default(),
             ids: Mutex::default(),
         }
+    }
+    /// The fake Drive's address, so a documentation fixture can point the CLI
+    /// (JALANTOL_TEST_GOOGLE) at the same simulated Drive.
+    #[cfg(test)]
+    pub fn base(&self) -> &str {
+        &self.base
     }
     pub fn reconnect(&self, base: &std::path::Path, vault: &[u8; 32], account: &str) -> Result<()> {
         if self.creds.lock().unwrap().is_none() {
@@ -207,6 +219,12 @@ impl Google {
                 parent = id.clone();
                 continue;
             }
+            let _creating = self.creating.lock().unwrap();
+            // Another worker may have made it while this one waited.
+            if let Some(id) = self.folders.lock().unwrap().get(&tag) {
+                parent = id.clone();
+                continue;
+            }
             let q = format!(
                 "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
             );
@@ -238,25 +256,38 @@ impl Google {
         }
         Ok(parent)
     }
-    /// The folder `folder` made for `path`, without creating anything.
-    pub fn find_folder(&self, path: &str) -> Result<Option<String>> {
-        let mut parent = "root".to_string();
+    /// Every folder `folder` made for `path`, without creating anything.
+    /// Usually one; agents before 0.8.4 could make a folder twice when two
+    /// uploads started at once, and each copy holds some of the files.
+    pub fn find_folders(&self, path: &str) -> Result<Vec<String>> {
+        let mut parents = vec!["root".to_string()];
         for name in path.split('/') {
-            let tag = hex::encode(Sha256::digest(format!("{parent}/{name}")));
-            let q = format!(
-                "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
-            );
-            let v = self.json(self.http.get(self.url("files")).query(&[
-                ("q", &q[..]),
-                ("fields", "files(id)"),
-                ("spaces", "drive"),
-            ]))?;
-            match v["files"][0]["id"].as_str() {
-                Some(id) if valid_id(id) => parent = id.to_owned(),
-                _ => return Ok(None),
+            let mut next = vec![];
+            for parent in &parents {
+                // A folder's tag names the parent it was made in.
+                let tag = hex::encode(Sha256::digest(format!("{parent}/{name}")));
+                let q = format!(
+                    "'{parent}' in parents and trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has {{ key='jt' and value='{tag}' }}"
+                );
+                let v = self.json(self.http.get(self.url("files")).query(&[
+                    ("q", &q[..]),
+                    ("fields", "files(id)"),
+                    ("spaces", "drive"),
+                ]))?;
+                for f in v["files"].as_array().into_iter().flatten() {
+                    if let Some(id) = f["id"].as_str().filter(|id| valid_id(id))
+                        && !next.iter().any(|n| n == id)
+                    {
+                        next.push(id.to_owned());
+                    }
+                }
             }
+            if next.is_empty() {
+                return Ok(vec![]);
+            }
+            parents = next;
         }
-        Ok(Some(parent))
+        Ok(parents)
     }
     /// Everything directly inside a folder that is not in the Trash.
     pub fn children(&self, parent: &str) -> Result<Vec<Value>> {

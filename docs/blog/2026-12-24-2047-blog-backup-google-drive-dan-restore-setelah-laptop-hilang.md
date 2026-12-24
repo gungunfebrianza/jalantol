@@ -514,7 +514,7 @@ Hasilnya berbentuk ringkasan seperti `Restored and verified 12 of 12 files into 
 
 - File yang sudah kamu hapus di laptop tetap ikut kembali, karena salinannya masih ada di Drive.
 - Tanpa pilihan lain, hanya versi **terbaru** yang diambil. Ringkasan menyebutkan berapa versi lama yang tertinggal (`older versions left on Drive`).
-- Kena ransomware tanggal 20 dan file di laptop terlanjur ter-backup dalam keadaan teracak? Ambil kondisi sebelum hari itu: `--before 2026-12-20` (tengah malam waktu lokal), atau jam tertentu seperti `--before 2026-12-20T08:00:00+07:00`.
+- Kena ransomware tanggal 20 dan file di laptop terlanjur ter-backup dalam keadaan teracak? Ambil kondisi sebelum hari itu: `--before 2026-12-20` (tengah malam waktu lokal), atau jam tertentu seperti `--before 2026-12-20T08:00:00+07:00`. Langkah lengkapnya, dari mengenali serangan sampai membuktikan file yang kembali, ada di [Selamat dari ransomware](2026-12-25-0230-blog-selamat-dari-ransomware-pulihkan-file-dari-google-drive.md).
 - Koneksi putus di tengah jalan? Jalankan perintah yang sama dengan `--resume` ke folder yang sama. File yang sudah terverifikasi dilewati.
 - Kalau ada file yang gagal diperiksa, misalnya kuncinya salah atau objek di Drive berubah, semua file lain tetap dipulihkan dan file yang gagal disebutkan satu per satu di bawah `Failed:`.
 - File yang namanya diubah atau dipindah lewat website Google Drive ditandai `renamed or moved in Drive after upload` dan tidak dipulihkan dengan nama barunya. Recovery kit memulihkannya dengan path aslinya.
