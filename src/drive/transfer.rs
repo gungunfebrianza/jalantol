@@ -5,6 +5,15 @@ use std::io::{Read, Seek, SeekFrom};
 
 pub const CHUNK: u64 = 8 * 1024 * 1024;
 const OVERHEAD: u64 = 40;
+/// Objects up to this size go up in one multipart request: one round trip instead of three.
+pub const SMALL: u64 = 5 * 1024 * 1024;
+/// Frame format of new encrypted uploads. 1 = random nonces with stored partial
+/// frames, 2 = deterministic (SIV) nonces. Both decrypt the same way.
+pub const FORMAT: u8 = 2;
+
+fn legacy_format() -> u8 {
+    1
+}
 
 // Offline recovery uses the original Drive ID and the authenticated frame sizes.
 pub fn recover(
@@ -55,6 +64,21 @@ pub struct Job {
     pub retries: u32,
     pub modified: u64,
     pub created: i64,
+    /// Encrypted frame format, see `FORMAT`.
+    #[serde(default = "legacy_format")]
+    pub format: u8,
+    /// Status-change time (ctime / Windows ChangeTime) in ns when scanned; 0 if unknown.
+    #[serde(default)]
+    pub change: u64,
+    /// Volume and file index (or device and inode) when scanned; empty if unknown.
+    #[serde(default)]
+    pub file_id: String,
+    /// How often a corrupt or mismatched Drive copy was discarded and re-planned.
+    #[serde(default)]
+    pub quarantined: u32,
+    /// Claim generation; every update by the worker must still own it.
+    #[serde(skip)]
+    pub claim: i64,
 }
 pub fn fingerprint(key: &[u8; 32]) -> String {
     hex::encode(Sha256::digest(key))[..24].into()
@@ -77,8 +101,11 @@ impl Job {
     fn aad(&self, i: u64) -> String {
         format!("jalantol-v1/{}/{i}/{}", self.remote, self.size)
     }
+    fn deterministic(&self) -> bool {
+        self.encrypted && self.format >= 2
+    }
     fn secret<'a>(&self, h: &'a Hub) -> Result<&'a [u8; 32]> {
-        let key = h.backup.as_ref().context("backup key missing")?;
+        let key = h.backup.as_deref().context("backup key missing")?;
         ensure!(fingerprint(key) == self.fingerprint, "backup key changed");
         Ok(key)
     }
@@ -108,10 +135,12 @@ impl Job {
         h.dir.join(format!("{}-{i}.part", self.remote))
     }
     pub fn discard_parts(&self, h: &Hub) {
-        if self.encrypted && google::valid_id(&self.remote) {
+        if self.encrypted && !self.deterministic() && google::valid_id(&self.remote) {
             let base = self.done / CHUNK;
             for i in base.saturating_sub(8)..=base + 8 {
-                let _ = fs::remove_file(self.frame_path(h, i));
+                if fs::remove_file(self.frame_path(h, i)).is_ok() {
+                    h.temp_changed();
+                }
             }
         }
     }
@@ -134,8 +163,12 @@ impl Job {
             return Ok(plain);
         }
         let key = self.secret(h)?;
-        let path = self.frame_path(h, i);
         let aad = self.aad(i);
+        if self.deterministic() {
+            // Recomputing gives the same bytes, so nothing needs to be kept on disk.
+            return auth::seal_frame(key, &plain, &aad);
+        }
+        let path = self.frame_path(h, i);
         // Keep the exact ciphertext until Drive acknowledges this entire frame.
         if path.exists() {
             let stored = fs::read(path)?;
@@ -155,11 +188,14 @@ impl Job {
         tmp.write_all(&wire)?;
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(path)?;
+        h.temp_added(wire.len() as u64);
         Ok(wire)
     }
     pub fn read_back(&self, h: &Hub, output: impl Write) -> Result<String> {
-        self.download(&h.google, h.backup.as_ref(), output)
+        self.download(&h.google, h.backup.as_deref(), output)
     }
+    /// Streams the Drive object in range requests, so a stalled connection fails
+    /// after one bounded request instead of holding a lock for a day.
     pub fn download(
         &self,
         google: &google::Google,
@@ -175,21 +211,38 @@ impl Job {
         } else {
             None
         };
-        let mut stream = google.download(&self.remote)?;
+        let total = self.total();
+        let frames = total.div_ceil(CHUNK);
         let mut hash = Sha256::new();
         let mut wire = Sha256::new();
-        let mut bytes = Vec::with_capacity(self.total().min(CHUNK) as usize);
-        for i in 0..self.total().div_ceil(CHUNK) {
-            bytes.resize((self.total() - i * CHUNK).min(CHUNK) as usize, 0);
-            stream.read_exact(&mut bytes)?;
-            wire.update(&bytes);
-            if let Some(k) = key {
-                bytes = auth::unseal(k, &bytes, &self.aad(i))?
+        let mut bytes = Vec::with_capacity(total.min(CHUNK) as usize);
+        let mut span = 1u64;
+        let mut i = 0;
+        while i < frames {
+            let end = (i + span).min(frames);
+            let started = Instant::now();
+            let mut stream =
+                google.download_range(&self.remote, i * CHUNK, (end * CHUNK).min(total), total)?;
+            for index in i..end {
+                bytes.resize((total - index * CHUNK).min(CHUNK) as usize, 0);
+                stream.read_exact(&mut bytes)?;
+                wire.update(&bytes);
+                let plain = match key {
+                    Some(k) => auth::unseal(k, &bytes, &self.aad(index))?,
+                    None => std::mem::take(&mut bytes),
+                };
+                hash.update(&plain);
+                output.write_all(&plain)?;
             }
-            hash.update(&bytes);
-            output.write_all(&bytes)?;
+            ensure!(stream.read(&mut [0])? == 0, "extra data after download");
+            // Grow the range while it is quick, shrink it on a slow link.
+            span = if started.elapsed() < Duration::from_secs(20) {
+                (span * 2).min(16)
+            } else {
+                (span / 2).max(1)
+            };
+            i = end;
         }
-        ensure!(stream.read(&mut [0])? == 0, "extra data after download");
         ensure!(
             hex::encode(hash.finalize()) == self.hash,
             "download checksum failed"
@@ -202,40 +255,80 @@ impl Job {
             h.receipt(&ticket, next.saturating_sub(start).min(n), false)
         }
     }
+    /// Re-encrypts the local file and returns the digest Drive should report.
+    /// Only possible for deterministic frames; also proves the plaintext still matches.
+    fn local_wire(&self, h: &Hub) -> Result<String> {
+        ensure!(
+            self.deterministic(),
+            "random-nonce frames cannot be recomputed"
+        );
+        let mut file = scan::open_checked(&h.root, &self.path)?;
+        self.unchanged(&file)?;
+        let mut wire = Sha256::new();
+        let mut plain = Sha256::new();
+        for i in 0..self.total().div_ceil(CHUNK) {
+            wire.update(self.frame(h, &mut file, i, Some(&mut plain))?);
+        }
+        self.unchanged(&file)?;
+        ensure!(
+            hex::encode(plain.finalize()) == self.hash,
+            "source changed after upload"
+        );
+        Ok(hex::encode(wire.finalize()))
+    }
     fn finish(&mut self, h: &Hub, id: i64, m: Value, wire: Option<String>) -> Result<()> {
         ensure!(self.matches(&m), "Drive file size or identity mismatch");
         self.confirm_offset(h, self.total());
         let server = m["sha256Checksum"].as_str();
-        let expected = if !self.encrypted {
-            Some(self.hash.clone())
+        // A digest of the bytes we streamed is authoritative. A recomputed one is
+        // only a shortcut: if it disagrees, download and check the real object.
+        let (expected, streamed) = if !self.encrypted {
+            (Some(self.hash.clone()), true)
+        } else if wire.is_some() {
+            (wire, true)
+        } else if self.deterministic() && self.original_name.is_none() {
+            (self.local_wire(h).ok(), false)
         } else {
-            wire
+            (None, false)
         };
         let verified = match (server, expected) {
-            (Some(check), Some(local)) => {
-                ensure!(check == local, "Drive checksum mismatch");
-                local
-            }
+            (Some(check), Some(local)) if check == local => local,
+            (Some(_), Some(_)) if streamed => bail!("Drive checksum mismatch"),
             _ => self.read_back(h, std::io::sink())?,
         };
         self.discard_parts(h);
         self.done = self.total();
         self.checksum = verified;
         self.session.clear();
-        if self.encrypted {
+        if self.encrypted && !self.deterministic() {
             let _ = fs::remove_file(self.frame_path(h, (self.done - 1) / CHUNK));
+            h.temp_changed();
         }
-        h.db().execute(
-            "UPDATE jobs SET state='done',data=?,error='',finished=? WHERE id=?",
-            params![serde_json::to_string(&self)?, now(), id],
+        let mut db = h.db();
+        let tx = db.transaction()?;
+        ensure!(
+            tx.execute(
+                "UPDATE jobs SET state='done',data=?,error='',finished=? WHERE id=? AND state='uploading' AND gen=?",
+                params![serde_json::to_string(&self)?, now(), id, self.claim],
+            )? == 1,
+            "hold: Job changed while uploading"
+        );
+        // Mirror the object's last known Drive metadata for future scans.
+        tx.execute(
+            "INSERT OR REPLACE INTO remote_state VALUES(?,?,?)",
+            params![self.remote, m.to_string(), now()],
         )?;
+        tx.commit()?;
         Ok(())
     }
     fn checkpoint(&self, h: &Hub, id: i64) -> Result<()> {
-        h.db().execute(
-            "UPDATE jobs SET data=? WHERE id=?",
-            params![serde_json::to_string(&self)?, id],
-        )?;
+        ensure!(
+            h.db().execute(
+                "UPDATE jobs SET data=? WHERE id=? AND state='uploading' AND gen=?",
+                params![serde_json::to_string(&self)?, id, self.claim],
+            )? == 1,
+            "hold: Job changed while uploading"
+        );
         Ok(())
     }
     fn unchanged(&self, file: &fs::File) -> Result<()> {
@@ -244,7 +337,63 @@ impl Job {
             meta.len() == self.size && super::queue::modified(&meta) == self.modified,
             "source changed. Rescan to queue its current version"
         );
+        if !self.file_id.is_empty() {
+            ensure!(
+                scan::stamp(file)?.file_id == self.file_id,
+                "source changed. Rescan to queue its current version"
+            );
+        }
         Ok(())
+    }
+    /// Gives back a reservation left over from an attempt that never reached Drive.
+    fn release(&mut self, h: &Hub) {
+        if let Some((ticket, _, _)) = self.reservation.take() {
+            h.receipt(&ticket, 0, true);
+        }
+    }
+    fn upload_small(&mut self, h: &Hub, id: i64, file: &mut fs::File, body: &Value) -> Result<()> {
+        let total = self.total();
+        let mut plain = Sha256::new();
+        let bytes = {
+            let _slot = h.read_slot()?;
+            self.frame(h, file, 0, Some(&mut plain))?
+        };
+        ensure!(
+            hex::encode(plain.finalize()) == self.hash,
+            "source changed. Rescan to queue its current version"
+        );
+        let wire = hex::encode(Sha256::digest(&bytes));
+        self.release(h);
+        let ticket = h.permit(id, total, self.retries > 0)?;
+        if let Err(e) = self.unchanged(file) {
+            h.receipt(&ticket, 0, true);
+            return Err(e);
+        }
+        self.reservation = Some((ticket.clone(), 0, total));
+        if let Err(e) = self.checkpoint(h, id) {
+            self.reservation = None;
+            h.receipt(&ticket, 0, true);
+            return Err(e);
+        }
+        let started = Instant::now();
+        let result = h.google.upload_small(body, bytes);
+        h.runtime
+            .tuning
+            .lock()
+            .unwrap()
+            .report(result.is_err() || started.elapsed() > Duration::from_secs(5));
+        match result {
+            Ok(m) => {
+                self.unchanged(file)?;
+                self.finish(h, id, m, Some(wire))
+            }
+            Err(e) => {
+                // The ID was reserved before sending, so a lost response is found
+                // by the metadata probe on the next attempt instead of duplicated.
+                h.runtime.aimd.lock().unwrap().congested();
+                Err(e)
+            }
+        }
     }
     pub fn upload(&mut self, h: &Hub, id: i64) -> Result<()> {
         if self.encrypted {
@@ -293,10 +442,18 @@ impl Job {
         } else {
             name.into()
         };
-        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,"jalantol":if self.encrypted{"encrypted-v1"}else{"plain-v1"},"length":self.size.to_string()}});
+        let kind = match (self.encrypted, self.format) {
+            (false, _) => "plain-v1",
+            (true, 2..) => "encrypted-v2",
+            (true, _) => "encrypted-v1",
+        };
+        let body = json!({"id":self.remote,"name":name,"parents":[self.parent],"mimeType":"application/octet-stream","appProperties":{"catalog":h.catalog_tag()?,"jalantol":kind,"length":self.size.to_string()}});
         if total == 0 {
             let m = h.google.create_empty(&body)?;
             return self.finish(h, id, m, None);
+        }
+        if total <= SMALL && self.session.is_empty() && self.done == 0 {
+            return self.upload_small(h, id, &mut file, &body);
         }
         let mut session = String::new();
         if !self.session.is_empty() {
@@ -319,62 +476,87 @@ impl Job {
                 }
             }
         }
+        self.release(h);
         if session.is_empty() {
             session = h.google.begin(&body, total)?;
             self.session = hex::encode(auth::seal(&h.vault, session.as_bytes(), &self.remote)?);
             self.done = 0;
         }
         self.checkpoint(h, id)?;
-        let mut wire = (self.done == 0).then(Sha256::new);
+        let frames = total.div_ceil(CHUNK);
         let mut plain = Sha256::new();
-        if self.encrypted && self.done > 0 {
-            let remaining = (self.done / CHUNK) * self.payload();
-            std::io::copy(&mut (&mut file).take(remaining), &mut plain)?;
+        // Digest of the wire bytes from offset 0 up to `wire_at`.
+        let mut wire = None;
+        let mut wire_at = 0u64;
+        if self.done == 0 {
+            wire = Some(Sha256::new());
+        } else if self.deterministic() {
+            // Deterministic frames: recompute what Drive already holds, so the
+            // final checksum is still verified without downloading the object.
+            let mut w = Sha256::new();
+            for index in 0..self.done / CHUNK {
+                w.update(self.frame(h, &mut file, index, Some(&mut plain))?);
+            }
+            wire = Some(w);
+            wire_at = (self.done / CHUNK) * CHUNK;
+        } else if self.encrypted {
+            let prefix = (self.done / CHUNK) * self.payload();
+            std::io::copy(&mut (&mut file).take(prefix), &mut plain)?;
         }
         let mut hashed = self.done / CHUNK;
-        let mut width = 1u64;
         while self.done < total {
             self.unchanged(&file)?;
             let i = self.done / CHUNK;
             let start = (self.done % CHUNK) as usize;
             ensure!(
-                start == 0 || !self.encrypted || self.frame_path(h, i).exists(),
+                start == 0
+                    || !self.encrypted
+                    || self.deterministic()
+                    || self.frame_path(h, i).exists(),
                 "missing encrypted checkpoint"
             );
             let limits = h.limits(&h.prefs()?);
-            let end = (i + width.min(limits.1)).min(total.div_ceil(CHUNK));
+            let width = h.runtime.aimd.lock().unwrap().width(limits.1);
+            let end = (i + width).min(frames);
+            let n = (end * CHUNK).min(total) - self.done;
+            // Reserve budget and pacing before reading: no buffer waits on the limiter.
+            let ticket = h.permit(id, n, self.retries > 0)?;
+            let refund = |e: anyhow::Error| {
+                h.receipt(&ticket, 0, true);
+                e
+            };
             let reading = Instant::now();
-            let mut bytes = Vec::new();
+            let mut bytes = Vec::with_capacity(n as usize + start);
             {
-                let _slot = h.read_slot()?;
+                let _slot = h.read_slot().map_err(refund)?;
                 for index in i..end {
                     let digest = (self.encrypted && index >= hashed).then_some(&mut plain);
-                    let frame = self.frame(h, &mut file, index, digest)?;
-                    if bytes.is_empty() {
-                        bytes = frame;
-                        bytes
-                            .reserve(((end * CHUNK).min(total) - i * CHUNK) as usize - bytes.len());
-                    } else {
-                        bytes.extend_from_slice(&frame)
-                    }
+                    bytes.extend_from_slice(
+                        &self.frame(h, &mut file, index, digest).map_err(refund)?,
+                    );
                     hashed = hashed.max(index + 1);
                 }
             }
-            if self.encrypted && end == total.div_ceil(CHUNK) {
-                ensure!(
-                    hex::encode(plain.clone().finalize()) == self.hash,
-                    "source changed before final frame"
-                );
+            if self.encrypted && end == frames && hex::encode(plain.clone().finalize()) != self.hash
+            {
+                h.receipt(&ticket, 0, true);
+                bail!("source changed before final frame");
             }
-            if start > 0 {
-                bytes.drain(..start);
+            if let Some(w) = wire.as_mut() {
+                if wire_at + start as u64 == self.done {
+                    w.update(&bytes[..start]);
+                    wire_at = self.done;
+                } else if wire_at != self.done {
+                    wire = None;
+                }
             }
+            bytes.drain(..start);
             let disk_slow = reading.elapsed() > Duration::from_secs(2);
-            let n = bytes.len() as u64;
-            if let Some(d) = wire.as_mut() {
-                d.update(&bytes)
+            debug_assert_eq!(bytes.len() as u64, n);
+            if let Some(w) = wire.as_mut() {
+                w.update(&bytes);
+                wire_at = self.done + n;
             }
-            let ticket = h.permit(id, n, self.retries > 0)?;
             if let Err(e) = self.unchanged(&file) {
                 h.receipt(&ticket, 0, true);
                 return Err(e);
@@ -395,22 +577,25 @@ impl Job {
             if response.is_ok() {
                 self.confirm_offset(h, self.done + ack);
             }
+            let elapsed = started.elapsed();
             h.runtime
                 .tuning
                 .lock()
                 .unwrap()
-                .report(ack < n || disk_slow || started.elapsed() > Duration::from_secs(5));
-            width = if ack == n
-                && started.elapsed() < Duration::from_secs(2)
-                && h.runtime
-                    .congestion
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    < now()
+                .report(ack < n || disk_slow || elapsed > Duration::from_secs(5));
             {
-                (width * 2).min(8).min(limits.2.div_ceil(8))
-            } else {
-                (width / 2).max(1)
-            };
+                let mut aimd = h.runtime.aimd.lock().unwrap();
+                if ack == n
+                    && h.runtime
+                        .congestion
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        < now()
+                {
+                    aimd.success(elapsed, limits.1);
+                } else {
+                    aimd.congested();
+                }
+            }
             match response? {
                 Ack::Expired => {
                     self.discard_parts(h);
@@ -425,11 +610,14 @@ impl Job {
                         "retry: ambiguous Drive acknowledgement"
                     );
                     if next != self.done + n {
+                        // Drive kept less than we hashed. A recomputed digest replaces it later.
                         wire = None
                     }
-                    if self.encrypted {
+                    if self.encrypted && !self.deterministic() {
                         for index in i..next / CHUNK {
-                            let _ = fs::remove_file(self.frame_path(h, index));
+                            if fs::remove_file(self.frame_path(h, index)).is_ok() {
+                                h.temp_changed();
+                            }
                         }
                     }
                     self.done = next;
@@ -478,7 +666,12 @@ impl Hub {
         );
         files::commit(tmp, &dest, None)
     }
+    /// Queues a restore or verification. One worker runs them in order, so a burst
+    /// of requests never becomes a pile of threads blocked on the restore lock.
     pub fn restore(self: &Arc<Self>, id: i64, verify: bool) -> Result<()> {
+        self.restore_job(id, verify, false)
+    }
+    pub(super) fn restore_job(self: &Arc<Self>, id: i64, verify: bool, canary: bool) -> Result<()> {
         if !verify {
             catalog::space(&self.restore, self.version(id)?.size)?;
         }
@@ -496,28 +689,62 @@ impl Hub {
             )?;
             job
         };
-        let h = self.clone();
-        std::thread::spawn(move || {
-            let _guard = h.runtime.restore.write().unwrap();
-            let res = (|| -> Result<String> {
-                if verify {
-                    job.read_back(&h, std::io::sink())?;
-                    return Ok(format!(
-                        "Read-back verified {}",
-                        chrono::Local::now().format("%F %R")
-                    ));
+        let mut queue = self.runtime.restores.lock().unwrap();
+        if queue.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<RestoreRequest>();
+            let h = self.clone();
+            std::thread::spawn(move || {
+                while let Ok(r) = rx.recv() {
+                    h.run_restore(r);
                 }
-                let rel = format!("restore-{id}-{}/{}", now(), job.path);
-                h.materialize(&job, &rel)?;
-                Ok(format!("Restored to {rel}"))
-            })();
-            let message = res.unwrap_or_else(|err| format!("Restore failed: {err}"));
-            h.log(if verify { "verify" } else { "restore" }, &message);
-            let _ = h.db().execute(
-                "UPDATE jobs SET state='done',error=? WHERE id=?",
-                params![message, id],
-            );
-        });
+            });
+            *queue = Some(tx);
+        }
+        queue
+            .as_ref()
+            .unwrap()
+            .send(RestoreRequest {
+                id,
+                job,
+                verify,
+                canary,
+            })
+            .map_err(|_| anyhow::anyhow!("restore worker stopped"))?;
         Ok(())
+    }
+    fn run_restore(&self, r: RestoreRequest) {
+        let RestoreRequest {
+            id,
+            job,
+            verify,
+            canary,
+        } = r;
+        let _guard = self.runtime.restore.write().unwrap();
+        let res = (|| -> Result<String> {
+            if verify {
+                let wire = job.read_back(self, std::io::sink())?;
+                ensure!(wire == job.checksum, "Drive checksum mismatch");
+                return Ok(format!(
+                    "Read-back verified {}",
+                    chrono::Local::now().format("%F %R")
+                ));
+            }
+            let rel = format!("restore-{id}-{}/{}", now(), job.path);
+            self.materialize(&job, &rel)?;
+            Ok(format!("Restored to {rel}"))
+        })();
+        if canary {
+            // The health canary proves a real download and decryption end to end.
+            let proof = json!({"at":now(),"ok":res.is_ok(),"path":job.path,
+                "detail":res.as_ref().map_or_else(|e| e.to_string(), |m| m.clone())});
+            let _ = self.set("proven", &proof.to_string());
+        }
+        let message = res.unwrap_or_else(|err| format!("Restore failed: {err}"));
+        self.log(if verify { "verify" } else { "restore" }, &message);
+        let _ = self.db().execute(
+            "UPDATE jobs SET state='done',error=? WHERE id=?",
+            params![message, id],
+        );
+        self.changed();
     }
 }

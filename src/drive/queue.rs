@@ -44,24 +44,49 @@ fn next_run(rule: &str) -> Result<i64> {
     }
     bail!("no matching schedule")
 }
+/// Whether Windows runs on battery, read directly from the power manager.
+#[cfg(target_os = "windows")]
+fn on_battery() -> Option<bool> {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: GetSystemPowerStatus only writes the plain-data struct passed to it.
+    let status = unsafe {
+        let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        (GetSystemPowerStatus(&mut s) != 0).then_some(s)
+    }?;
+    // ACLineStatus: 0 offline, 1 online, 255 unknown.
+    match status.ACLineStatus {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+/// Metered state needs WinRT, so it comes from PowerShell, at most every five minutes.
+#[cfg(target_os = "windows")]
+fn metered() -> bool {
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    if let Some((at, v)) = *CACHE.lock().unwrap()
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return v;
+    }
+    use std::os::windows::process::CommandExt;
+    let script = r#"try {$c=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile().GetConnectionCost(); if ($c.Roaming -or $c.NetworkCostType -in 'Fixed','Variable') {'metered'}} catch {}"#;
+    let v = crate::drive::desktop::command("powershell.exe")
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("metered"));
+    *CACHE.lock().unwrap() = Some((Instant::now(), v));
+    v
+}
 fn power_hold(p: &Prefs) -> Option<&'static str> {
     #[cfg(target_os = "windows")]
-    if p.battery || p.metered {
-        use std::os::windows::process::CommandExt;
-        let script = r#"if ((Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).BatteryStatus -contains 1) {'battery'}
-        try {$c=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile().GetConnectionCost(); if ($c.Roaming -or $c.NetworkCostType -in 'Fixed','Variable') {'metered'}} catch {}"#;
-        if let Ok(out) = std::process::Command::new("powershell.exe")
-            .creation_flags(0x08000000)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if p.battery && s.contains("battery") {
-                return Some("On battery");
-            }
-            if p.metered && s.contains("metered") {
-                return Some("Metered connection");
-            }
+    {
+        if p.battery && on_battery() == Some(true) {
+            return Some("On battery");
+        }
+        if p.metered && metered() {
+            return Some("Metered connection");
         }
     }
     #[cfg(target_os = "macos")]
@@ -309,13 +334,9 @@ impl Hub {
                     )?,
                     "Previous snapshot changed"
                 );
-                tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS touched(path TEXT PRIMARY KEY); DELETE FROM touched;")?;
-                p.each(|j, _| {
-                    tx.execute("INSERT OR IGNORE INTO touched VALUES(?)", [j.path])?;
-                    Ok(())
-                })?;
-                tx.execute("INSERT INTO members SELECT ?,job FROM members JOIN jobs j ON j.id=job WHERE snap=? AND json_extract(j.data,'$.path') NOT IN (SELECT path FROM touched)",params![snap,base])?;
             }
+            let mut touched = std::collections::BTreeSet::new();
+            members::stage_begin(&tx)?;
             let mut added = 0u64;
             p.each(|job, known| {
                 let job_id = if let Some(id) = known {
@@ -342,10 +363,11 @@ impl Hub {
                     added += 1;
                     tx.last_insert_rowid()
                 };
-                tx.prepare_cached("INSERT INTO members VALUES(?,?)")?
-                    .execute(params![snap, job_id])?;
+                touched.insert(job.path.clone());
+                members::stage(&tx, job_id)?;
                 Ok(())
             })?;
+            members::seal(&tx, snap, p.base.map(|b| (b, &touched)))?;
             let files: u64 =
                 tx.query_row("SELECT count(*) FROM members WHERE snap=?", [snap], |r| {
                     r.get(0)
@@ -354,7 +376,7 @@ impl Hub {
             if added == 0 && !user && (files == 0 || (previous == Some(files) && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=(SELECT max(id) FROM snapshots WHERE source=? AND dest=? AND id<?) AND NOT EXISTS(SELECT job FROM members WHERE snap=? EXCEPT SELECT job FROM members WHERE snap=ready_snapshots.id))",
                 params![source,dest,snap,snap],|r|r.get::<_,bool>(0))?)) {
-                tx.execute("DELETE FROM members WHERE snap=?", [snap])?;
+                members::drop_snapshot(&tx, snap)?;
                 tx.execute("DELETE FROM snapshots WHERE id=?", [snap])?;
             } else {
                 tx.execute(
@@ -371,6 +393,7 @@ impl Hub {
             [source],
         )?;
         tx.commit()?;
+        self.wake_workers();
         if baper::channel(source)
             && let Some(t) = self.runtime.bridge.receipts.get()
         {
@@ -472,11 +495,20 @@ impl Hub {
         let db = self.db();
         let found=db.query_row("WITH ready AS MATERIALIZED (SELECT id,data,next FROM jobs WHERE state='queued' AND hold=0 AND next<=? AND NOT EXISTS(SELECT 1 FROM baper_gate g WHERE g.source=substr(json_extract(data,'$.path'),1,47) AND substr(json_extract(data,'$.path'),48,1)='/' AND g.dest=json_extract(data,'$.dest') AND g.mode!='') ORDER BY next,id LIMIT 64) SELECT id,data FROM ready ORDER BY (next<0) DESC, (json_extract(data,'$.created')<=?2) DESC, (json_extract(data,'$.size')<1048576) DESC,id LIMIT 1",params![now(),now()-60],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
         if let Some((id, data)) = found {
-            let job = serde_json::from_str(&data)?;
-            db.execute(
-                "UPDATE jobs SET state='uploading',error='' WHERE id=?",
-                [id],
-            )?;
+            let mut job: Job = serde_json::from_str(&data)?;
+            // Bump the generation: a worker still holding an older claim can no
+            // longer write this row, and two workers can never claim it at once.
+            job.claim = match db
+                .query_row(
+                    "UPDATE jobs SET state='uploading',error='',gen=gen+1 WHERE id=? AND state='queued' RETURNING gen",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+            {
+                Some(g) => g,
+                None => return Ok(None),
+            };
             return Ok(Some((id, job)));
         }
         Ok(None)
@@ -640,9 +672,74 @@ impl Hub {
         }
         Ok(ticket.into())
     }
+    /// Sleeps until woken by new work or a settings change, or until `limit`.
+    fn idle(&self, limit: Duration) {
+        let (lock, cv) = &self.runtime.work;
+        let seen = *lock.lock().unwrap();
+        let _ = cv
+            .wait_timeout_while(
+                lock.lock().unwrap(),
+                limit.clamp(Duration::from_millis(200), Duration::from_secs(30)),
+                |n| *n == seen,
+            )
+            .unwrap();
+    }
+    /// Time until the earliest queued job becomes due.
+    fn next_due(&self) -> Result<Duration> {
+        let next: Option<i64> = self.db().query_row(
+            "SELECT min(next) FROM jobs WHERE state='queued' AND hold=0",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(match next {
+            Some(t) if t > now() => Duration::from_secs((t - now()) as u64),
+            Some(_) => Duration::from_secs(2),
+            None => Duration::from_secs(30),
+        })
+    }
+    /// A small, recent, verified file for the monthly restore canary.
+    pub(super) fn canary_job(&self) -> Result<Option<i64>> {
+        Ok(self.db().query_row(
+            "SELECT id FROM jobs WHERE state='done' AND json_extract(data,'$.size')<=67108864 ORDER BY random() LIMIT 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        ).optional()?)
+    }
+    /// Stops new uploads, lets running ones reach a checkpoint, and leaves a
+    /// clean, checkpointed catalog behind.
+    pub fn shutdown(&self) {
+        self.runtime
+            .stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake_workers();
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let busy: i64 = self
+                .db()
+                .query_row(
+                    "SELECT count(*) FROM jobs WHERE state='uploading'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if busy == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        self.flush_log();
+        let _ = self.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
     pub fn work(&self) -> Result<bool> {
         let pref = self.prefs()?;
         if pref.paused || pref.drain || self.config("power")?.is_some_and(|s| !s.is_empty()) {
+            return Ok(false);
+        }
+        if self
+            .runtime
+            .stopping
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Ok(false);
         }
         let Some((id, mut j)) = self.claim()? else {
@@ -651,31 +748,76 @@ impl Hub {
         self.changed();
         if let Err(err) = j.upload(self, id) {
             let reason = err.to_string();
+            // A corrupt or foreign Drive copy is discarded and uploaded again,
+            // up to three times, instead of waiting for someone to notice.
+            let corrupt = reason.contains("Drive checksum mismatch")
+                || reason.contains("Drive file size or identity mismatch")
+                || reason.contains("download checksum failed");
+            if corrupt && j.quarantined < 3 && j.original_name.is_none() {
+                let managed = !j.remote.is_empty()
+                    && self.db().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM managed WHERE remote=?)",
+                        [&j.remote],
+                        |r| r.get::<_, bool>(0),
+                    )?;
+                if managed {
+                    let _ = self.google.move_to_trash(&j.remote);
+                }
+                j.discard_parts(self);
+                j.remote.clear();
+                j.session.clear();
+                j.done = 0;
+                j.checksum.clear();
+                j.quarantined += 1;
+                self.db().execute(
+                    "UPDATE jobs SET data=?,state='queued',error=?,next=? WHERE id=? AND state='uploading' AND gen=?",
+                    params![serde_json::to_string(&j)?, format!("Quarantined: {reason}"), now() + 60, id, j.claim],
+                )?;
+                self.log(
+                    "quarantine",
+                    &format!("Job {id} · {reason}. Uploading again."),
+                );
+                self.changed();
+                return Ok(true);
+            }
             let delay = if reason == "hold: Daily budget reached" {
                 300
             } else if reason.starts_with("hold:") {
                 5
-            } else if reason.starts_with("retry:") && j.retries < 8 {
+            } else if reason.starts_with("retry:") {
+                // Transient Drive errors never end in review: back off up to 30 minutes.
                 self.runtime
                     .congestion
                     .store(now() + 60, std::sync::atomic::Ordering::Relaxed);
-                j.retries += 1;
-                (1i64 << j.retries) + i64::from(auth::random::<1>()?[0] % 4)
+                self.runtime.aimd.lock().unwrap().congested();
+                j.retries = j.retries.saturating_add(1);
+                let backoff = (1i64 << j.retries.min(11)).min(1800);
+                let jitter = i64::from(auth::random::<1>()?[0] % 16);
+                google::retry_after(&reason).map_or(backoff, |after| after.max(backoff.min(60)))
+                    + jitter
             } else {
                 0
             };
             self.db().execute(
-                "UPDATE jobs SET data=?,state=?,error=?,next=? WHERE id=? AND state='uploading'",
+                "UPDATE jobs SET data=?,state=?,error=?,next=? WHERE id=? AND state='uploading' AND gen=?",
                 params![
                     serde_json::to_string(&j)?,
                     if delay > 0 { "queued" } else { "review" },
                     reason,
                     now() + delay,
-                    id
+                    id,
+                    j.claim
                 ],
             )?;
             self.log("upload", &format!("Job {id} · {reason}"));
         } else {
+            // The link works again: bring jobs that were backing off forward.
+            if j.retries == 0 {
+                self.db().execute(
+                    "UPDATE jobs SET next=min(next,?) WHERE state='queued' AND next>? AND error LIKE 'retry:%'",
+                    params![now() + 5, now() + 5],
+                )?;
+            }
             self.finish_repairs(id)?;
             if j.path.starts_with("Baper-")
                 && let Some(t) = self.runtime.bridge.receipts.get()
@@ -769,6 +911,13 @@ impl Hub {
     }
     pub fn start(self: &Arc<Self>) {
         let _ = self.set("power", "Checking device policy");
+        // Structure check in the background: destructive maintenance waits for it.
+        let h = self.clone();
+        thread::spawn(move || {
+            if let Err(e) = h.check_catalog(false) {
+                eprintln!("Catalog check: {e}");
+            }
+        });
         self.watch();
         desktop::monitor(self.clone());
         let h = self.clone();
@@ -809,13 +958,22 @@ impl Hub {
                         }
                     }
                     let p = h.prefs()?;
-                    if maintenance <= now() {
+                    if maintenance <= now()
+                        && !h
+                            .runtime
+                            .housekeeping_active
+                            .swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
                         maintenance = now() + 900;
                         let worker = h.clone();
                         thread::spawn(move || {
                             if let Err(e) = worker.housekeeping() {
                                 worker.log("maintenance", &e.to_string());
                             }
+                            worker
+                                .runtime
+                                .housekeeping_active
+                                .store(false, std::sync::atomic::Ordering::Release);
                         });
                     }
                     if p.paused || h.config("power")?.is_some_and(|s| !s.is_empty()) {
@@ -824,17 +982,28 @@ impl Hub {
                     if next_review <= now() {
                         next_review = now() + 3600;
                         let key = format!("{}:{}:{}", day(), p.archive_days, p.keep_models);
-                        if h.config("retention_day")?.as_ref() != Some(&key) {
+                        if h.config("retention_day")?.as_ref() != Some(&key)
+                            && !h
+                                .runtime
+                                .retention_active
+                                .swap(true, std::sync::atomic::Ordering::AcqRel)
+                        {
                             let agent = h.clone();
                             let rules = p.clone();
-                            thread::spawn(move || match agent.retention_review(&rules) {
-                                Ok((n, bytes)) => {
-                                    if n > 0 {
-                                        agent.log("retention",&format!("{n} local archive candidates ({bytes} bytes). Review in Storage. No files moved."));
+                            thread::spawn(move || {
+                                match agent.retention_review(&rules) {
+                                    Ok((n, bytes)) => {
+                                        if n > 0 {
+                                            agent.log("retention",&format!("{n} local archive candidates ({bytes} bytes). Review in Storage. No files moved."));
+                                        }
+                                        let _ = agent.set("retention_day", &key);
                                     }
-                                    let _ = agent.set("retention_day", &key);
+                                    Err(e) => agent.log("retention failed", &e.to_string()),
                                 }
-                                Err(e) => agent.log("retention failed", &e.to_string()),
+                                agent
+                                    .runtime
+                                    .retention_active
+                                    .store(false, std::sync::atomic::Ordering::Release);
                             });
                         }
                     }
@@ -856,9 +1025,10 @@ impl Hub {
                     if p.monthly {
                         let month = Local::now().format("%Y-%m").to_string();
                         if h.config("sample")?.as_ref() != Some(&month) {
-                            let id=h.db().query_row("SELECT id FROM jobs WHERE state='done' ORDER BY random() LIMIT 1",[],|r|r.get::<_,i64>(0)).optional()?;
-                            if let Some(id) = id {
-                                h.restore(id, true)?;
+                            // Health canary: once a month restore one small random file
+                            // end to end (download, decrypt, checksum, write) and record it.
+                            if let Some(id) = h.canary_job()? {
+                                h.restore_job(id, false, true)?;
                                 h.set("sample", &month)?;
                             }
                         }
@@ -868,6 +1038,7 @@ impl Hub {
                 if let Err(e) = result {
                     eprintln!("Schedule: {e}")
                 }
+                h.flush_log();
                 thread::park_timeout(Duration::from_secs(10));
             }
         });
@@ -875,6 +1046,12 @@ impl Hub {
             let h = self.clone();
             thread::spawn(move || {
                 loop {
+                    if h.runtime
+                        .stopping
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return;
+                    }
                     let limit = if h
                         .runtime
                         .congestion
@@ -886,7 +1063,7 @@ impl Hub {
                         h.prefs().map_or(1, |p| h.limits(&p).0)
                     };
                     if index >= limit {
-                        thread::sleep(Duration::from_secs(4));
+                        h.idle(Duration::from_secs(4));
                         continue;
                     }
                     match h.work() {
@@ -894,7 +1071,7 @@ impl Hub {
                         Ok(false) => {}
                         Err(e) => eprintln!("Queue: {e}"),
                     }
-                    thread::sleep(Duration::from_secs(2));
+                    h.idle(h.next_due().unwrap_or(Duration::from_secs(30)));
                 }
             });
         }

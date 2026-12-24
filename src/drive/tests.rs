@@ -12,7 +12,12 @@ use std::net::TcpListener;
 
 #[derive(Default)]
 struct Store {
+    /// Drive objects created. A retry must never raise it a second time.
     id: usize,
+    /// Next ID handed out by generateIds.
+    next: usize,
+    /// Requests that created or uploaded something, by kind.
+    calls: BTreeMap<&'static str, usize>,
     files: BTreeMap<String, Vec<u8>>,
     finished: BTreeMap<String, bool>,
     interrupt: bool,
@@ -45,8 +50,18 @@ async fn simulate(
         return Json(json!({"newStartPageToken":"next","changes":[]})).into_response();
     }
     if url.ends_with("generateIds") {
-        s.id += 1;
-        return Json(json!({"ids":[format!("item{}",s.id)]})).into_response();
+        let count = uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("count=")))
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(1);
+        let ids = (0..count)
+            .map(|_| {
+                s.next += 1;
+                format!("item{}", s.next)
+            })
+            .collect::<Vec<_>>();
+        return Json(json!({ "ids": ids })).into_response();
     }
     if url == "/drive/v3/files" {
         if method == Method::GET {
@@ -54,13 +69,59 @@ async fn simulate(
         }
         let m: Value = serde_json::from_slice(&body).unwrap();
         let key = m["id"].as_str().unwrap().to_owned();
+        if s.files.contains_key(&key) {
+            return StatusCode::CONFLICT.into_response();
+        }
+        s.id += 1;
         s.files.insert(key.clone(), vec![]);
         s.finished.insert(key.clone(), true);
         return metadata(&s, &key);
     }
+    if url == "/upload/drive/v3/files" && uri.query().is_some_and(|q| q.contains("multipart")) {
+        *s.calls.entry("multipart").or_default() += 1;
+        if s.expired || s.interrupt {
+            s.expired = false;
+            s.interrupt = false;
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let kind = headers["content-type"].to_str().unwrap();
+        let boundary = kind.split("boundary=").nth(1).unwrap();
+        let open = format!("--{boundary}\r\n");
+        let parts = body.to_vec();
+        let text_start = |from: usize, pat: &[u8]| {
+            parts[from..]
+                .windows(pat.len())
+                .position(|w| w == pat)
+                .map(|i| i + from)
+        };
+        // Part 1: JSON metadata. Part 2: the bytes, up to the closing boundary.
+        let meta_at = text_start(0, b"\r\n\r\n").unwrap() + 4;
+        let second = text_start(meta_at, open.as_bytes()).unwrap();
+        let m: Value = serde_json::from_slice(&parts[meta_at..second - 2]).unwrap();
+        let data_at = text_start(second, b"\r\n\r\n").unwrap() + 4;
+        let close = format!("\r\n--{boundary}--");
+        let end = text_start(data_at, close.as_bytes()).unwrap();
+        let key = m["id"].as_str().unwrap().to_owned();
+        if s.finished.contains_key(&key) {
+            return StatusCode::CONFLICT.into_response();
+        }
+        s.id += 1;
+        s.tags.insert(key.clone(), m["appProperties"].clone());
+        s.files.insert(key.clone(), parts[data_at..end].to_vec());
+        s.finished.insert(key.clone(), true);
+        if s.lost {
+            s.lost = false;
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        return metadata(&s, &key);
+    }
     if url == "/upload/drive/v3/files" {
+        *s.calls.entry("resumable").or_default() += 1;
         let m: Value = serde_json::from_slice(&body).unwrap();
         let key = m["id"].as_str().unwrap().to_owned();
+        if !s.files.contains_key(&key) {
+            s.id += 1;
+        }
         s.tags.insert(key.clone(), m["appProperties"].clone());
         s.files.insert(key.clone(), vec![]);
         return (
@@ -128,10 +189,23 @@ async fn simulate(
         return Json(json!({"id":id,"trashed":true})).into_response();
     }
     if uri.query() == Some("alt=media") {
+        *s.calls.entry("download").or_default() += 1;
         if s.corrupt_download {
             return b"wrong".to_vec().into_response();
         }
-        return s.files[id].clone().into_response();
+        let bytes = &s.files[id];
+        if let Some(range) = headers.get("range") {
+            let (a, b) = range.to_str().unwrap()["bytes=".len()..]
+                .split_once('-')
+                .unwrap();
+            let (a, b) = (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap());
+            return (
+                StatusCode::PARTIAL_CONTENT,
+                bytes[a..=b.min(bytes.len() - 1)].to_vec(),
+            )
+                .into_response();
+        }
+        return bytes.clone().into_response();
     }
     metadata(&s, id)
 }
@@ -180,14 +254,15 @@ fn fixture(encrypted: bool) -> (tempfile::TempDir, Arc<Hub>, Data) {
     fs::create_dir(&restore).unwrap();
     let h = Arc::new(Hub {
         db: Mutex::new(catalog::open(&dir, &[8; 32]).unwrap()),
+        readers: catalog::Readers::new(&dir, &[8; 32]),
         google: google::Google::fake(base),
         account: Mutex::new(account()),
         root,
         restore,
         dir,
         device: "studio".into(),
-        vault: [8; 32],
-        backup: Some([9; 32]),
+        vault: zeroize::Zeroizing::new([8; 32]),
+        backup: Some(zeroize::Zeroizing::new([9; 32])),
         encrypted,
         peers: BTreeMap::new(),
         coordinator: None,
@@ -233,9 +308,14 @@ fn resume_after_partial_and_restore() -> Result<()> {
     h.work()?;
     let (state, j) = job(&h)?;
     assert_eq!(state, "done");
+    assert_eq!(j.format, transfer::FORMAT);
+    // Deterministic frames: the resumed upload was verified without downloading it.
+    assert_eq!(data.lock().unwrap().calls.get("download"), None);
     let mut out = Vec::new();
     j.read_back(&h, &mut out)?;
     assert_eq!(out, file);
+    // The object is fetched in byte ranges, never as one unbounded request.
+    assert!(data.lock().unwrap().calls["download"] >= 1);
     assert_eq!(h.accounting()?["pending"], 0);
     assert_eq!(h.accounting()?["ack"], j.total());
     let v = h.scan("", "archive", "once", false, "")?;
@@ -304,14 +384,215 @@ fn queue_limits_and_integrity() -> Result<()> {
     h.control(1, "cancel")?;
     h.scan("", "studio", "once", true, "")?;
     data.lock().unwrap().corrupt = true;
+    // A mismatched Drive copy is trashed and uploaded again, three times at most.
     h.work()?;
-    assert_eq!(job(&h)?.0, "review");
+    let (state, j) = job(&h)?;
+    assert_eq!(
+        (state.as_str(), j.quarantined, j.remote.as_str()),
+        ("queued", 1, "")
+    );
+    let first = data.lock().unwrap().trashed.clone();
+    assert_eq!(first.len(), 1);
+    for _ in 0..3 {
+        h.db()
+            .execute("UPDATE jobs SET next=0 WHERE state='queued'", [])?;
+        h.work()?;
+    }
+    let (state, j) = job(&h)?;
+    assert_eq!((state.as_str(), j.quarantined), ("review", 3));
+    assert_eq!(data.lock().unwrap().trashed.len(), 3);
+    data.lock().unwrap().corrupt = false;
     let mut p = h.prefs()?;
     p.budget = 1;
     h.set("prefs", &serde_json::to_string(&p)?)?;
     h.db().execute("UPDATE usage SET sent=999999999", [])?;
     assert!(h.reserve(2)?["hold"].is_string());
     assert_eq!(h.usage()?, 999999999);
+    Ok(())
+}
+#[test]
+fn deterministic_frames_are_reproducible_and_authenticated() -> Result<()> {
+    let key = [7u8; 32];
+    let a = auth::seal_frame(&key, b"same bytes", "jalantol-v1/x/0/10")?;
+    assert_eq!(
+        a,
+        auth::seal_frame(&key, b"same bytes", "jalantol-v1/x/0/10")?
+    );
+    assert_ne!(
+        a,
+        auth::seal_frame(&key, b"same bytes", "jalantol-v1/x/1/10")?
+    );
+    assert_ne!(
+        a,
+        auth::seal_frame(&key, b"other byte", "jalantol-v1/x/0/10")?
+    );
+    assert_ne!(
+        a,
+        auth::seal_frame(&[6u8; 32], b"same bytes", "jalantol-v1/x/0/10")?
+    );
+    // Same wire format as random-nonce frames: the old decoder opens it.
+    assert_eq!(auth::unseal(&key, &a, "jalantol-v1/x/0/10")?, b"same bytes");
+    assert!(auth::unseal(&key, &a, "jalantol-v1/x/1/10").is_err());
+    Ok(())
+}
+#[test]
+fn legacy_catalog_upgrades_in_place() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(schema::BASE)?;
+    let job = |path: &str| {
+        json!({"path":path,"dest":"archive","size":1,"hash":"h","encrypted":false,"fingerprint":"",
+            "remote":format!("r-{path}"),"parent":"folder","session":"","done":1,"checksum":"c","retries":0,
+            "modified":1,"created":1}).to_string()
+    };
+    for (id, path) in [(1, "a/one"), (2, "a/two"), (3, "b/three")] {
+        db.execute(
+            "INSERT INTO jobs(id,data,state,finished) VALUES(?,?,'done',1)",
+            params![id, job(path)],
+        )?;
+    }
+    db.execute_batch(
+        "INSERT INTO snapshots VALUES(1,1,'','archive'),(2,2,'','archive');
+         INSERT INTO members VALUES(1,1),(1,2),(1,3),(2,1),(2,2);
+         INSERT INTO pinned VALUES('r-a/one');",
+    )?;
+    schema::migrate(&db)?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    assert_eq!(version, schema::VERSION);
+    let count = |snap: i64| -> Result<i64> {
+        Ok(
+            db.query_row("SELECT count(*) FROM members WHERE snap=?", [snap], |r| {
+                r.get(0)
+            })?,
+        )
+    };
+    assert_eq!((count(1)?, count(2)?), (3, 2));
+    // Directory "a/" is identical in both snapshots, so its member set is stored once.
+    let sets: i64 = db.query_row("SELECT count(*) FROM member_sets", [], |r| r.get(0))?;
+    assert_eq!(sets, 2);
+    let roots: Vec<Option<String>> = db
+        .prepare("SELECT root FROM snapshots ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(
+        roots
+            .iter()
+            .all(|r| r.as_ref().is_some_and(|r| r.len() == 64))
+    );
+    assert_ne!(roots[0], roots[1]);
+    // Generated columns, the pin lease tag and the history index exist.
+    let path: String = db.query_row("SELECT j_path FROM jobs WHERE id=3", [], |r| r.get(0))?;
+    assert_eq!(path, "b/three");
+    let kit: String = db.query_row("SELECT kit FROM pinned", [], |r| r.get(0))?;
+    assert_eq!(kit, "legacy");
+    // Migrating again is a no-op, and a newer catalog is refused.
+    schema::migrate(&db)?;
+    assert_eq!(count(1)?, 3);
+    db.execute_batch(&format!("PRAGMA user_version={}", schema::VERSION + 1))?;
+    assert!(schema::migrate(&db).is_err());
+    Ok(())
+}
+#[test]
+fn unchanged_directories_share_membership() -> Result<()> {
+    let (_dir, h, _) = fixture(false);
+    fs::create_dir_all(h.root.join("a"))?;
+    fs::create_dir_all(h.root.join("b"))?;
+    fs::write(h.root.join("a/one.txt"), "one")?;
+    fs::write(h.root.join("a/two.txt"), "two")?;
+    fs::write(h.root.join("b/three.txt"), "three")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    fs::write(h.root.join("b/three.txt"), "three, edited")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let db = h.db();
+    let snaps: Vec<i64> = db
+        .prepare("SELECT id FROM snapshots ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(snaps.len(), 2);
+    let count = |snap: i64| -> Result<i64> {
+        Ok(
+            db.query_row("SELECT count(*) FROM members WHERE snap=?", [snap], |r| {
+                r.get(0)
+            })?,
+        )
+    };
+    assert_eq!((count(snaps[0])?, count(snaps[1])?), (3, 3));
+    let sets: i64 = db.query_row("SELECT count(*) FROM member_sets", [], |r| r.get(0))?;
+    assert_eq!(sets, 3, "a/ shared, b/ stored twice");
+    let ready: i64 = db.query_row("SELECT count(*) FROM ready_snapshots", [], |r| r.get(0))?;
+    assert_eq!(ready, 2);
+    Ok(())
+}
+#[test]
+fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
+    let (_dir, h, _) = fixture(false);
+    fs::write(h.root.join("kept.txt"), "kept")?;
+    fs::write(h.root.join("gone.txt"), "gone")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let id = |path: &str| -> Result<i64> {
+        Ok(h.db()
+            .query_row("SELECT id FROM jobs WHERE j_path=?", [path], |r| r.get(0))?)
+    };
+    for path in ["kept.txt", "gone.txt"] {
+        let job = id(path)?;
+        let j = h.version(job)?;
+        h.db().execute(
+            "INSERT INTO archiving VALUES(?,?,?,?,?)",
+            params![job, j.path, j.size as i64, j.modified as i64, now()],
+        )?;
+    }
+    // Crash after the move of gone.txt but before the catalog recorded it.
+    fs::remove_file(h.root.join("gone.txt"))?;
+    h.init()?;
+    let archived = |path: &str| -> Result<bool> {
+        let job = id(path)?;
+        Ok(h.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM archived WHERE job=?)",
+            [job],
+            |r| r.get(0),
+        )?)
+    };
+    assert!(archived("gone.txt")?);
+    assert!(!archived("kept.txt")?);
+    assert!(h.root.join("kept.txt").exists());
+    let left: i64 = h
+        .db()
+        .query_row("SELECT count(*) FROM archiving", [], |r| r.get(0))?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+#[test]
+fn secrets_never_reach_helper_processes() {
+    for name in [
+        "JALANTOL_BACKUP_KEY",
+        "JALANTOL_VAULT_KEY",
+        "JALANTOL_RECOVERY_KEY",
+        "JALANTOL_PAIR_KEY_STUDIO",
+    ] {
+        assert!(auth::secret_name(name), "{name}");
+    }
+    assert!(!auth::secret_name("JALANTOL_HOME"));
+    assert!(!auth::secret_name("PATH"));
+}
+#[test]
+fn catalog_checks_gate_destructive_work_and_backups_verify() -> Result<()> {
+    let (_dir, h, _) = fixture(false);
+    fs::write(h.root.join("one.txt"), "one")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    h.require_integrity()?;
+    h.set("integrity", &json!({"ok":false}).to_string())?;
+    assert!(h.require_integrity().is_err());
+    h.check_catalog(true)?;
+    h.require_integrity()?;
+    let file = h.backup_catalog()?.expect("first backup");
+    let copy = catalog::sealed_db(&file, &h.vault)?;
+    let n: i64 = copy.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
+    assert_eq!(n, 1);
+    // Nothing new since: no second copy within the hour.
+    assert!(h.backup_catalog()?.is_none());
     Ok(())
 }
 #[test]
@@ -391,11 +672,11 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
     let key = "a".repeat(64);
     let a = Arc::get_mut(&mut satellite).unwrap();
     a.coordinator = Some(url1.clone());
-    a.pair = Some(key.clone());
+    a.pair = Some(key.clone().into());
     let c = Arc::get_mut(&mut coordinator).unwrap();
     c.device = "master".into();
     c.peers.insert("studio".into(), url2.clone());
-    c.runtime.keys.insert("studio".into(), key);
+    c.runtime.keys.insert("studio".into(), key.into());
     let local = coordinator.clone();
     let agent = satellite.clone();
     let rt = runtime();
@@ -658,7 +939,7 @@ fn catalog_roundtrip_and_snapshot_restore() -> Result<()> {
         &kit,
         &dest,
         &key,
-        h.backup.as_ref(),
+        h.backup.as_deref(),
         &h.google,
         Some(1),
         None,
@@ -763,10 +1044,10 @@ fn live_drive_round_trip() -> Result<()> {
     let (_tmp, mut h, _) = fixture(true);
     let agent = Arc::get_mut(&mut h).unwrap();
     let base = data_path()?;
-    agent.google = google::Google::new(auth::Credentials::load(&base, &auth::vault(false)?)?)?;
+    agent.google = google::Google::new(auth::Credentials::load(&base, &*auth::vault(false)?)?)?;
     agent.account = Mutex::new(agent.google.account()?);
     agent.device = format!("test-{}", hex::encode(auth::random::<5>()?));
-    agent.backup = Some(auth::random()?);
+    agent.backup = Some(auth::random::<32>()?.into());
     agent.db().execute("DELETE FROM meta", [])?;
     h.init()?;
     h.reconcile()?;
@@ -802,7 +1083,9 @@ fn encrypts_and_migrates_catalog() -> Result<()> {
         "sensitive file path"
     );
     drop(db);
-    assert!(legacy.exists());
+    // The plaintext original is moved aside, never left under its old name.
+    assert!(!legacy.exists());
+    assert!(tmp.path().join("catalog.sqlite3.migrated").exists());
     let bytes = fs::read(tmp.path().join("catalog.jtdb"))?;
     assert!(!String::from_utf8_lossy(&bytes).contains("sensitive file path"));
     assert!(catalog::open(tmp.path(), &[1; 32]).is_err());
@@ -953,7 +1236,8 @@ fn retention_gc_is_reviewed_and_protects_references() -> Result<()> {
     h.db().execute("UPDATE retired SET at=0", [])?;
     let preview = review("review_cleanup")?;
     assert_eq!(preview["plan"]["objects"][0]["remote"], old, "{preview}");
-    h.db().execute("INSERT INTO pinned VALUES(?)", [&old])?;
+    h.db()
+        .execute("INSERT INTO pinned(remote) VALUES(?)", [&old])?;
     apply("apply_cleanup", &preview["token"])?;
     assert!(data.lock().unwrap().trashed.is_empty());
     h.db().execute("DELETE FROM pinned", [])?;
@@ -1003,10 +1287,10 @@ fn mutual_tls_authenticates_pinned_devices_and_enforces_grants() -> Result<()> {
     co.device = "master".into();
     co.peers.insert("studio".into(), host.clone());
     co.runtime.tls = Some(peer_tls::Identity::load(&a, &["studio".into()])?);
-    co.runtime.keys.insert("studio".into(), key.clone());
+    co.runtime.keys.insert("studio".into(), key.clone().into());
     let satellite = Arc::get_mut(&mut s).unwrap();
     satellite.coordinator = Some(back);
-    satellite.pair = Some(key.clone());
+    satellite.pair = Some(key.clone().into());
     satellite.runtime.tls = Some(peer_tls::Identity::load(&b, &["coordinator".into()])?);
     satellite.runtime.grants = Some("browse".into());
     let rt = runtime();
@@ -1250,7 +1534,7 @@ fn project_retention_requires_exact_inventory_protects_pins_and_never_trashes() 
     let preview = call("review_storage", &request)?;
     assert_eq!(preview["summary"]["versions"], 1);
     h.db().execute(
-        "INSERT INTO pinned SELECT json_extract(data,'$.remote') FROM jobs",
+        "INSERT INTO pinned(remote) SELECT json_extract(data,'$.remote') FROM jobs",
         [],
     )?;
     assert!(call("apply_storage", &preview).is_err());

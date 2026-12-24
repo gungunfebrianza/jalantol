@@ -74,15 +74,36 @@ impl Hub {
             }
             let dir = self.dir.join("baper");
             fs::create_dir_all(&dir)?;
+            let out = dir.join(format!("{source}.json"));
+            let mut receipt = json!({"version":1,"channel":source,"snap":snap,
+                "checked":now(),"finished":finished,"files":files});
+            // Rewrite only when the evidence changed, or as a ten-minute heartbeat.
+            // An unchanged receipt also does not wake every dashboard.
+            let previous = fs::read(&out)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            let same = previous.as_ref().is_some_and(|p| {
+                let mut p = p.clone();
+                p["checked"] = receipt["checked"].clone();
+                p == receipt
+            });
+            let fresh = previous
+                .as_ref()
+                .and_then(|p| p["checked"].as_i64())
+                .is_some_and(|t| now() - t < 600);
+            if same && fresh {
+                continue;
+            }
+            if same {
+                receipt["checked"] = json!(now());
+            }
             let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-            serde_json::to_writer(
-                &mut temp,
-                &json!({"version":1,"channel":source,"snap":snap,
-                "checked":now(),"finished":finished,"files":files}),
-            )?;
+            serde_json::to_writer(&mut temp, &receipt)?;
             temp.flush()?;
-            temp.persist(dir.join(format!("{source}.json")))?;
-            self.changed();
+            catalog::persist_durable(temp, &out)?;
+            if !same {
+                self.changed();
+            }
         }
         Ok(())
     }

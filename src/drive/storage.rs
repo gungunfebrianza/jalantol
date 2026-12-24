@@ -58,7 +58,11 @@ impl Hub {
                 continue;
             }
             if v["agent"].is_string() || !self.peers.is_empty() || self.coordinator.is_some() {
-                db.execute("INSERT OR IGNORE INTO pinned VALUES(?)", [&j.remote])?;
+                // A peer may copy this object: keep it for 30 days after the last lookup.
+                db.execute(
+                    "INSERT INTO pinned VALUES(?,NULL,?) ON CONFLICT(remote) DO UPDATE SET expires=max(coalesce(expires,0),excluded.expires) WHERE kit IS NULL",
+                    params![j.remote, now() + 30 * 86400],
+                )?;
             }
             let name = j
                 .original_name
@@ -204,20 +208,21 @@ impl Hub {
 
     pub(super) fn inventory(&self, after: i64) -> Result<Value> {
         // Keyset pagination keeps the dashboard's working set bounded.
-        let db = self.db();
-        let mut q=db.prepare("SELECT id,data,finished,EXISTS(SELECT 1 FROM archived WHERE job=j.id),
-            NOT EXISTS(SELECT 1 FROM jobs k WHERE json_extract(k.data,'$.path')=json_extract(j.data,'$.path') AND k.id>j.id AND k.state!='cancelled')
+        let db = self.reader()?;
+        let mut q=db.prepare_cached("SELECT id,data,finished,EXISTS(SELECT 1 FROM archived WHERE job=j.id),
+            NOT EXISTS(SELECT 1 FROM jobs k WHERE k.j_path=j.j_path AND k.id>j.id AND k.state!='cancelled')
             FROM jobs j WHERE id>? AND state='done'
             AND NOT EXISTS(SELECT 1 FROM invalid WHERE job=j.id)
-            AND NOT EXISTS(SELECT 1 FROM jobs n WHERE json_extract(n.data,'$.path')=json_extract(j.data,'$.path')
-            AND json_extract(n.data,'$.dest')=json_extract(j.data,'$.dest') AND n.state IN ('done','restoring') AND n.id>j.id)
+            AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.j_path=j.j_path
+            AND n.j_dest=j.j_dest AND n.state IN ('done','restoring') AND n.id>j.id)
             ORDER BY id LIMIT 400")?;
         let mut rows = q.query([after])?;
         let mut out = vec![];
         while let Some(r) = rows.next()? {
             let j: Job = serde_json::from_str(&r.get::<_, String>(1)?)?;
             let archived = r.get::<_, bool>(3)?;
-            out.push(json!({"id":r.get::<_,i64>(0)?,"path":j.path,"size":j.size,"modified":j.modified/1_000_000_000,
+            let id = r.get::<_, i64>(0)?;
+            out.push(json!({"id":id,"key":format!("{}:{id}", self.device),"path":j.path,"size":j.size,"modified":j.modified/1_000_000_000,
                 "dest":j.dest,"hash":j.hash,"remote":j.remote,"finished":r.get::<_,i64>(2)?,"archived":archived,
                 "alias":j.original_name.is_some(),"encrypted":j.encrypted,"latest":r.get::<_,bool>(4)?}));
         }
@@ -277,31 +282,72 @@ impl Hub {
             "Keep Baper recovery folders and model shards intact"
         );
         if model(&j.path) {
-            let mut after = 0;
+            // Only this folder's rows are read, through the (dest, folder) index,
+            // instead of paging through the whole catalog.
+            let dir = j.path.rfind('/').map_or("", |i| &j.path[..=i]);
+            let db = self.reader()?;
+            let mut q = db.prepare_cached(
+                "SELECT j.id,j.data FROM jobs j WHERE j.j_dest=? AND j.j_dir=? AND j.state='done'
+                 AND NOT EXISTS(SELECT 1 FROM invalid WHERE job=j.id)
+                 AND NOT EXISTS(SELECT 1 FROM archived WHERE job=j.id)
+                 AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.j_path=j.j_path AND n.j_dest=j.j_dest
+                   AND n.state IN ('done','restoring') AND n.id>j.id)",
+            )?;
+            let mut rows = q.query(params![j.dest, dir])?;
             let mut newer = 0;
-            let folder = std::path::Path::new(&j.path).parent();
-            // Re-evaluate against the full catalog even if the dashboard has a stale or partial page.
-            while newer < p.keep_models {
-                let page = self.inventory(after)?;
-                let entries = page["items"].as_array().unwrap();
-                for item in entries {
-                    after = item["id"].as_i64().unwrap();
-                    let path = item["path"].as_str().unwrap();
-                    if item["dest"] == j.dest
-                        && model(path)
-                        && !protected(path)
-                        && item["archived"] == false
-                        && std::path::Path::new(path).parent() == folder
-                        && (item["modified"].as_u64().unwrap(), after) > (seconds, id)
-                    {
-                        newer += 1;
-                    }
-                }
-                if entries.len() < 400 {
-                    break;
+            while let Some(r) = rows.next()? {
+                let other: i64 = r.get(0)?;
+                let k: Job = serde_json::from_str(&r.get::<_, String>(1)?)?;
+                if model(&k.path)
+                    && !protected(&k.path)
+                    && (k.modified / 1_000_000_000, other) > (seconds, id)
+                {
+                    newer += 1;
                 }
             }
             ensure!(newer >= p.keep_models, "Protected by checkpoint retention");
+        }
+        Ok(())
+    }
+    /// Settles archive moves interrupted by a crash: if the file is gone it was
+    /// moved, so record it; if it is still there the move never happened.
+    pub(super) fn finish_archiving(&self) -> Result<()> {
+        let pending = self
+            .db()
+            .prepare("SELECT job,path,size,modified FROM archiving")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (job, path, size, modified) in pending {
+            let present = scan::open_checked(&self.root, &path)
+                .ok()
+                .and_then(|f| f.metadata().ok())
+                .is_some_and(|m| m.len() as i64 == size && queue::modified(&m) as i64 == modified);
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            if !present {
+                tx.execute(
+                    "INSERT OR REPLACE INTO archived(job,at) VALUES(?,?)",
+                    params![job, now()],
+                )?;
+            }
+            tx.execute("DELETE FROM archiving WHERE job=?", [job])?;
+            tx.commit()?;
+            drop(db);
+            self.log(
+                "archive",
+                &if present {
+                    format!("Interrupted archive of {path} not applied; file kept")
+                } else {
+                    format!("Interrupted archive of {path} completed")
+                },
+            );
         }
         Ok(())
     }
@@ -351,6 +397,7 @@ impl Hub {
             *self.runtime.archive.lock().unwrap() = Some((id, token.clone(), Instant::now()));
             return Ok(json!({"token":token,"path":j.path,"size":j.size,"hash":j.hash}));
         }
+        self.require_integrity()?;
         let (approved, token, when) = self
             .runtime
             .archive
@@ -371,14 +418,47 @@ impl Hub {
             "Drive readback failed"
         );
         let path = self.local_file(id, &j)?;
-        #[cfg(not(test))]
-        trash::delete(&path)?;
-        #[cfg(test)]
-        fs::rename(&path, self.restore.join(format!("mock-trash-{id}")))?;
+        // Journal first: a crash between the move and the catalog update is
+        // reconciled at the next start instead of leaving the file unaccounted.
         self.db().execute(
-            "INSERT OR REPLACE INTO archived(job,at) VALUES(?,?)",
-            params![id, now()],
+            "INSERT OR REPLACE INTO archiving VALUES(?,?,?,?,?)",
+            params![id, j.path, j.size as i64, j.modified as i64, now()],
         )?;
+        // Last look right before the move: same size, time and identity as verified.
+        let unchanged = (|| -> Result<()> {
+            let f = scan::open_checked(&self.root, &j.path)?;
+            let st = scan::stamp(&f)?;
+            ensure!(
+                st.size == j.size
+                    && st.modified == j.modified
+                    && (j.file_id.is_empty() || st.file_id.is_empty() || st.file_id == j.file_id)
+                    && same_file::Handle::from_file(f)? == same_file::Handle::from_path(&path)?,
+                "Local file changed. Back up again first"
+            );
+            Ok(())
+        })();
+        let moved = unchanged.and_then(|_| {
+            #[cfg(not(test))]
+            trash::delete(&path)?;
+            #[cfg(test)]
+            fs::rename(&path, self.restore.join(format!("mock-trash-{id}")))?;
+            Ok(())
+        });
+        if let Err(e) = moved {
+            self.db()
+                .execute("DELETE FROM archiving WHERE job=?", [id])?;
+            return Err(e);
+        }
+        {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO archived(job,at) VALUES(?,?)",
+                params![id, now()],
+            )?;
+            tx.execute("DELETE FROM archiving WHERE job=?", [id])?;
+            tx.commit()?;
+        }
         self.log(
             "archived",
             &format!("Version {id} verified and moved to local trash"),

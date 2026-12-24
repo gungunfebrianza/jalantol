@@ -10,11 +10,19 @@ pub(super) struct Bridge {
     pub dashboard: Mutex<Option<(String, Instant)>>,
     pub scheduler: std::sync::OnceLock<std::thread::Thread>,
     pub receipts: std::sync::OnceLock<std::thread::Thread>,
-    pub downloads: std::sync::OnceLock<tokio::sync::Semaphore>,
-    pub secret: std::sync::OnceLock<String>,
+    pub downloads: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub secret: std::sync::OnceLock<zeroize::Zeroizing<String>>,
     approval: Mutex<Option<retention::Approval>>,
     recovery: Mutex<BTreeMap<String, Recovery>>,
     account: Mutex<Option<(Instant, &'static str)>>,
+}
+
+/// Removes the published bridge capability file when the agent stops.
+pub(super) struct Published(pub PathBuf);
+impl Drop for Published {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 struct Recovery {
@@ -153,9 +161,9 @@ impl Hub {
         self.runtime
             .bridge
             .secret
-            .set(secret)
+            .set(zeroize::Zeroizing::new(secret))
             .map_err(|_| anyhow::anyhow!("Bridge already running"))?;
-        tmp.persist(self.dir.join("baper-agent.json"))?;
+        catalog::persist_durable(tmp, &self.dir.join("baper-agent.json"))?;
         Ok(())
     }
     fn drive_health(&self, force: bool) -> &'static str {
@@ -445,6 +453,12 @@ impl Hub {
             .extend(stats.as_object().unwrap().clone());
         result["snapshot"] = json!(snap);
         result["scan_error"] = json!(scan_error);
+        drop(db);
+        // Age and outcome of the last end-to-end restore (health canary).
+        result["proven"] = self
+            .config("proven")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
         Ok(result)
     }
 }

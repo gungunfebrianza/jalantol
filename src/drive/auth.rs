@@ -15,6 +15,35 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+/// Key material taken out of the process environment by `capture_env`.
+static CAPTURED: std::sync::OnceLock<std::collections::BTreeMap<String, Zeroizing<String>>> =
+    std::sync::OnceLock::new();
+
+pub(super) fn secret_name(name: &str) -> bool {
+    name.starts_with("JALANTOL_") && (name.ends_with("_KEY") || name.contains("_KEY_"))
+}
+
+/// Moves every `JALANTOL_*_KEY*` variable into process memory and removes it from
+/// the environment, so no child process (PowerShell, nvidia-smi, a browser) inherits it.
+pub fn capture_env() {
+    CAPTURED.get_or_init(|| {
+        let mut keys = std::collections::BTreeMap::new();
+        for (name, value) in std::env::vars_os() {
+            let Some(name) = name.to_str().filter(|n| secret_name(n)).map(String::from) else {
+                continue;
+            };
+            if let Ok(v) = value.into_string() {
+                keys.insert(name.clone(), Zeroizing::new(v));
+            }
+            // SAFETY: called at the start of `drive::run`, before this process
+            // starts any thread that could read the environment concurrently.
+            unsafe { std::env::remove_var(&name) };
+        }
+        keys
+    });
+}
 
 pub fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];
@@ -22,30 +51,59 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-pub fn env_key(name: &str) -> Result<Option<[u8; 32]>> {
+fn parse_key(name: &str, text: &str) -> Result<Zeroizing<[u8; 32]>> {
+    // Recovery codes are printed in dash-separated groups. Accept either form.
+    let clean = Zeroizing::new(
+        text.chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect::<String>(),
+    );
+    let bytes = Zeroizing::new(hex::decode(clean.as_str())?);
+    let mut key = Zeroizing::new([0u8; 32]);
+    ensure!(bytes.len() == 32, "{name} must be 64 hex characters");
+    key.copy_from_slice(&bytes);
+    Ok(key)
+}
+
+pub fn env_key(name: &str) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    if let Some(keys) = CAPTURED.get() {
+        return keys.get(name).map(|v| parse_key(name, v)).transpose();
+    }
     match std::env::var(name) {
-        Ok(s) => {
-            Ok(Some(hex::decode(s.trim())?.try_into().map_err(|_| {
-                anyhow::anyhow!("{name} must be 64 hex characters")
-            })?))
-        }
+        Ok(s) => Ok(Some(parse_key(name, &Zeroizing::new(s))?)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
-pub fn vault(create: bool) -> Result<[u8; 32]> {
+/// Groups a key as XXXX-XXXX-... for writing down.
+pub fn recovery_code(key: &[u8; 32]) -> Zeroizing<String> {
+    let hex = Zeroizing::new(hex::encode(key));
+    Zeroizing::new(
+        hex.as_bytes()
+            .chunks(8)
+            .map(|c| std::str::from_utf8(c).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("-"),
+    )
+}
+
+pub fn vault(create: bool) -> Result<Zeroizing<[u8; 32]>> {
     if let Some(key) = env_key("JALANTOL_VAULT_KEY")? {
         return Ok(key);
     }
     let entry = keyring::Entry::new("jalantol-drive", "vault-v1")?;
-    match entry.get_password() {
-        Ok(s) => hex::decode(s)?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("invalid vault key")),
+    match entry.get_password().map(Zeroizing::new) {
+        Ok(s) => parse_key("vault key", &s),
         Err(keyring::Error::NoEntry) if create => {
-            let key = random()?;
-            entry.set_password(&hex::encode(key))?;
+            let key = Zeroizing::new(random::<32>()?);
+            entry.set_password(&Zeroizing::new(hex::encode(*key)))?;
+            // The OS keyring can be lost with a profile reset. This code is the
+            // only other way to reopen this computer's catalog and sign-in.
+            eprintln!(
+                "\nVault recovery code (shown once; store it offline):\n  {}\nIf this computer's keyring is reset, set JALANTOL_VAULT_KEY to this code.\n",
+                recovery_code(&key).as_str()
+            );
             Ok(key)
         }
         Err(e) => Err(e)
@@ -71,6 +129,43 @@ pub fn seal(key: &[u8; 32], data: &[u8], aad: &str) -> Result<Vec<u8>> {
     );
     Ok(out)
 }
+/// Deterministic authenticated encryption for backup frames (format 2).
+///
+/// SIV construction: the 192-bit nonce is a PRF (HMAC-SHA256 under a key derived
+/// from the backup key) of the associated data and the plaintext. Equal frames of
+/// the same object and position therefore encrypt to equal bytes, so an
+/// interrupted upload can be recomputed instead of stored, and the uploaded
+/// object's checksum can be verified locally after a resume. The AAD binds the
+/// Drive file ID and frame index, so equality never leaks across objects or
+/// positions. The output is a normal `seal` record: `unseal` decrypts it.
+pub fn seal_frame(key: &[u8; 32], data: &[u8], aad: &str) -> Result<Vec<u8>> {
+    use hmac::{Hmac, Mac};
+    let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(key)
+        .map_err(|_| anyhow::anyhow!("bad key length"))?;
+    derive.update(b"jalantol/frame-nonce/v2");
+    let mut nonce_key = Zeroizing::new([0u8; 32]);
+    nonce_key.copy_from_slice(&derive.finalize().into_bytes());
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&nonce_key[..])
+        .map_err(|_| anyhow::anyhow!("bad key length"))?;
+    mac.update(&(aad.len() as u64).to_be_bytes());
+    mac.update(aad.as_bytes());
+    mac.update(data);
+    let tag = mac.finalize().into_bytes();
+    let nonce = &tag[..24];
+    let mut out = nonce.to_vec();
+    out.extend(
+        XChaCha20Poly1305::new(key.into())
+            .encrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: data,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("encryption failed"))?,
+    );
+    Ok(out)
+}
 pub fn unseal(key: &[u8; 32], data: &[u8], aad: &str) -> Result<Vec<u8>> {
     ensure!(data.len() >= 40, "truncated encrypted record");
     XChaCha20Poly1305::new(key.into())
@@ -84,7 +179,7 @@ pub fn unseal(key: &[u8; 32], data: &[u8], aad: &str) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("wrong key or damaged encrypted record"))
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Zeroize, ZeroizeOnDrop)]
 pub struct Credentials {
     client_id: String,
     client_secret: String,
@@ -130,11 +225,26 @@ impl Credentials {
             .into())
     }
     pub fn load(path: &Path, key: &[u8; 32]) -> Result<Self> {
-        Ok(serde_json::from_slice(&unseal(
+        let plain = Zeroizing::new(unseal(
             key,
             &fs::read(path.join("oauth.bin")).context("run jalantol drive login first")?,
             "oauth",
-        )?)?)
+        )?);
+        Ok(serde_json::from_slice(&plain)?)
+    }
+    /// Invalidates the refresh token at Google. An already invalid token counts as revoked.
+    pub fn revoke(&self) -> Result<()> {
+        let response = http()?
+            .post("https://oauth2.googleapis.com/revoke")
+            .form(&[("token", self.refresh_token.as_str())])
+            .send()
+            .map_err(super::google::io_error)?;
+        ensure!(
+            response.status().is_success() || response.status().as_u16() == 400,
+            "Google revocation failed ({})",
+            response.status()
+        );
+        Ok(())
     }
 }
 
@@ -147,7 +257,7 @@ pub fn login(path: &Path, json: Option<&Path>, no_browser: bool) -> Result<()> {
     let file: Value = if let Some(json) = json {
         serde_json::from_slice(&fs::read(json)?)?
     } else if path.join("oauth.bin").is_file() {
-        let saved = Credentials::load(path, &vault(false)?)?;
+        let saved = Credentials::load(path, &*vault(false)?)?;
         serde_json::json!({"installed":{"client_id":saved.client_id,"client_secret":saved.client_secret}})
     } else {
         serde_json::from_str(DESKTOP.context("Choose your Google Desktop OAuth client JSON")?)?
@@ -242,9 +352,9 @@ pub fn login(path: &Path, json: Option<&Path>, no_browser: bool) -> Result<()> {
         };
         let dest = path.join("oauth.bin");
         let mut temp = crate::files::stage(&dest)?;
-        temp.write_all(&seal(&key, &serde_json::to_vec(&credentials)?, "oauth")?)?;
-        temp.as_file().sync_all()?;
-        temp.persist(dest)?;
+        let plain = Zeroizing::new(serde_json::to_vec(&credentials)?);
+        temp.write_all(&seal(&key, &plain, "oauth")?)?;
+        super::catalog::persist_durable(temp, &dest)?;
         println!("Drive connected. Start the dashboard with jalantol drive run --help.");
         return Ok(());
     }

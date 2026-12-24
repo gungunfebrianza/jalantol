@@ -1,16 +1,30 @@
 use super::*;
 use std::process::Command;
 
-fn command(name: &str) -> Command {
+/// Every helper process starts here: no console window, and no secret from
+/// this process's environment (they are removed at startup; this is the backstop).
+pub(super) fn command(name: &str) -> Command {
+    let mut c = Command::new(name);
+    for (k, _) in std::env::vars_os() {
+        if k.to_str().is_some_and(auth::secret_name) {
+            c.env_remove(k);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut c = Command::new(name);
         c.creation_flags(0x08000000);
-        c
     }
-    #[cfg(not(windows))]
-    Command::new(name)
+    c
+}
+/// Reaps a dialog process in the background so it never lingers as a zombie.
+#[cfg(feature = "tray")]
+fn reap(child: std::io::Result<std::process::Child>) {
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 pub fn gpu_busy(limit: u8) -> bool {
     limit > 0
@@ -166,11 +180,11 @@ pub fn tray(
                 else if e.id==key.id(){
                     // The key stays in process until explicitly displayed on the local desktop.
                     #[cfg(windows)]
-                    {let _=command("powershell.exe").env("JT_SHOW",&owner).args(["-NoProfile","-Command","Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show($env:JT_SHOW,'Jalantol owner key (Ctrl+C to copy dialog)')"]).spawn();}
+                    {reap(command("powershell.exe").env("JT_SHOW",&*owner).args(["-NoProfile","-Command","Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show($env:JT_SHOW,'Jalantol owner key (Ctrl+C to copy dialog)')"]).spawn());}
                     #[cfg(target_os="macos")]
-                    {let _=command("osascript").env("JT_SHOW",&owner).args(["-e",r#"display dialog "Jalantol owner key" default answer (system attribute "JT_SHOW")"#]).spawn();}
+                    {reap(command("osascript").env("JT_SHOW",&*owner).args(["-e",r#"display dialog "Jalantol owner key" default answer (system attribute "JT_SHOW")"#]).spawn());}
                     #[cfg(target_os="linux")]
-                    {use std::process::Stdio;if let Ok(mut child)=command("zenity").args(["--text-info","--title=Jalantol owner key"]).stdin(Stdio::piped()).spawn() && let Some(mut stdin)=child.stdin.take(){let _=stdin.write_all(owner.as_bytes());}}
+                    {use std::process::Stdio;if let Ok(mut child)=command("zenity").args(["--text-info","--title=Jalantol owner key"]).stdin(Stdio::piped()).spawn(){if let Some(mut stdin)=child.stdin.take(){let _=stdin.write_all(owner.as_bytes());}reap(Ok(child));}}
                 }
                 else if let Ok(mut p)=h.prefs(){
                     if e.id==quiet.id(){p.quiet = !p.quiet;}

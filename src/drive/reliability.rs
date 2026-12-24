@@ -54,7 +54,29 @@ impl Hub {
             .store(p.idle_minutes * 60, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
+    /// Bytes of temporary files in the data directory. Measured at most every
+    /// few seconds; writers adjust the cached figure in between.
     pub(super) fn temp_usage(&self) -> Result<u64> {
+        let mut cache = self.runtime.temp.lock().unwrap();
+        if let Some((at, n)) = *cache
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return Ok(n);
+        }
+        let n = self.measure_temp()?;
+        *cache = Some((Instant::now(), n));
+        Ok(n)
+    }
+    pub(super) fn temp_added(&self, n: u64) {
+        if let Some((_, used)) = self.runtime.temp.lock().unwrap().as_mut() {
+            *used += n;
+        }
+    }
+    /// Forces the next `temp_usage` to measure again after files were removed.
+    pub(super) fn temp_changed(&self) {
+        *self.runtime.temp.lock().unwrap() = None;
+    }
+    fn measure_temp(&self) -> Result<u64> {
         let mut size = 0;
         for e in fs::read_dir(&self.dir)? {
             let e = e?;
@@ -71,10 +93,12 @@ impl Hub {
         Ok(size)
     }
     pub(super) fn collect(&self, p: &Prefs) -> Result<usize> {
-        let _scan = self
-            .scanning
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("Scan active"))?;
+        // Temporary files belong to a running scan. Skip them, but still compact the
+        // catalog, so a long scan never postpones scrub and repair indefinitely.
+        let Ok(_scan) = self.scanning.try_lock() else {
+            self.compact(p)?;
+            return Ok(0);
+        };
         let mut preview = self.preview.lock().unwrap();
         if preview
             .as_ref()
@@ -115,6 +139,13 @@ impl Hub {
                 removed += 1;
             }
         }
+        drop(preview);
+        drop(_frames);
+        self.temp_changed();
+        self.compact(p)?;
+        Ok(removed)
+    }
+    fn compact(&self, p: &Prefs) -> Result<()> {
         let mut db = self.db();
         // Reclaim superseded unpublished scans and abandoned cancellations without touching resumable data.
         db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS discard_scans(id INTEGER PRIMARY KEY); DELETE FROM discard_scans;")?;
@@ -124,22 +155,124 @@ impl Hub {
           AND NOT EXISTS(SELECT 1 FROM members JOIN jobs ON jobs.id=job WHERE snap=s.id AND state IN ('review','uploading','queued')) LIMIT 100",
           [now()-(p.stale_hours*3600) as i64])?;
         let tx = db.transaction()?;
+        let discard = tx
+            .prepare("SELECT id FROM discard_scans")?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for snap in discard {
+            members::drop_snapshot(&tx, snap)?;
+        }
         tx.execute_batch("
-          DELETE FROM members WHERE snap IN discard_scans; DELETE FROM unfinished WHERE snap IN discard_scans;
+          DELETE FROM unfinished WHERE snap IN discard_scans;
           DELETE FROM snap_summary WHERE snap IN discard_scans; DELETE FROM snapshots WHERE id IN discard_scans;
           DELETE FROM jobs WHERE state='cancelled' AND id<(SELECT max(id) FROM jobs) AND json_extract(data,'$.remote')=''
              AND id NOT IN (SELECT job FROM members) AND id NOT IN(SELECT replacement FROM repairs);
+          DELETE FROM pinned WHERE expires IS NOT NULL AND expires<CAST(strftime('%s','now') AS INTEGER);
+          DELETE FROM hash_cache WHERE checked<CAST(strftime('%s','now') AS INTEGER)-90*86400;
           ")?;
+        members::collect(&tx)?;
         tx.commit()?;
         db.execute("DELETE FROM events WHERE id IN (SELECT id FROM (SELECT id,sum(length(CAST(detail AS BLOB))+length(op)+64) OVER(ORDER BY id DESC) AS used FROM events) WHERE used>?)",[p.log_mb*MIB])?;
         db.execute_batch("DELETE FROM tickets WHERE day<date('now','-35 days'); DELETE FROM ledger WHERE day<date('now','-365 days'); DELETE FROM usage WHERE day<date('now','-365 days'); DELETE FROM quota WHERE day<date('now','-365 days'); PRAGMA wal_checkpoint(PASSIVE);")?;
-        Ok(removed)
+        Ok(())
+    }
+    /// Full catalog check: structure plus SQLCipher's per-page authentication.
+    /// Destructive maintenance refuses to run until the latest check passed.
+    pub(super) fn check_catalog(&self, full: bool) -> Result<()> {
+        let result = {
+            let db = self.reader()?;
+            catalog::integrity(&db, full)
+        };
+        let report = json!({"at":now(),"ok":result.is_ok(),"full":full,
+            "detail":result.as_ref().err().map(|e| e.to_string()).unwrap_or_default()});
+        self.set("integrity", &report.to_string())?;
+        if let Err(e) = &result {
+            self.set(
+                "health",
+                &format!("Catalog damaged: {e}. Restore a catalog backup."),
+            )?;
+            self.log("integrity", &e.to_string());
+        }
+        result
+    }
+    pub(super) fn require_integrity(&self) -> Result<()> {
+        if self.config("integrity")?.is_none() {
+            // No check yet since this catalog was created: run the quick one now.
+            self.check_catalog(false)?;
+        }
+        let report: Value = self
+            .config("integrity")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        ensure!(
+            report["ok"] == true,
+            "Catalog check pending or failed. Wait for the check or restore a catalog backup."
+        );
+        Ok(())
+    }
+    /// Keeps three rotating, verified, encrypted copies of the catalog next to it.
+    /// Taken from a read connection, so uploads keep running meanwhile.
+    pub(super) fn backup_catalog(&self) -> Result<Option<PathBuf>> {
+        let newest: i64 =
+            self.db()
+                .query_row("SELECT coalesce(max(id),0) FROM ready_snapshots", [], |r| {
+                    r.get(0)
+                })?;
+        let last = self
+            .config("catalog_backup")?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null);
+        if newest == 0
+            || (last["snap"].as_i64() == Some(newest))
+            || last["at"].as_i64().is_some_and(|t| now() - t < 3600)
+        {
+            return Ok(None);
+        }
+        let slot = (last["slot"].as_u64().unwrap_or(2) + 1) % 3;
+        let out = self.dir.join(format!("catalog.bak-{slot}.jtdb"));
+        let tmp = crate::files::stage(&out)?;
+        let dest = tmp
+            .path()
+            .to_str()
+            .context("non-UTF8 catalog path")?
+            .to_owned();
+        {
+            let db = self.readers.exporter()?;
+            db.execute(
+                "ATTACH DATABASE ? AS backup KEY ?",
+                params![dest, self.readers.key()],
+            )?;
+            let exported = db.query_row("SELECT sqlcipher_export('backup')", [], |_| Ok(()));
+            db.execute_batch("DETACH DATABASE backup")?;
+            exported?;
+        }
+        {
+            let copy = catalog::sealed_db(tmp.path(), &self.vault)?;
+            catalog::integrity(&copy, true)?;
+        }
+        catalog::persist_durable(tmp, &out)?;
+        self.set(
+            "catalog_backup",
+            &json!({"at":now(),"snap":newest,"slot":slot,"file":out.file_name().map(|n|n.to_string_lossy().to_string())}).to_string(),
+        )?;
+        Ok(Some(out))
     }
     pub(super) fn housekeeping(&self) -> Result<()> {
         let p = self.prefs()?;
         let n = self.collect(&p)?;
         if n > 0 {
             self.log("cleanup", &format!("{n} abandoned files removed"));
+        }
+        // Page authentication once a day; the catalog backup only after it passed.
+        if self.config("integrity_day")?.as_ref() != Some(&day()) {
+            self.check_catalog(true)?;
+            self.set("integrity_day", &day())?;
+        }
+        if let Some(file) = self.backup_catalog()? {
+            self.log(
+                "catalog backup",
+                &format!("Verified copy saved as {}", file.display()),
+            );
         }
         if p.paused || self.config("power")?.is_some_and(|v| !v.is_empty()) {
             return Ok(());
@@ -411,7 +544,7 @@ impl Hub {
             .collect();
         let mut q=db.prepare("SELECT id,data,finished FROM jobs j WHERE state='done' AND id NOT IN (SELECT job FROM archived)
             AND id NOT IN (SELECT job FROM invalid) AND id NOT IN(SELECT replacement FROM repairs)
-            AND json_extract(data,'$.remote') NOT IN(SELECT remote FROM pinned)
+            AND json_extract(data,'$.remote') NOT IN(SELECT remote FROM live_pins)
             AND (json_extract(data,'$.original_name') IS NOT NULL OR json_extract(data,'$.remote') IN (SELECT remote FROM managed))
             AND EXISTS(SELECT 1 FROM jobs n WHERE json_extract(n.data,'$.path')=json_extract(j.data,'$.path')
             AND json_extract(n.data,'$.dest')=json_extract(j.data,'$.dest') AND n.id>j.id AND n.state='done'
@@ -447,7 +580,7 @@ impl Hub {
     pub(super) fn prune(db: &Connection, plan: &Value) -> Result<()> {
         for s in plan["snapshots"].as_array().unwrap() {
             let id = s["id"].as_i64().unwrap();
-            db.execute("DELETE FROM members WHERE snap=?", [id])?;
+            members::drop_snapshot(db, id)?;
             db.execute("DELETE FROM snap_summary WHERE snap=?", [id])?;
             db.execute("DELETE FROM snapshots WHERE id=?", [id])?;
         }
@@ -468,11 +601,11 @@ impl Hub {
     }
     fn unreferenced(&self, remote: &str) -> Result<bool> {
         Ok(self.db().query_row("SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(data,'$.remote')=?1)
-        AND NOT EXISTS(SELECT 1 FROM pinned WHERE remote=?1) AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",[remote],|r|r.get(0))?)
+        AND NOT EXISTS(SELECT 1 FROM live_pins WHERE remote=?1) AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",[remote],|r|r.get(0))?)
     }
     fn cloud_plan(&self, apply: bool, approved: &Value) -> Result<Value> {
         let tag = self.catalog_tag()?;
-        let candidates=self.db().prepare("SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM pinned)
+        let candidates=self.db().prepare("SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
             AND NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(data,'$.remote')=r.remote) ORDER BY at,remote LIMIT 100")?
             .query_map([now()-86400],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut objects = Vec::new();
@@ -535,6 +668,9 @@ impl Hub {
         let op = v["op"].as_str().context("Missing operation")?;
         let (action, kind) = op.split_once('_').context("Unknown review")?;
         let apply = action == "apply";
+        if apply {
+            self.require_integrity()?;
+        }
         let approved = if apply {
             ensure!(
                 self.preview.lock().unwrap().is_none(),

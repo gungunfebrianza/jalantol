@@ -24,6 +24,38 @@ impl Tuning {
     }
 }
 
+/// One shared request-width controller for every upload worker.
+///
+/// Additive increase while PUTs finish under the target time, multiplicative
+/// decrease on a slow, partial, failed or throttled request. This settles at the
+/// largest width the link sustains instead of oscillating around a threshold.
+pub(super) struct Aimd {
+    window: f64,
+}
+impl Default for Aimd {
+    fn default() -> Self {
+        Self { window: 1.0 }
+    }
+}
+impl Aimd {
+    /// Target duration for one PUT. Faster grows the window, slower shrinks it.
+    pub const FAST: Duration = Duration::from_secs(5);
+    pub const SLOW: Duration = Duration::from_secs(8);
+    pub fn width(&self, max: u64) -> u64 {
+        (self.window.floor() as u64).clamp(1, max.max(1))
+    }
+    pub fn success(&mut self, elapsed: Duration, max: u64) {
+        if elapsed < Self::FAST {
+            self.window = (self.window + 1.0 / self.window.max(1.0)).min(max.max(1) as f64);
+        } else if elapsed > Self::SLOW {
+            self.window = (self.window / 2.0).max(1.0);
+        }
+    }
+    pub fn congested(&mut self) {
+        self.window = (self.window / 2.0).max(1.0);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Changes {
     pub paths: BTreeSet<String>,

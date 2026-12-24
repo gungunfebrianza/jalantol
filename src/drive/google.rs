@@ -24,6 +24,8 @@ pub struct Google {
     token: Mutex<(String, Instant)>,
     base: String,
     folders: Mutex<std::collections::HashMap<String, String>>,
+    /// Pre-generated file IDs, so most uploads skip the generateIds round trip.
+    ids: Mutex<Vec<String>>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -37,24 +39,41 @@ pub fn io_error(e: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("retry: {}", e.without_url())
 }
 
+/// Seconds a `retry:` error asks the scheduler to wait, from Drive's Retry-After.
+pub fn retry_after(reason: &str) -> Option<i64> {
+    reason
+        .split_once("[after=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(n, _)| n.parse().ok())
+}
+
 fn valid(res: Response) -> Result<Response> {
     let status = res.status();
     if status.is_success() {
         return Ok(res);
     }
+    let after = res
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| (1..=86400).contains(n))
+        .map(|n| format!(" [after={n}]"))
+        .unwrap_or_default();
     let v = res.json::<Value>().unwrap_or(Value::Null);
     let reason = v["error"]["errors"][0]["reason"]
         .as_str()
         .unwrap_or("unknown");
     match status.as_u16() {
-        429 | 500..=599 | 408 => bail!("retry: Drive HTTP {status} ({reason})"),
+        429 | 500..=599 | 408 => bail!("retry: Drive HTTP {status} ({reason}){after}"),
         403 if matches!(
             reason,
             "userRateLimitExceeded" | "rateLimitExceeded" | "backendError"
         ) =>
         {
-            bail!("retry: Drive rate limit")
+            bail!("retry: Drive rate limit{after}")
         }
+        409 => bail!("Drive HTTP 409 (exists)"),
         401 => bail!("Google authorization expired. Run drive login, then use Reconnect"),
         _ => bail!("Drive HTTP {status} ({reason})"),
     }
@@ -68,6 +87,7 @@ impl Google {
             token: Mutex::new((String::new(), Instant::now())),
             base: "https://www.googleapis.com".into(),
             folders: Mutex::default(),
+            ids: Mutex::default(),
         })
     }
     #[cfg(test)]
@@ -78,6 +98,7 @@ impl Google {
             token: Mutex::new(("test".into(), Instant::now() + Duration::from_secs(3600))),
             base,
             folders: Mutex::default(),
+            ids: Mutex::default(),
         }
     }
     pub fn reconnect(&self, base: &std::path::Path, vault: &[u8; 32], account: &str) -> Result<()> {
@@ -141,16 +162,26 @@ impl Google {
     pub fn forget_folders(&self) {
         self.folders.lock().unwrap().clear();
     }
+    /// A fresh Drive file ID. IDs are fetched 32 at a time and handed out in order.
     pub fn id(&self) -> Result<String> {
+        if let Some(id) = self.ids.lock().unwrap().pop() {
+            return Ok(id);
+        }
         let v = self.json(
             self.http
-                .get(self.url("files/generateIds?count=1&space=drive")),
+                .get(self.url("files/generateIds?count=32&space=drive")),
         )?;
-        Ok(v["ids"][0]
-            .as_str()
-            .filter(|s| valid_id(s))
+        let mut ids = v["ids"]
+            .as_array()
             .context("invalid Drive id")?
-            .into())
+            .iter()
+            .filter_map(|v| v.as_str().filter(|s| valid_id(s)).map(String::from))
+            .collect::<Vec<_>>();
+        ensure!(!ids.is_empty(), "invalid Drive id");
+        ids.reverse();
+        let first = ids.pop().unwrap();
+        self.ids.lock().unwrap().extend(ids);
+        Ok(first)
     }
     pub fn meta(&self, id: &str) -> Result<Option<Value>> {
         ensure!(valid_id(id), "invalid id");
@@ -166,11 +197,11 @@ impl Google {
         Ok(Some(v))
     }
     pub fn folder(&self, path: &str) -> Result<String> {
-        let mut cache = self.folders.lock().unwrap();
         let mut parent = "root".to_string();
         for name in path.split('/') {
             let tag = hex::encode(Sha256::digest(format!("{parent}/{name}")));
-            if let Some(id) = cache.get(&tag) {
+            // Never hold the cache lock across a network call.
+            if let Some(id) = self.folders.lock().unwrap().get(&tag) {
                 parent = id.clone();
                 continue;
             }
@@ -185,15 +216,22 @@ impl Google {
             let id = match v["files"][0]["id"].as_str() {
                 Some(id) => id.to_string(),
                 None => {
-                    let v=self.json(self.http.post(self.url("files")).json(&json!({"name":name,"parents":[parent],"mimeType":"application/vnd.google-apps.folder","appProperties":{"jt":tag}})))?;
-                    v["id"]
-                        .as_str()
-                        .context("folder creation failed")?
-                        .to_string()
+                    // Create with a pre-assigned ID: a retry after a lost response
+                    // hits 409 for the same folder instead of making a duplicate.
+                    let id = self.id()?;
+                    let body = json!({"id":id,"name":name,"parents":[parent],"mimeType":"application/vnd.google-apps.folder","appProperties":{"jt":tag}});
+                    match self.json(self.http.post(self.url("files")).json(&body)) {
+                        Ok(v) => v["id"]
+                            .as_str()
+                            .context("folder creation failed")?
+                            .to_string(),
+                        Err(e) if e.to_string().contains("409") => id,
+                        Err(e) => return Err(e),
+                    }
                 }
             };
             ensure!(valid_id(&id), "bad folder id");
-            cache.insert(tag, id.clone());
+            self.folders.lock().unwrap().insert(tag, id.clone());
             parent = id;
         }
         Ok(parent)
@@ -205,6 +243,38 @@ impl Google {
                 .query(&[("fields", FIELDS)])
                 .json(body),
         )
+    }
+    /// Uploads a small object's metadata and bytes in one multipart request.
+    /// A 409 means an earlier attempt with this pre-assigned ID already landed.
+    pub fn upload_small(&self, body: &Value, bytes: Vec<u8>) -> Result<Value> {
+        let id = body["id"].as_str().context("missing file id")?.to_owned();
+        let boundary = format!("jalantol-{}", hex::encode(auth::random::<12>()?));
+        let mut payload = Vec::with_capacity(bytes.len() + 512);
+        payload.extend_from_slice(
+            format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+                .as_bytes(),
+        );
+        payload.extend_from_slice(body.to_string().as_bytes());
+        payload.extend_from_slice(
+            format!("\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n")
+                .as_bytes(),
+        );
+        payload.extend_from_slice(&bytes);
+        payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let res = self.request(
+            self.http
+                .post(format!("{}/upload/drive/v3/files", self.base))
+                .query(&[("uploadType", "multipart"), ("fields", FIELDS)])
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/related; boundary={boundary}"),
+                )
+                .body(payload),
+        )?;
+        if res.status() == StatusCode::CONFLICT {
+            return self.meta(&id)?.context("retry: Drive copy not visible yet");
+        }
+        valid(res)?.json().map_err(io_error)
     }
     fn check_session(&self, session: &str) -> Result<()> {
         ensure!(
@@ -280,14 +350,29 @@ impl Google {
         );
         Ok(())
     }
-    pub fn download(&self, id: &str) -> Result<Response> {
+    /// Bytes `start..end` of an object of `total` bytes. Each range is a bounded
+    /// request, so a stalled link fails within minutes and the caller can retry.
+    pub fn download_range(&self, id: &str, start: u64, end: u64, total: u64) -> Result<Response> {
         ensure!(valid_id(id), "invalid id");
-        valid(
-            self.request(
-                self.http
-                    .get(self.url(&format!("files/{id}?alt=media")))
-                    .timeout(Duration::from_secs(24 * 3600)),
-            )?,
-        )
+        ensure!(start < end && end <= total, "invalid range");
+        let mut req = self
+            .http
+            .get(self.url(&format!("files/{id}?alt=media")))
+            .timeout(Duration::from_secs(600));
+        if start > 0 || end < total {
+            req = req.header(header::RANGE, format!("bytes={start}-{}", end - 1));
+        }
+        let res = valid(self.request(req)?)?;
+        if start > 0 || end < total {
+            ensure!(
+                res.status() == StatusCode::PARTIAL_CONTENT,
+                "retry: Drive ignored the byte range"
+            );
+        }
+        ensure!(
+            res.content_length().is_none_or(|n| n == end - start),
+            "retry: unexpected download length"
+        );
+        Ok(res)
     }
 }

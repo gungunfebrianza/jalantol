@@ -4,11 +4,13 @@ mod bridge;
 mod catalog;
 mod desktop;
 mod google;
+mod members;
 mod operations;
 mod peer_tls;
 mod queue;
 mod reliability;
 mod scan;
+mod schema;
 mod security;
 mod storage;
 #[cfg(test)]
@@ -245,23 +247,31 @@ impl Default for Prefs {
 
 struct Hub {
     db: Mutex<Connection>,
+    readers: catalog::Readers,
     google: google::Google,
     account: Mutex<Value>,
     root: PathBuf,
     restore: PathBuf,
     dir: PathBuf,
     device: String,
-    vault: [u8; 32],
-    backup: Option<[u8; 32]>,
+    vault: zeroize::Zeroizing<[u8; 32]>,
+    backup: Option<zeroize::Zeroizing<[u8; 32]>>,
     encrypted: bool,
     peers: BTreeMap<String, String>,
     coordinator: Option<String>,
     runtime: Runtime,
-    pair: Option<String>,
+    pair: Option<zeroize::Zeroizing<String>>,
     http: reqwest::blocking::Client,
     pace: Mutex<Instant>,
     scanning: Mutex<()>,
     preview: Mutex<Option<scan::Preview>>,
+}
+
+struct RestoreRequest {
+    id: i64,
+    job: transfer::Job,
+    verify: bool,
+    canary: bool,
 }
 
 #[derive(Default)]
@@ -279,8 +289,27 @@ struct Runtime {
     grants: Option<String>,
     readers: (Mutex<usize>, std::sync::Condvar),
     read_only: bool,
-    keys: BTreeMap<String, String>,
+    keys: BTreeMap<String, zeroize::Zeroizing<String>>,
     congestion: std::sync::atomic::AtomicI64,
+    /// Parsed `prefs` row; cleared whenever it is written.
+    prefs: Mutex<Option<Prefs>>,
+    /// Cached size of temporary files in the data directory and when it was measured.
+    temp: Mutex<Option<(Instant, u64)>>,
+    /// Upload workers wait here instead of polling the queue.
+    work: (Mutex<u64>, std::sync::Condvar),
+    /// Event rows waiting for the next batched write.
+    pending_log: Mutex<Vec<(i64, String, String)>>,
+    /// Background maintenance that must never overlap with itself.
+    housekeeping_active: std::sync::atomic::AtomicBool,
+    retention_active: std::sync::atomic::AtomicBool,
+    /// Set on shutdown: workers stop claiming jobs.
+    stopping: std::sync::atomic::AtomicBool,
+    /// Restore and verification requests, handled one at a time.
+    restores: Mutex<Option<std::sync::mpsc::Sender<RestoreRequest>>>,
+    /// Responses of mutating dashboard requests, by idempotency key.
+    replies: Mutex<BTreeMap<String, (Instant, Option<Value>)>>,
+    /// Shared additive-increase/multiplicative-decrease request width.
+    aimd: Mutex<tuning::Aimd>,
     recheck: Mutex<()>,
     audit: Mutex<()>,
     restore: std::sync::RwLock<()>,
@@ -295,20 +324,48 @@ impl Hub {
             .get_or_init(|| tokio::sync::watch::channel(0).0)
             .send_modify(|n| *n = n.wrapping_add(1))
     }
+    /// Wakes idle upload workers after the queue or the policy changed.
+    fn wake_workers(&self) {
+        let (lock, cv) = &self.runtime.work;
+        *lock.lock().unwrap() += 1;
+        cv.notify_all();
+    }
+    // Events are written in batches: one commit for many lines instead of two per line.
     fn log(&self, op: &str, detail: &str) {
-        let db = self.db();
-        let _ = db.execute(
-            "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
-            params![now(), op, detail],
-        );
-        let _ = db.execute(
+        let full = {
+            let mut pending = self.runtime.pending_log.lock().unwrap();
+            pending.push((now(), op.to_owned(), detail.to_owned()));
+            pending.len() >= 64
+        };
+        if full {
+            self.flush_log();
+        }
+        self.changed();
+    }
+    fn flush_log(&self) {
+        let rows = std::mem::take(&mut *self.runtime.pending_log.lock().unwrap());
+        if rows.is_empty() {
+            return;
+        }
+        let mut db = self.db();
+        let Ok(tx) = db.transaction() else { return };
+        for (at, op, detail) in &rows {
+            let _ = tx
+                .prepare_cached("INSERT INTO events(at,op,detail) VALUES(?,?,?)")
+                .and_then(|mut q| q.execute(params![at, op, detail]));
+        }
+        let _ = tx.execute(
             "DELETE FROM events WHERE id <= (SELECT max(id)-2000 FROM events)",
             [],
         );
-        self.changed();
+        let _ = tx.commit();
     }
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap()
+    }
+    /// A pooled read-only connection. Long reads use it so they never hold the writer.
+    fn reader(&self) -> Result<catalog::Reader<'_>> {
+        self.readers.get()
     }
     fn identify(&self) -> String {
         self.account.lock().unwrap()["user"]["permissionId"]
@@ -318,94 +375,10 @@ impl Hub {
     }
     fn init(&self) -> Result<()> {
         let db = self.db();
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, data TEXT NOT NULL, state TEXT NOT NULL, hold INTEGER DEFAULT 0, next INTEGER DEFAULT 0, error TEXT DEFAULT '', finished INTEGER DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS queue ON jobs(state,hold,next);
-      CREATE INDEX IF NOT EXISTS files ON jobs(json_extract(data,'$.path'),json_extract(data,'$.dest'),state);
-      CREATE INDEX IF NOT EXISTS history ON jobs(finished DESC,id DESC) WHERE state IN ('done','restoring');
-      CREATE TABLE IF NOT EXISTS totals(dest TEXT PRIMARY KEY,n INTEGER,bytes INTEGER,older INTEGER);
-      CREATE TRIGGER IF NOT EXISTS count_upload AFTER UPDATE OF state ON jobs
-      WHEN new.state='done' AND old.state='uploading'
-      BEGIN
-        INSERT INTO totals VALUES(json_extract(new.data,'$.dest'),1,json_extract(new.data,'$.done'),
-          COALESCE((SELECT json_extract(data,'$.done') FROM jobs
-          WHERE json_extract(data,'$.dest')=json_extract(new.data,'$.dest')
-          AND json_extract(data,'$.path')=json_extract(new.data,'$.path')
-          AND state IN ('done','restoring') ORDER BY id DESC LIMIT 1 OFFSET 3),0))
-        ON CONFLICT(dest) DO UPDATE SET n=n+1,bytes=bytes+excluded.bytes,older=older+excluded.older;
-      END;
-      CREATE TABLE IF NOT EXISTS baper_gate(source TEXT PRIMARY KEY, dest TEXT NOT NULL, mode TEXT NOT NULL DEFAULT '', cleanup TEXT NOT NULL DEFAULT '');
-      CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY,source TEXT,dest TEXT,rule TEXT,next INTEGER,error TEXT DEFAULT '', UNIQUE(source,dest));
-      CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY,sent INTEGER DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS remote ON jobs(json_extract(data,'$.remote'));
-      CREATE INDEX IF NOT EXISTS content_hash ON jobs(json_extract(data,'$.hash'),state);
-      CREATE INDEX IF NOT EXISTS waiting ON jobs((state='uploading') DESC,(state='review') DESC,id)
-      WHERE state NOT IN ('done','restoring','cancelled');
-      CREATE TABLE IF NOT EXISTS backlog(id INTEGER PRIMARY KEY, n INTEGER, remaining INTEGER);
-      INSERT OR IGNORE INTO backlog SELECT 1,count(*),coalesce(sum(max(0,json_extract(data,'$.size')-json_extract(data,'$.done'))),0) FROM jobs WHERE state IN ('queued','review','uploading');
-      CREATE TRIGGER IF NOT EXISTS backlog_new AFTER INSERT ON jobs WHEN new.state IN ('queued','review','uploading')
-      BEGIN UPDATE backlog SET n=n+1,remaining=remaining+max(0,json_extract(new.data,'$.size')-json_extract(new.data,'$.done')); END;
-      CREATE TRIGGER IF NOT EXISTS backlog_update AFTER UPDATE OF state,data ON jobs
-      BEGIN UPDATE backlog SET
-        n=n+(new.state IN ('queued','review','uploading'))-(old.state IN ('queued','review','uploading')),
-        remaining=remaining+(new.state IN ('queued','review','uploading'))*max(0,json_extract(new.data,'$.size')-json_extract(new.data,'$.done'))
-          -(old.state IN ('queued','review','uploading'))*max(0,json_extract(old.data,'$.size')-json_extract(old.data,'$.done')); END;
-      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at INTEGER,op TEXT,detail TEXT);
-      CREATE TABLE IF NOT EXISTS invalid(job INTEGER PRIMARY KEY, reason TEXT);
-      CREATE TABLE IF NOT EXISTS archived(job INTEGER PRIMARY KEY,at INTEGER);
-      CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,at INTEGER,source TEXT,dest TEXT);
-      CREATE TABLE IF NOT EXISTS snap_summary(snap INTEGER PRIMARY KEY,files INTEGER,excluded INTEGER);
-      CREATE TABLE IF NOT EXISTS members(snap INTEGER,job INTEGER, PRIMARY KEY(snap,job)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,agent TEXT,day TEXT,n INTEGER,ack INTEGER,attempt INTEGER,at INTEGER);
-      CREATE INDEX IF NOT EXISTS today ON tickets(day);
-      CREATE TABLE IF NOT EXISTS outbox(ticket TEXT PRIMARY KEY,ack INTEGER,unused INTEGER,at INTEGER);
-      CREATE TABLE IF NOT EXISTS ledger(day TEXT PRIMARY KEY,ack INTEGER,retry INTEGER,pending INTEGER);
-      CREATE TRIGGER IF NOT EXISTS ticket_new AFTER INSERT ON tickets
-      BEGIN INSERT INTO ledger VALUES(new.day,0,new.n*new.attempt,new.n)
-        ON CONFLICT(day) DO UPDATE SET retry=retry+excluded.retry,pending=pending+new.n; END;
-      CREATE TRIGGER IF NOT EXISTS ticket_paid AFTER UPDATE OF ack ON tickets WHEN old.ack IS NULL
-      BEGIN UPDATE ledger SET ack=ack+new.ack,pending=pending-new.n WHERE day=new.day; END;
-      CREATE TRIGGER IF NOT EXISTS ticket_refund AFTER DELETE ON tickets WHEN old.ack IS NULL
-      BEGIN UPDATE ledger SET retry=retry-old.n*old.attempt,pending=pending-old.n WHERE day=old.day; END;
-      CREATE INDEX IF NOT EXISTS by_job ON members(job);
-      CREATE INDEX IF NOT EXISTS by_source ON snapshots(source,dest,id);
-      CREATE TABLE IF NOT EXISTS unfinished(snap INTEGER PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS pinned(remote TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS retired(remote TEXT PRIMARY KEY,data TEXT,at INTEGER);
-      CREATE TABLE IF NOT EXISTS repairs(old INTEGER PRIMARY KEY,replacement INTEGER);
-      CREATE INDEX IF NOT EXISTS repair_target ON repairs(replacement);
-      CREATE TABLE IF NOT EXISTS damage(remote TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS managed(remote TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS blocked(snap INTEGER,job INTEGER,PRIMARY KEY(snap,job)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS blocked_job ON blocked(job);
-      CREATE VIEW IF NOT EXISTS unverified AS SELECT m.snap,m.job FROM members m LEFT JOIN jobs j ON j.id=m.job
-        WHERE j.id IS NULL OR j.state NOT IN ('done','restoring') OR length(coalesce(json_extract(j.data,'$.checksum'),''))!=64
-        OR EXISTS(SELECT 1 FROM invalid WHERE job=m.job);
-      CREATE TRIGGER IF NOT EXISTS membership_add AFTER INSERT ON members
-        BEGIN INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE snap=new.snap AND job=new.job; END;
-      CREATE TRIGGER IF NOT EXISTS membership_drop AFTER DELETE ON members
-        BEGIN DELETE FROM blocked WHERE job=old.job AND snap=old.snap; END;
-      CREATE TRIGGER IF NOT EXISTS recheck_member AFTER UPDATE OF state,data ON jobs
-        WHEN new.state IN ('done','restoring') OR old.state IN ('done','restoring')
-        BEGIN
-          DELETE FROM blocked WHERE job=new.id;
-          INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE job=new.id;
-        END;
-      CREATE TRIGGER IF NOT EXISTS flag_member AFTER INSERT ON invalid
-        BEGIN INSERT OR IGNORE INTO blocked SELECT snap,job FROM members WHERE job=new.job; END;
-      CREATE TRIGGER IF NOT EXISTS clear_member AFTER DELETE ON invalid
-        BEGIN
-          DELETE FROM blocked WHERE job=old.job;
-          INSERT OR IGNORE INTO blocked SELECT * FROM unverified WHERE job=old.job;
-        END;
-      CREATE VIEW IF NOT EXISTS ready_snapshots AS SELECT s.* FROM snapshots s JOIN snap_summary z ON s.id=z.snap
-        WHERE z.files>0 AND NOT EXISTS(SELECT 1 FROM unfinished WHERE snap=s.id)
-        AND NOT EXISTS(SELECT 1 FROM blocked WHERE snap=s.id);
-      CREATE TABLE IF NOT EXISTS quota(day TEXT PRIMARY KEY,used INTEGER);
-    ")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        schema::migrate(&db)?;
         let key_id = if self.encrypted {
-            self.backup.as_ref().map(transfer::fingerprint)
+            self.backup.as_deref().map(transfer::fingerprint)
         } else {
             None
         };
@@ -420,7 +393,10 @@ impl Hub {
             identity == saved,
             "catalog mismatch. Keep the same account, source, encryption mode and backup key or choose a new device name"
         );
-        db.execute("UPDATE jobs SET state='queued' WHERE state='uploading'", [])?;
+        db.execute(
+            "UPDATE jobs SET state='queued',gen=gen+1 WHERE state='uploading'",
+            [],
+        )?;
         db.execute("UPDATE jobs SET state='done',error='Restore interrupted. Run restore again.' WHERE state='restoring'",[])?;
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM meta WHERE k='publication_v1')",
@@ -434,6 +410,7 @@ impl Hub {
                 COMMIT;")?;
         }
         drop(db);
+        self.finish_archiving()?;
         self.budgets(&self.prefs()?)?;
         self.cleanup()?;
         Ok(())
@@ -447,14 +424,36 @@ impl Hub {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         self.db()
             .execute("INSERT OR REPLACE INTO meta VALUES (?,?)", params![k, v])?;
+        if k == "prefs" {
+            *self.runtime.prefs.lock().unwrap() = None;
+            self.db().execute(
+                "INSERT INTO meta VALUES('prefs_rev','1') ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1",
+                [],
+            )?;
+            self.wake_workers();
+        }
         Ok(())
     }
+    fn prefs_rev(&self) -> Result<i64> {
+        Ok(self
+            .config("prefs_rev")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
     fn prefs(&self) -> Result<Prefs> {
-        let mut prefs: Prefs = self
-            .config("prefs")?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?
-            .unwrap_or_default();
+        let cached = self.runtime.prefs.lock().unwrap().clone();
+        let mut prefs = match cached {
+            Some(p) => p,
+            None => {
+                let p: Prefs = self
+                    .config("prefs")?
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()?
+                    .unwrap_or_default();
+                *self.runtime.prefs.lock().unwrap() = Some(p.clone());
+                p
+            }
+        };
         if prefs.pause_until > 0 && prefs.pause_until <= now() {
             prefs.paused = false;
             prefs.pause_until = 0;
@@ -498,6 +497,19 @@ fn resolve_peer(host: &str) -> Result<String> {
 }
 
 pub fn run(action: Action) -> Result<()> {
+    // Take every key out of the environment before any thread or child process
+    // starts, so helpers, notifications and browsers never inherit them.
+    auth::capture_env();
+    // Keys live in this process's memory: never write them into a core dump.
+    #[cfg(unix)]
+    {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: setrlimit only reads the struct passed by reference.
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+    }
     if let Action::Recover {
         drive_id,
         input,
@@ -540,7 +552,7 @@ pub fn run(action: Action) -> Result<()> {
             return catalog::unpack(
                 input,
                 output,
-                &auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
+                &*auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
             );
         }
         Action::Bundle {
@@ -582,8 +594,8 @@ pub fn run(action: Action) -> Result<()> {
             return catalog::restore_kit(
                 &input,
                 &output,
-                &auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
-                auth::env_key("JALANTOL_BACKUP_KEY")?.as_ref(),
+                &*auth::env_key("JALANTOL_RECOVERY_KEY")?.context("set JALANTOL_RECOVERY_KEY")?,
+                auth::env_key("JALANTOL_BACKUP_KEY")?.as_deref(),
                 &google,
                 snapshot,
                 version,
@@ -603,6 +615,16 @@ pub fn run(action: Action) -> Result<()> {
             return Ok(());
         }
         Action::Logout => {
+            // Revoke at Google first so a copied oauth.bin stops working too.
+            match auth::vault(false).and_then(|v| auth::Credentials::load(&base, &v)) {
+                Ok(creds) => match creds.revoke() {
+                    Ok(()) => println!("Google access revoked."),
+                    Err(e) => eprintln!(
+                        "Could not revoke the Google token ({e}). Remove Jalantol at myaccount.google.com/permissions."
+                    ),
+                },
+                Err(e) => eprintln!("Saved sign-in unreadable ({e}). Removing it locally only."),
+            }
             fs::remove_file(base.join("oauth.bin"))?;
             println!("Local Google sign-in removed. Stop any running agents.");
             return Ok(());
@@ -611,12 +633,7 @@ pub fn run(action: Action) -> Result<()> {
         _ => unreachable!(),
     };
     validate_device(&opts.device)?;
-    if opts.desktop_child {
-        std::thread::spawn(|| {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            std::process::exit(0);
-        });
-    }
+    let desktop_child = opts.desktop_child;
     let root = opts.source.canonicalize()?;
     ensure!(root.is_dir(), "choose an existing folder");
     fs::create_dir_all(&opts.restore_dir)?;
@@ -674,7 +691,9 @@ pub fn run(action: Action) -> Result<()> {
     };
     for name in peers.keys() {
         if let Some(k) = auth::env_key(&format!("JALANTOL_PAIR_KEY_{name}"))? {
-            runtime.keys.insert(name.clone(), hex::encode(k));
+            runtime
+                .keys
+                .insert(name.clone(), zeroize::Zeroizing::new(hex::encode(*k)));
         } else {
             ensure!(!opts.individual_keys, "missing individual key for {name}");
         }
@@ -692,10 +711,10 @@ pub fn run(action: Action) -> Result<()> {
         runtime.tls = Some(peer_tls::Identity::load(path, &names)?);
     }
     let pair = if peers.len() > runtime.keys.len() || coordinator.is_some() {
-        Some(hex::encode(
-            auth::env_key("JALANTOL_PAIR_KEY")?
+        Some(zeroize::Zeroizing::new(hex::encode(
+            *auth::env_key("JALANTOL_PAIR_KEY")?
                 .context("set JALANTOL_PAIR_KEY on paired machines")?,
-        ))
+        )))
     } else {
         None
     };
@@ -706,6 +725,7 @@ pub fn run(action: Action) -> Result<()> {
     );
     let hub = Arc::new(Hub {
         db: Mutex::new(catalog::open(&dir, &vault)?),
+        readers: catalog::Readers::new(&dir, &vault),
         google,
         account: Mutex::new(account),
         root,
@@ -726,6 +746,16 @@ pub fn run(action: Action) -> Result<()> {
     });
     hub.init()?;
     hub.sample_quota()?;
+    if desktop_child {
+        // The supervisor closes our stdin to ask for a stop. Let the current
+        // chunk settle and flush the catalog before exiting.
+        let h = hub.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            h.shutdown();
+            std::process::exit(0);
+        });
+    }
     let split = (opts.desktop_child || hub.runtime.tls.is_some()) && !hub.peers.is_empty();
     let ip = if opts.tailscale && !split {
         crate::tailscale_ip()?
@@ -761,6 +791,8 @@ pub fn run(action: Action) -> Result<()> {
         println!("Paired agent: {}", listener.local_addr()?)
     }
     hub.start();
+    // Never leave a stale bridge capability behind, however the agent stops.
+    let _bridge_file = bridge::Published(hub.dir.join("baper-agent.json"));
     let url = format!("http://{}/", listener.local_addr()?);
     if opts.open && hub.coordinator.is_none() {
         open::that(&url)?;

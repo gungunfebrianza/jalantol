@@ -5,20 +5,91 @@ use std::{
     path::Path,
 };
 
-fn db_key(vault: &[u8; 32]) -> String {
+fn db_key(vault: &[u8; 32]) -> zeroize::Zeroizing<String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"jalantol/catalog/v1");
     hash.update(vault);
-    format!("x'{}'", hex::encode(hash.finalize()))
+    zeroize::Zeroizing::new(format!("x'{}'", hex::encode(hash.finalize())))
 }
 
-pub fn sealed_db(path: &Path, vault: &[u8; 32]) -> Result<Connection> {
+/// Replaces `dest` with the staged file and makes both the data and the rename durable.
+pub fn persist_durable(tmp: tempfile::NamedTempFile, dest: &Path) -> Result<()> {
+    tmp.as_file().sync_all()?;
+    tmp.persist(dest)?;
+    #[cfg(unix)]
+    if let Some(parent) = dest.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Read-only catalog connections. WAL lets them read a consistent snapshot while
+/// the single writer keeps committing, so long reports never stall uploads.
+pub struct Readers {
+    path: PathBuf,
+    key: zeroize::Zeroizing<String>,
+    idle: Mutex<Vec<Connection>>,
+}
+pub struct Reader<'a> {
+    pool: &'a Readers,
+    db: Option<Connection>,
+}
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.db.as_ref().unwrap()
+    }
+}
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Some(db) = self.db.take() {
+            let mut idle = self.pool.idle.lock().unwrap();
+            if idle.len() < 4 && db.is_autocommit() {
+                idle.push(db);
+            }
+        }
+    }
+}
+impl Readers {
+    pub fn new(dir: &Path, vault: &[u8; 32]) -> Self {
+        Self {
+            path: dir.join("catalog.jtdb"),
+            key: db_key(vault),
+            idle: Mutex::default(),
+        }
+    }
+    /// A separate writable connection for `sqlcipher_export`: it reads a WAL
+    /// snapshot like a reader, but may write the attached backup file.
+    pub fn exporter(&self) -> Result<Connection> {
+        let db = open_keyed(&self.path, &self.key)?;
+        db.execute_batch("PRAGMA busy_timeout=10000;")?;
+        Ok(db)
+    }
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    pub fn get(&self) -> Result<Reader<'_>> {
+        if let Some(db) = self.idle.lock().unwrap().pop() {
+            return Ok(Reader {
+                pool: self,
+                db: Some(db),
+            });
+        }
+        let db = open_keyed(&self.path, &self.key)?;
+        db.execute_batch("PRAGMA query_only=1; PRAGMA busy_timeout=10000;")?;
+        Ok(Reader {
+            pool: self,
+            db: Some(db),
+        })
+    }
+}
+
+fn open_keyed(path: &Path, key: &str) -> Result<Connection> {
     let db = Connection::open(path)?;
-    db.execute_batch(&format!(
-        "PRAGMA key=\"{}\"; PRAGMA temp_store=MEMORY;",
-        db_key(vault)
-    ))?;
+    let pragma =
+        zeroize::Zeroizing::new(format!("PRAGMA key=\"{key}\"; PRAGMA temp_store=MEMORY;"));
+    db.execute_batch(&pragma)?;
     let cipher: String = db
         .query_row("PRAGMA cipher_version", [], |r| r.get(0))
         .context("SQLCipher required")?;
@@ -30,6 +101,44 @@ pub fn sealed_db(path: &Path, vault: &[u8; 32]) -> Result<Connection> {
     Ok(db)
 }
 
+pub fn sealed_db(path: &Path, vault: &[u8; 32]) -> Result<Connection> {
+    open_keyed(path, &db_key(vault))
+}
+
+/// Row counts of every ordinary table, used to prove a copy is complete.
+fn table_counts(db: &Connection) -> Result<BTreeMap<String, i64>> {
+    let names = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    names
+        .into_iter()
+        .filter(|n| !n.starts_with("history_fts"))
+        .map(|n| {
+            let c = db.query_row(&format!("SELECT count(*) FROM \"{n}\""), [], |r| r.get(0))?;
+            Ok((n, c))
+        })
+        .collect()
+}
+
+/// Runs SQLite's structural check and, for SQLCipher catalogs, the per-page HMAC check.
+pub fn integrity(db: &Connection, full: bool) -> Result<()> {
+    let quick: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    ensure!(quick == "ok", "catalog structure check failed: {quick}");
+    if full {
+        let mut q = db.prepare("PRAGMA cipher_integrity_check")?;
+        let problems = q
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ensure!(
+            problems.is_empty(),
+            "catalog page authentication failed: {}",
+            problems.into_iter().take(3).collect::<Vec<_>>().join("; ")
+        );
+    }
+    Ok(())
+}
+
 pub fn open(dir: &Path, vault: &[u8; 32]) -> Result<Connection> {
     let legacy = dir.join("catalog.sqlite3");
     let path = dir.join("catalog.jtdb");
@@ -38,23 +147,35 @@ pub fn open(dir: &Path, vault: &[u8; 32]) -> Result<Connection> {
         // SQLCipher expects a path string; canonical Windows paths have an extended prefix.
         let dest = tmp.path().to_str().context("non-UTF8 catalog path")?;
         let old = Connection::open(&legacy)?;
+        let check: String = old.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        ensure!(check == "ok", "legacy catalog is damaged: {check}");
         old.execute(
             "ATTACH DATABASE ? AS encrypted KEY ?",
-            params![dest, db_key(vault)],
+            params![dest, db_key(vault).as_str()],
         )?;
         old.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
         old.execute_batch("DETACH DATABASE encrypted")?;
         let migrated = sealed_db(tmp.path(), vault)?;
-        let count =
-            |db: &Connection| db.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, u64>(0));
+        integrity(&migrated, true)?;
         ensure!(
-            count(&old)? == count(&migrated)?,
+            table_counts(&old)? == table_counts(&migrated)?,
             "catalog migration incomplete"
         );
         drop(migrated);
+        drop(old);
         files::commit(tmp, &path, None)?;
-    }
-    if legacy.try_exists()? {
+        // Keep the plaintext copy only under a name no agent will open again.
+        for suffix in ["", "-wal", "-shm"] {
+            let from = dir.join(format!("catalog.sqlite3{suffix}"));
+            if from.try_exists()? {
+                fs::rename(&from, dir.join(format!("catalog.sqlite3{suffix}.migrated")))?;
+            }
+        }
+        eprintln!(
+            "Catalog encrypted and verified. The old unencrypted copy is now catalog.sqlite3.migrated in {}. Delete it securely.",
+            dir.display()
+        );
+    } else if legacy.try_exists()? {
         eprintln!(
             "Legacy unencrypted catalog retained. Secure the old catalog.sqlite3 and its sidecars after checking the migration."
         );
@@ -123,7 +244,23 @@ impl Hub {
             {
                 self.google.forget_folders();
             }
-            let found=tx.prepare_cached("SELECT id,data FROM jobs WHERE json_extract(data,'$.remote')=? AND state IN ('done','restoring')")?.query_map([remote],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let found = tx
+                .prepare_cached(
+                    "SELECT id,data FROM jobs WHERE j_remote=? AND state IN ('done','restoring')",
+                )?
+                .query_map([remote], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Keep the local mirror of Drive metadata current, so scans can skip
+            // one metadata request per file.
+            if change["removed"] == true || !m.is_object() {
+                tx.prepare_cached("DELETE FROM remote_state WHERE remote=?")?
+                    .execute([remote])?;
+            } else if !found.is_empty() {
+                tx.prepare_cached("INSERT OR REPLACE INTO remote_state VALUES(?,?,?)")?
+                    .execute(params![remote, m.to_string(), now()])?;
+            }
             for (id, data) in found {
                 let j: Job = serde_json::from_str(&data)?;
                 if change["removed"] == true || !j.same(m) {
@@ -289,8 +426,27 @@ impl Hub {
                 Ok(())
             };
             record(json!({"format":1,"device":self.device,"at":now(),"account":self.identify()}))?;
-            let db = self.db();
-            db.execute("INSERT OR IGNORE INTO pinned SELECT json_extract(data,'$.remote') FROM jobs WHERE state IN ('done','restoring')",[])?;
+            {
+                let mut db = self.db();
+                let tx = db.transaction()?;
+                // Pins are leases held by the newest two kits. Older kits, and pins
+                // from before leases existed, release their objects to retention.
+                let previous = tx
+                    .query_row("SELECT v FROM meta WHERE k='kit_last'", [], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .unwrap_or_default();
+                tx.execute("INSERT INTO pinned SELECT j_remote,?,NULL FROM jobs WHERE state IN ('done','restoring') AND j_remote!='' ON CONFLICT(remote) DO UPDATE SET kit=excluded.kit,expires=NULL",[&tag])?;
+                tx.execute(
+                    "DELETE FROM pinned WHERE kit IS NOT NULL AND kit NOT IN (?,?)",
+                    params![tag, previous],
+                )?;
+                tx.execute("INSERT OR REPLACE INTO meta VALUES('kit_last',?)", [&tag])?;
+                tx.commit()?;
+            }
+            // The export reads a snapshot through its own connection: uploads go on.
+            let db = self.reader()?;
             let mut stmt=db.prepare("SELECT id,data,finished,id IN(SELECT job FROM invalid) FROM jobs WHERE state IN ('done','restoring') ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {

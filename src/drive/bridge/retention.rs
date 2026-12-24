@@ -102,6 +102,9 @@ impl Hub {
         body: &Value,
     ) -> Result<Value> {
         let apply = op == "apply_storage";
+        if apply {
+            self.require_integrity()?;
+        }
         let review = if apply {
             let r = self
                 .runtime
@@ -162,10 +165,11 @@ impl Hub {
             )?;
             let snap = tx.last_insert_rowid();
             let keep = plan["members"].as_array().context("Invalid inventory")?;
+            members::stage_begin(&tx)?;
             for id in keep {
-                tx.prepare_cached("INSERT INTO members VALUES(?,?)")?
-                    .execute(params![snap, id.as_i64().context("Invalid member")?])?;
+                members::stage(&tx, id.as_i64().context("Invalid member")?)?;
             }
+            members::seal(&tx, snap, None)?;
             tx.execute(
                 "INSERT INTO snap_summary VALUES(?,?,0)",
                 params![snap, keep.len()],

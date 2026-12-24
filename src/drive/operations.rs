@@ -12,7 +12,8 @@ impl Hub {
         let audit = self.config("audit_report")?;
         let checked = self.config("last_check")?;
         let audited = self.config("audit_at")?;
-        let db = self.db();
+        self.flush_log();
+        let db = self.reader()?;
         let mut stmt = db.prepare("SELECT at,op,detail FROM events ORDER BY id DESC LIMIT 100")?;
         let events=stmt.query_map([],|r|Ok(json!({"at":r.get::<_,i64>(0)?,"op":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut stmt=db.prepare("SELECT id,at,source,dest,coalesce(files,(SELECT count(*) FROM members WHERE snap=ready_snapshots.id)),coalesce(excluded,0) FROM ready_snapshots LEFT JOIN snap_summary ON snap=id ORDER BY id DESC LIMIT 40")?;
@@ -79,6 +80,13 @@ impl Hub {
                     .context("Set JALANTOL_RECOVERY_KEY on the source and restart the agent")?;
                 let file = self.kit(&key)?;
                 return Ok(json!({"file":file.file_name().unwrap().to_string_lossy()}));
+            }
+            "prove" => {
+                // On-demand health canary: a real restore of one small file.
+                let id = self
+                    .canary_job()?
+                    .context("No verified file to restore yet")?;
+                self.restore_job(id, false, true)?;
             }
             "retry_all" => {
                 self.db().execute("UPDATE jobs SET state='queued',error='',hold=0,next=0,data=json_set(data,'$.retries',0) WHERE state='review'",[])?;

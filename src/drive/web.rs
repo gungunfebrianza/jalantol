@@ -11,7 +11,7 @@ use transfer::Job;
 
 struct StateData {
     hub: Arc<Hub>,
-    owner: String,
+    owner: zeroize::Zeroizing<String>,
     host: String,
     failures: Mutex<BTreeMap<std::net::IpAddr, (i64, u32)>>,
     sessions: Mutex<BTreeMap<String, (i64, i64)>>,
@@ -88,6 +88,7 @@ impl Hub {
                     .keys
                     .get(name)
                     .or(self.pair.as_ref())
+                    .map(|k| k.as_str())
                     .context("pairing disabled")?,
             )
             .json(&data)
@@ -113,8 +114,22 @@ impl Hub {
         let saved = self.config("saved")?.unwrap_or_else(|| "0".into());
         let power = self.config("power")?.unwrap_or_default();
         let info = self.insights()?;
-        let db = self.db();
+        let proven: Value = self
+            .config("proven")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(
+                || json!({"at":null,"ok":false,"path":"","detail":"No restore proven yet"}),
+            );
+        let fts = self.config("fts")?.as_deref() == Some("1");
+        let db = self.reader()?;
         let search = query["search"].as_str().unwrap_or("");
+        // Keyset cursor "finished:id" for history pages; `offset` still works.
+        let before = query["before"]
+            .as_str()
+            .and_then(|s| s.split_once(':'))
+            .and_then(|(f, i)| Some((f.parse::<i64>().ok()?, i.parse::<i64>().ok()?)));
+        let indexed = fts && search.chars().count() >= 3;
+        let pattern = format!("\"{}\"", search.replace('"', "\"\""));
         let offset = query["offset"].as_u64().unwrap_or(0).min(100_000_000);
         let project = query["project"]
             .as_str()
@@ -124,17 +139,27 @@ impl Hub {
         let mut history = vec![];
         for (sql, out) in [
             (
-                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state NOT IN ('done','restoring','cancelled') AND (:project IS NULL OR json_extract(data,'$.path') GLOB :project) ORDER BY state='uploading' DESC,state='review' DESC,id LIMIT 100",
+                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state NOT IN ('done','restoring','cancelled') AND (:project IS NULL OR j_path GLOB :project) ORDER BY state='uploading' DESC,state='review' DESC,id LIMIT 100",
                 &mut jobs,
             ),
             (
-                "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state IN ('done','restoring') AND instr(lower(json_extract(data,'$.path')),lower(?1))>0 ORDER BY finished DESC,id DESC LIMIT 50 OFFSET ?2",
+                if indexed {
+                    "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state IN ('done','restoring') AND id IN (SELECT rowid FROM history_fts WHERE path MATCH ?1) AND (?3 IS NULL OR (finished,id)<(?3,?4)) ORDER BY finished DESC,id DESC LIMIT 50 OFFSET ?2"
+                } else {
+                    "SELECT id,state,hold,data,coalesce((SELECT reason FROM invalid WHERE job=id),error),finished FROM jobs WHERE state IN ('done','restoring') AND (?1='' OR instr(lower(j_path),lower(?1))>0) AND (?3 IS NULL OR (finished,id)<(?3,?4)) ORDER BY finished DESC,id DESC LIMIT 50 OFFSET ?2"
+                },
                 &mut history,
             ),
         ] {
             let mut stmt = db.prepare(sql)?;
             let mut rows = if sql.contains("?1") {
-                stmt.query(params![search, offset])?
+                let offset = if before.is_some() { 0 } else { offset };
+                stmt.query(params![
+                    if indexed { pattern.as_str() } else { search },
+                    offset,
+                    before.map(|b| b.0),
+                    before.map(|b| b.1)
+                ])?
             } else {
                 stmt.query([project.as_deref()])?
             };
@@ -152,7 +177,8 @@ impl Hub {
         })?;
         let count: u64 = db.query_row("SELECT n FROM backlog WHERE id=1", [], |r| r.get(0))?;
         Ok(
-            json!({"info":info,"device":self.device,"last":last,"saved":saved,"power":power,"jobs":jobs,"schedules":schedules,"history":history,"folders":folders,"older":stale,"encrypted":self.encrypted,"count":count}),
+            json!({"info":info,"device":self.device,"last":last,"saved":saved,"power":power,"jobs":jobs,"schedules":schedules,"history":history,"folders":folders,"older":stale,"encrypted":self.encrypted,"count":count,"proven":proven,
+                "next":history.last().map(|h| format!("{}:{}", h["finished"], h["id"]))}),
         )
     }
     pub fn on_device(self: &Arc<Self>, v: &Value) -> Result<Value> {
@@ -291,7 +317,22 @@ impl Hub {
             }
             "speed_test" => Ok(json!({"probe":"x".repeat(1024*1024)})),
             "settings" => {
-                let p: Prefs = serde_json::from_value(v["prefs"].clone())?;
+                // Partial form: {changes, rev}. Merged into the current policy, and
+                // refused if someone else saved settings since the form was loaded.
+                let p: Prefs = if v["changes"].is_object() {
+                    ensure!(
+                        v["rev"].as_i64() == Some(self.prefs_rev()?),
+                        "Settings changed elsewhere. Reload and apply again."
+                    );
+                    let mut merged = serde_json::to_value(self.prefs()?)?;
+                    for (k, value) in v["changes"].as_object().unwrap() {
+                        ensure!(merged.get(k).is_some(), "unknown setting {k}");
+                        merged[k] = value.clone();
+                    }
+                    serde_json::from_value(merged)?
+                } else {
+                    serde_json::from_value(v["prefs"].clone())?
+                };
                 ensure!(
                     (1..=20000).contains(&p.budget) && (1..=1000).contains(&p.speed),
                     "invalid limits"
@@ -322,7 +363,7 @@ impl Hub {
                     "UPDATE jobs SET next=0 WHERE state='queued' AND error LIKE 'hold:%'",
                     [],
                 )?;
-                Ok(json!({}))
+                Ok(json!({"prefs_rev":self.prefs_rev()?}))
             }
             "overview" => {
                 let growth:f64=self.db().query_row("WITH samples AS (SELECT day,used FROM quota WHERE day>=date('now','-30 days')) SELECT COALESCE(((SELECT used FROM samples ORDER BY day DESC LIMIT 1)-(SELECT used FROM samples ORDER BY day LIMIT 1))/NULLIF(julianday(max(day))-julianday(min(day)),0),0.0) FROM samples",[],|r|r.get(0))?;
@@ -337,7 +378,7 @@ impl Hub {
                 let sent = self.usage()?;
                 let accounting = self.accounting()?;
                 Ok(
-                    json!({"grants":grants,"tls":self.runtime.tls.as_ref().map(|t|&t.fingerprint),"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth}),
+                    json!({"grants":grants,"tls":self.runtime.tls.as_ref().map(|t|&t.fingerprint),"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth,"prefs_rev":self.prefs_rev()?}),
                 )
             }
             _ => {
@@ -470,8 +511,14 @@ async fn api(
         let key = hex::encode(raw);
         let mut sessions = s.sessions.lock().unwrap();
 
-        if sessions.len() >= 32 {
-            sessions.clear();
+        if sessions.len() >= 32
+            && let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, (_, last))| *last)
+                .map(|(k, _)| k.clone())
+        {
+            // Evict only the least recently used session, not every signed-in tab.
+            sessions.remove(&oldest);
         }
         sessions.insert(key.clone(), (now() + 8 * 3600, now()));
         return (
@@ -533,6 +580,40 @@ async fn api(
             .keep_alive(Default::default())
             .into_response();
     }
+    // A mutating request retried after a lost response replays the first answer.
+    let idem = (!peer)
+        .then(|| v["idem"].as_str())
+        .flatten()
+        .filter(|k| !k.is_empty() && k.len() <= 64 && !read_only(v["op"].as_str().unwrap_or("")))
+        .map(|k| format!("{}:{k}", v["op"].as_str().unwrap_or("")));
+    if let Some(key) = &idem {
+        let mut replies = s.hub.runtime.replies.lock().unwrap();
+        replies.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
+        match replies.get(key) {
+            Some((_, Some(done))) => {
+                return ([(header::CACHE_CONTROL, "no-store")], Json(done.clone())).into_response();
+            }
+            Some((_, None)) => {
+                return (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(json!({"error":"Request already in progress"})),
+                )
+                    .into_response();
+            }
+            None => {
+                if replies.len() >= 1024
+                    && let Some(oldest) = replies
+                        .iter()
+                        .min_by_key(|(_, (at, _))| *at)
+                        .map(|(k, _)| k.clone())
+                {
+                    replies.remove(&oldest);
+                }
+                replies.insert(key.clone(), (Instant::now(), None));
+            }
+        }
+    }
+    let hub = s.hub.clone();
     let result = tokio::task::spawn_blocking(move || {
         if peer {
             s.hub
@@ -544,11 +625,54 @@ async fn api(
     })
     .await;
     let body = match result {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => json!({"error":e.to_string()}),
-        Err(_) => json!({"error":"Operation failed"}),
+        Ok(Ok(v)) => {
+            if let Some(key) = &idem {
+                hub.runtime
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .insert(key.clone(), (Instant::now(), Some(v.clone())));
+            }
+            v
+        }
+        failed => {
+            // Errors are not remembered: a retry runs the operation again.
+            if let Some(key) = &idem {
+                hub.runtime.replies.lock().unwrap().remove(key);
+            }
+            match failed {
+                Ok(Err(e)) => json!({"error":e.to_string()}),
+                _ => json!({"error":"Operation failed"}),
+            }
+        }
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+/// Operations that change nothing and need no idempotency key.
+fn read_only(op: &str) -> bool {
+    matches!(
+        op,
+        "status"
+            | "overview"
+            | "inventory"
+            | "matches"
+            | "browse"
+            | "preview"
+            | "events"
+            | "activity"
+            | "history"
+            | "logs"
+            | "space"
+            | "receive"
+            | "thumb"
+            | "thumbnail"
+            | "diff"
+            | "speed_test"
+            | "login"
+            | "lock"
+            | "manifest"
+            | "version"
+    ) || op.starts_with("review_")
 }
 fn bridge_error(error: &anyhow::Error) -> Response {
     let message = error.to_string();
@@ -612,14 +736,16 @@ async fn bridge(
     }
     let cursor = *events.borrow_and_update();
     if op == "part" {
-        let gate = s.clone();
-        let Ok(_slot) = gate
+        // The permit travels with the response body, so the limit covers the
+        // whole transfer and not only preparing the file.
+        let Ok(slot) = s
             .hub
             .runtime
             .bridge
             .downloads
-            .get_or_init(|| tokio::sync::Semaphore::new(4))
-            .try_acquire()
+            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+            .clone()
+            .try_acquire_owned()
         else {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         };
@@ -637,9 +763,15 @@ async fn bridge(
                     (header::CACHE_CONTROL, "no-store".to_owned()),
                     (header::CONTENT_LENGTH, size.to_string()),
                 ],
-                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(
-                    tokio::fs::File::from_std(file),
-                )),
+                axum::body::Body::from_stream({
+                    use tokio_stream::StreamExt;
+                    tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file)).map(
+                        move |chunk| {
+                            let _held = &slot;
+                            chunk
+                        },
+                    )
+                }),
             )
                 .into_response(),
             Ok(Err(e)) => bridge_error(&e),
@@ -710,7 +842,7 @@ pub(super) async fn serve_routes(
     }
     let routes = router.with_state(Arc::new(StateData {
         hub: hub.clone(),
-        owner,
+        owner: zeroize::Zeroizing::new(owner),
         host,
         failures: Mutex::default(),
         sessions: Mutex::default(),
@@ -719,10 +851,30 @@ pub(super) async fn serve_routes(
     if hub.runtime.tls.is_some() && (peer_only || hub.coordinator.is_some()) {
         return peer_tls::serve(socket, hub, routes).await;
     }
-    axum::serve(
-        socket,
-        routes.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
-    Ok(())
+    // Bounded plain HTTP: at most 128 connections, and a client must send its
+    // request headers within 30 seconds or the connection is closed.
+    let slots = Arc::new(tokio::sync::Semaphore::new(128));
+    loop {
+        let (tcp, addr) = socket.accept().await?;
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            drop(tcp);
+            continue;
+        };
+        let service = routes
+            .clone()
+            .layer(axum::Extension(axum::extract::ConnectInfo::<
+                std::net::SocketAddr,
+            >(addr)));
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(30))
+                .serve_connection(
+                    hyper_util::rt::TokioIo::new(tcp),
+                    hyper_util::service::TowerToHyperService::new(service),
+                )
+                .await;
+        });
+    }
 }

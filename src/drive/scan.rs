@@ -5,7 +5,85 @@ use super::{
 };
 use crate::files;
 use sha2::{Digest, Sha256};
-use std::{io::Read, sync::atomic::Ordering};
+use std::{
+    io::Read,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+/// What a scan remembers about a file to decide whether it changed.
+pub struct Stamp {
+    pub size: u64,
+    pub modified: u64,
+    /// ctime on Unix, ChangeTime on Windows (ns since 1970); 0 if unavailable.
+    pub change: u64,
+    /// dev-inode on Unix, volume-index on Windows; empty if unavailable.
+    pub file_id: String,
+}
+
+#[cfg(unix)]
+fn identity(f: &fs::File) -> Result<(u64, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = f.metadata()?;
+    let change = (m.ctime().max(0) as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(m.ctime_nsec().max(0) as u64);
+    Ok((change, format!("{:x}-{:x}", m.dev(), m.ino())))
+}
+#[cfg(windows)]
+fn identity(f: &fs::File) -> Result<(u64, String)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+    let handle = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    // SAFETY: `handle` stays valid while `f` is borrowed, and both out-parameters
+    // are correctly sized, zero-initialised plain-data structs.
+    let (info, basic) = unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let mut basic: FILE_BASIC_INFO = std::mem::zeroed();
+        ensure!(
+            GetFileInformationByHandle(handle, &mut info) != 0
+                && GetFileInformationByHandleEx(
+                    handle,
+                    FileBasicInfo,
+                    (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                    std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+                ) != 0,
+            "file identity unavailable"
+        );
+        (info, basic)
+    };
+    // FILETIME counts 100 ns intervals since 1601.
+    let change = (basic.ChangeTime as i128 - 116_444_736_000_000_000).max(0) as u64 * 100;
+    Ok((
+        change,
+        format!(
+            "{:x}-{:x}{:08x}",
+            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+        ),
+    ))
+}
+#[cfg(not(any(unix, windows)))]
+fn identity(_: &fs::File) -> Result<(u64, String)> {
+    Ok((0, String::new()))
+}
+fn scan_stamp(f: &fs::File) -> Result<Stamp> {
+    stamp(f)
+}
+pub fn stamp(f: &fs::File) -> Result<Stamp> {
+    let m = f.metadata()?;
+    let (change, file_id) = identity(f).unwrap_or_default();
+    Ok(Stamp {
+        size: m.len(),
+        modified: modified(&m),
+        change,
+        file_id,
+    })
+}
+/// Cached hashes are re-verified at least this often, so a silent edit that
+/// preserved every timestamp is still caught within a month.
+const CACHE_DAYS: i64 = 30;
 
 pub fn open_checked(root: &std::path::Path, rel: &str) -> Result<fs::File> {
     let path = files::resolve(root, rel)?;
@@ -148,6 +226,7 @@ fn walk(
     p: &Prefs,
     b: &Mutex<Batch>,
     tx: &std::sync::mpsc::SyncSender<String>,
+    stop: &AtomicBool,
 ) -> Result<()> {
     let dir = if source.is_empty() {
         root.to_owned()
@@ -168,6 +247,8 @@ fn walk(
         }
     }
     for item in fs::read_dir(dir)? {
+        // A hasher already failed: the plan is void, stop walking the tree.
+        ensure!(!stop.load(Ordering::Relaxed), "scan stopped");
         let item = item?;
         let name = item.file_name().to_string_lossy().to_string();
         let path = if source.is_empty() {
@@ -186,7 +267,7 @@ fn walk(
         }
         if item.metadata()?.is_dir() {
             ensure!(path.matches('/').count() < 128, "folder tree too deep");
-            walk(root, &path, p, b, tx)?;
+            walk(root, &path, p, b, tx, stop)?;
         } else {
             tx.send(path).map_err(|_| anyhow::anyhow!("scan stopped"))?
         }
@@ -194,6 +275,31 @@ fn walk(
     Ok(())
 }
 impl Hub {
+    /// Whether `j`'s Drive copy is intact. Uses the local mirror of Drive state,
+    /// kept current by the changes feed, while that feed was read recently.
+    fn remote_intact(&self, j: &Job) -> Result<bool> {
+        let fresh = self
+            .config("last_check")?
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|t| now() - t < 900);
+        if fresh
+            && let Some(data) = self
+                .db()
+                .prepare_cached("SELECT data FROM remote_state WHERE remote=?")?
+                .query_row([&j.remote], |r| r.get::<_, String>(0))
+                .optional()?
+        {
+            return Ok(j.same(&serde_json::from_str(&data)?));
+        }
+        let m = self.google.meta(&j.remote)?;
+        if let Some(m) = &m {
+            self.db().execute(
+                "INSERT OR REPLACE INTO remote_state VALUES(?,?,?)",
+                params![j.remote, m.to_string(), now()],
+            )?;
+        }
+        Ok(m.is_some_and(|m| j.same(&m)))
+    }
     pub fn build_plan(
         &self,
         selection: (String, String, String),
@@ -232,15 +338,19 @@ impl Hub {
         let rx = Mutex::new(rx);
         let shard_cache = Mutex::new(BTreeMap::new());
         let err = Mutex::new(None);
+        let stop = AtomicBool::new(false);
+        // Hashes computed by this scan, written back to the cache in one transaction.
+        let learned = Mutex::new(Vec::<(String, Stamp, String)>::new());
         let run = std::thread::scope(|scope| {
             for _ in 0..prefs.hashers.min(prefs.readers).clamp(1, 8) {
                 scope.spawn(|| {
-                    let mut buf = vec![0u8; 256 * 1024];
+                    let mut buf = vec![0u8; 1024 * 1024];
+                    let cache = self.reader().ok();
                     loop {
                         let Ok(path) = rx.lock().unwrap().recv() else {
                             break;
                         };
-                        if err.lock().unwrap().is_some() {
+                        if stop.load(Ordering::Relaxed) {
                             continue;
                         }
                         self.runtime.scan_count.fetch_add(1, Ordering::Relaxed);
@@ -255,8 +365,9 @@ impl Hub {
                             }
                             let mut f = open_checked(&self.root, &path)?;
                             let m = f.metadata()?;
-                            let stamp = modified(&m);
-                            let size = m.len();
+                            let st = scan_stamp(&f)?;
+                            let stamp = st.modified;
+                            let size = st.size;
                             if prefs.settle > 0
                                 && m.modified()?.elapsed().unwrap_or_default().as_secs()
                                     < prefs.settle
@@ -265,26 +376,47 @@ impl Hub {
                                 return Ok(());
                             }
                             let last = self.last_copy(&path, dest)?;
+                            let cached = || -> Option<String> {
+                                // Trust a cached hash only when every part of the stamp matches.
+                                if st.change == 0 || st.file_id.is_empty() {
+                                    return None;
+                                }
+                                cache.as_ref()?.prepare_cached("SELECT hash FROM hash_cache WHERE path=? AND size=? AND modified=? AND change=? AND file=? AND checked>?").ok()?
+                                    .query_row(params![path,size as i64,stamp as i64,st.change as i64,st.file_id,now()-CACHE_DAYS*86400],|r|r.get::<_,String>(0)).ok()
+                            };
                             let hash = match &last {
                                 Some((_, j))
                                     if fast
                                         && j.size == size
                                         && stamp != 0
-                                        && stamp == j.modified =>
+                                        && stamp == j.modified
+                                        && (j.change == 0 || j.change == st.change)
+                                        && (j.file_id.is_empty() || j.file_id == st.file_id) =>
                                 {
                                     j.hash.clone()
                                 }
-                                _ => {
-                                    let mut hash = Sha256::new();
-                                    loop {
-                                        let n = f.read(&mut buf)?;
-                                        if n == 0 {
-                                            break;
+                                _ => match cached() {
+                                    Some(hash) => hash,
+                                    None => {
+                                        let mut hash = Sha256::new();
+                                        loop {
+                                            let n = f.read(&mut buf)?;
+                                            if n == 0 {
+                                                break;
+                                            }
+                                            hash.update(&buf[..n]);
                                         }
-                                        hash.update(&buf[..n]);
+                                        let hash = hex::encode(hash.finalize());
+                                        if st.change != 0 && !st.file_id.is_empty() {
+                                            learned.lock().unwrap().push((
+                                                path.clone(),
+                                                scan_stamp(&f)?,
+                                                hash.clone(),
+                                            ));
+                                        }
+                                        hash
                                     }
-                                    hex::encode(hash.finalize())
-                                }
+                                },
                             };
                             let after = f.metadata()?;
                             ensure!(
@@ -295,8 +427,7 @@ impl Hub {
                                 && j.hash == hash
                                 && j.size == size
                                 && j.fingerprint == fingerprint
-                                && (fast
-                                    || self.google.meta(&j.remote)?.is_some_and(|m| j.same(&m)))
+                                && (fast || self.remote_intact(&j)?)
                             {
                                 return batch.lock().unwrap().put(
                                     Job {
@@ -323,6 +454,11 @@ impl Hub {
                                 retries: 0,
                                 modified: stamp,
                                 created: now(),
+                                format: transfer::FORMAT,
+                                change: st.change,
+                                file_id: st.file_id,
+                                quarantined: 0,
+                                claim: 0,
                             };
                             ensure!(
                                 j.total() <= 5_000_000_000_000,
@@ -332,7 +468,8 @@ impl Hub {
                             batch.lock().unwrap().put(j, None)
                         })();
                         if let Err(e) = result {
-                            *err.lock().unwrap() = Some(e)
+                            stop.store(true, Ordering::Relaxed);
+                            err.lock().unwrap().get_or_insert(e);
                         }
                     }
                 });
@@ -340,16 +477,35 @@ impl Hub {
             let result = if let Some((_, paths)) = &delta {
                 paths
                     .iter()
-                    .try_for_each(|path| walk(&self.root, path, &prefs, &batch, &tx))
+                    .try_for_each(|path| walk(&self.root, path, &prefs, &batch, &tx, &stop))
             } else {
-                walk(&self.root, source, &prefs, &batch, &tx)
+                walk(&self.root, source, &prefs, &batch, &tx, &stop)
             };
             drop(tx);
             result
         });
-        run?;
+        // A hasher's error explains a stopped walk better than "scan stopped".
         if let Some(e) = err.into_inner().unwrap() {
             return Err(e);
+        }
+        run?;
+        let learned = learned.into_inner().unwrap();
+        if !learned.is_empty() {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            for (path, st, hash) in learned {
+                tx.prepare_cached("INSERT OR REPLACE INTO hash_cache VALUES(?,?,?,?,?,?,?)")?
+                    .execute(params![
+                        path,
+                        st.size as i64,
+                        st.modified as i64,
+                        st.change as i64,
+                        st.file_id,
+                        hash,
+                        now()
+                    ])?;
+            }
+            tx.commit()?;
         }
         let b = batch.into_inner().unwrap();
         b.plan.execute_batch("COMMIT")?;
