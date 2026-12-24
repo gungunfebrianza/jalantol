@@ -88,7 +88,7 @@ Satu prinsip yang kita pegang: **key tidak pernah ditulis sebagai teks biasa di 
 
 ## 3. Yang perlu disiapkan
 
-- **DGX Spark** dengan Jalantol 0.8.1 atau lebih baru di `/usr/local/bin/jalantol`. Cara memasangnya ada di [bagian 4 artikel sync DGX](2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md#4-langkah-2-pasang-jalantol-di-dgx-spark). Cek dengan `jalantol --version`.
+- **DGX Spark** dengan Jalantol 0.8.1 atau lebih baru di `/usr/local/bin/jalantol`. Cara memasangnya ada di [panduan install Jalantol di DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md). Cek dengan `jalantol --version`.
 - **PC Windows** dengan Jalantol versi yang sama di `%LOCALAPPDATA%\Programs\Jalantol`, seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
 - **Tailscale** aktif di kedua perangkat, dalam satu tailnet. Catat alamat Tailscale Spark dengan `tailscale ip -4`. Di artikel ini saya memakai alamat contoh `100.64.0.10`; ganti dengan alamatmu sendiri.
 - **Folder yang dibagikan**, misalnya `~/hasil-training`.

@@ -230,6 +230,8 @@ grep JALANTOL_TOKEN ~/.config/jalantol/share.env
 
 `ExecStart` memakai `/usr/local/bin/jalantol`. Kalau kamu memakai Jalur B, pasang dulu dengan `sudo install target/release/jalantol /usr/local/bin/jalantol`.
 
+Penjelasan setiap baris, uji reboot, cara mengganti key, dan sync otomatis dari Windows lewat Task Scheduler ada di [Share DGX Spark yang Selalu Hidup](2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md).
+
 ---
 
 ## 7. Backup ke Google Drive
