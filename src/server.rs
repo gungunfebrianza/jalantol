@@ -1,3 +1,5 @@
+pub(crate) mod web;
+
 use crate::files::{self, CommitError, DeltaOp, Stamp};
 use anyhow::{Context, Result};
 use axum::{
@@ -6,7 +8,7 @@ use axum::{
     extract::{Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, Response},
+    response::Response,
     routing::{get, post},
 };
 use base64::Engine;
@@ -51,6 +53,7 @@ struct Share {
     write: bool,
     host: String,
     scans: Arc<Semaphore>,
+    archives: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
     locks: LockMap,
     cache: files::HashCache,
@@ -124,6 +127,7 @@ pub async fn serve(
         write,
         host,
         scans: Arc::new(Semaphore::new(1)),
+        archives: Arc::new(Semaphore::new(2)),
         uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
         locks: LockMap::default(),
         chunks: Default::default(),
@@ -158,23 +162,48 @@ pub async fn serve(
         }
     });
     let app = Router::new()
-        .route("/", get(async || Html(include_str!("../web/index.html"))))
         .route(
-            "/app.js",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("../web/app.js"),
+            "/",
+            get(async |h: HeaderMap| {
+                web::asset(
+                    &h,
+                    "text/html; charset=utf-8",
+                    include_str!("../web/index.html"),
                 )
             }),
         )
         .route(
+            "/app.js",
+            get(async |h: HeaderMap| {
+                web::asset(&h, "text/javascript", include_str!("../web/app.js"))
+            }),
+        )
+        .route(
+            "/hash-worker.js",
+            get(async |h: HeaderMap| {
+                web::asset(&h, "text/javascript", include_str!("../web/hash-worker.js"))
+            }),
+        )
+        .route(
             "/style.css",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../web/style.css"),
-                )
+            get(async |h: HeaderMap| web::asset(&h, "text/css", include_str!("../web/style.css"))),
+        )
+        .route(
+            "/tokens.css",
+            get(async |h: HeaderMap| {
+                web::asset(&h, "text/css", include_str!("../web/drive/tokens.css"))
+            }),
+        )
+        .route(
+            "/components.css",
+            get(async |h: HeaderMap| {
+                web::asset(&h, "text/css", include_str!("../web/drive/components.css"))
+            }),
+        )
+        .route(
+            "/favicon.svg",
+            get(async |h: HeaderMap| {
+                web::asset(&h, "image/svg+xml", include_str!("../web/favicon.svg"))
             }),
         )
         .route("/features", get(features))
@@ -184,6 +213,8 @@ pub async fn serve(
         .route("/chunks", get(chunk_list))
         .route("/delta", post(delta))
         .route("/download", post(browser_download))
+        .route("/archive", post(web::archive))
+        .layer(web::compression())
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
     run(listener, app, shutdown).await;
@@ -255,7 +286,14 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Result<Resp
     }
     if !matches!(
         req.uri().path(),
-        "/" | "/app.js" | "/style.css" | "/download"
+        "/" | "/app.js"
+            | "/hash-worker.js"
+            | "/style.css"
+            | "/tokens.css"
+            | "/components.css"
+            | "/favicon.svg"
+            | "/download"
+            | "/archive"
     ) {
         let key = bearer(headers).ok_or(DENIED)?;
         if !bool::from(s.token.as_bytes().ct_eq(key.as_bytes())) {
@@ -264,7 +302,9 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Result<Resp
     }
     let mut response = next.run(req).await;
     let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    // Assets set their own revalidation policy; everything else is private.
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(header::CONTENT_SECURITY_POLICY, "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'".parse().unwrap());
     h.insert("x-jalantol-features", HeaderValue::from_static(FEATURES));
@@ -288,6 +328,11 @@ struct Params {
     old: Option<String>,
     size: Option<u64>,
     offset: Option<u64>,
+    /// Browser listings: page size, name filter, order and subfolder search.
+    limit: Option<usize>,
+    q: String,
+    sort: String,
+    deep: bool,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -310,8 +355,9 @@ async fn features() -> Json<Features> {
 async fn list(
     State(s): State<Shared>,
     Query(q): Query<Params>,
-) -> Result<Json<files::Listing>, Failure> {
-    let heavy = q.recursive || q.tree;
+) -> Result<Json<web::Page>, Failure> {
+    let paged = q.limit.is_some() && !q.recursive && !q.tree;
+    let heavy = q.recursive || q.tree || (paged && q.deep);
     let permit = if heavy {
         Some(
             s.scans
@@ -325,6 +371,9 @@ async fn list(
     };
     blocking(move || {
         let _permit = permit;
+        if paged {
+            return web::page(&s, &q);
+        }
         let source = files::Source::Confined(&s.dir);
         let listing = if q.tree {
             files::tree(&source, &s.root, &q.path, s.write, Some(&s.cache))
@@ -341,7 +390,7 @@ async fn list(
         if heavy && q.path.is_empty() {
             let _ = s.cache.save();
         }
-        listing.map_err(|_| INVALID)
+        listing.map(web::Page::all).map_err(|_| INVALID)
     })
     .await
     .map(Json)

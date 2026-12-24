@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jalantol · Connect Drive</title><link rel="stylesheet" href="setup.css"></head>
+<title>Jalantol · Connect Drive</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="components.css"><link rel="stylesheet" href="setup.css"></head>
 <body>
-<header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#095942"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span><span id="status" role="status">Checking this computer…</span></header>
+<header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#096848"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span><span id="status" role="status">Checking this computer…</span></header>
 <main>
 <aside><span class="eyebrow">DRIVE BACKUP</span><h1>Your files.<br>Your way home.</h1>
 <p>Back up a folder to your Google Drive and restore a copy whenever you need it.</p>
@@ -23,7 +23,8 @@
 <label for="peers">Paired agents, separated by commas</label><input id="peers" placeholder="spark=spark:7440, mac=mac:7440">
 <small>Set keys in the environment before launch. Adding agents enables paired requests on Tailscale port 7440. Leave empty for one computer.</small></details>
 <label class="check"><input type="checkbox" id="startup">Launch Jalantol when I sign in</label>
-<button class="primary" id="start">Open dashboard →</button>
+<button class="primary" id="start" aria-describedby="missing" disabled>Open dashboard →</button>
+<small id="missing" aria-live="polite"></small>
 <small>New uploads require a preview. Existing schedules resume when the agent starts.</small>
 </div>
 <div id="running" hidden><h2>Drive agent</h2><p id="agentStatus"></p><button class="primary" id="open">Open dashboard →</button>

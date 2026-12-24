@@ -32,7 +32,7 @@ This starts a **read-only** share. Keep the terminal open and the PC awake. Pres
 
 ### Open from a Mac
 
-Open the exact URL printed by the host in a browser and paste the access key from the same terminal. Click a folder to browse or a file to download. Search works within the current folder. Sort by name, size, or modification time.
+Open the exact URL printed by the host in a browser and paste the access key from the same terminal. Click a folder to browse or a file to download. Tick several files or folders to download them as one ZIP. Search covers the current folder, or its subfolders too when you tick **Include subfolders in search**. Sort by name, size, or modification time. The folder is part of the address, so Back and refresh keep your place. The browser keeps the key for that tab until you close it or choose **Disconnect**.
 
 To send files back, stop the host and restart it with `--write`. Use the new key, then drop files into the destination folder or choose **Upload files**.
 
@@ -213,7 +213,7 @@ A conflict makes the run fail, and the timer retries later. Names that differ on
 
 - The client keeps agreed SHA-256 hashes in a local `.jalantol-<pair>.json` file. Changing the host address, port or shared path, or removing this file, starts a new comparison. Dry runs leave history untouched.
 - Both sides remember file hashes by size, modification time and file identity, so unchanged files are not read again: the client in `.jalantol-hashes.json`, the host in its user cache folder. Folder hashes let a sync skip unchanged subtrees, so an unchanged share costs a single request.
-- Up to four files transfer at once. Every transfer is verified with SHA-256 and staged beside the destination. A failed file is reported and the others continue; the run then exits with an error and retries it next time.
+- Up to four files transfer at once, or 32 when downloading files under 256 KiB. Every transfer is verified with SHA-256 and staged beside the destination. A failed file is reported and the others continue; the run then exits with an error and retries it next time.
 - Interrupted transfers of files from 4 MiB resume from `.jalantol-*.part` files. When a file of 8 MiB or more changes, only the changed content-defined chunks travel. Older hosts fall back to whole-file transfers.
 - Files that are locked, vanish or keep changing during a scan are listed as unreadable and skipped. Abandoned temporary files older than an hour are removed when the host starts and hourly after that. Partial uploads (`.part` files) are kept for a week so an interrupted transfer can resume, and on Windows a file another program still has open is never removed.
 - Empty folders and file metadata are not replicated. Avoid concurrent jobs or active writes to the same dataset.

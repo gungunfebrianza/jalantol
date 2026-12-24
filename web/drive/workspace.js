@@ -331,11 +331,13 @@ function workspace(list) {
     return;
   }
   if (history || queue) {
+    // Selecting and retrying need something in the queue to act on.
+    const idle = queue && !allJobs("jobs").length;
+    if (idle) selected.clear();
     let tools =
-      button("bulk", "Selected (" + selected.size + ")", 'id="bulk"') +
-      button("select", "Select page") +
+      (idle ? "" : button("bulk", "Selected (" + selected.size + ")", 'id="bulk"') + button("select", "Select page")) +
       (queue
-        ? button("retryAll", "Retry failed") + button("timer", "Pause options")
+        ? (idle ? "" : button("retryAll", "Retry failed")) + button("timer", "Pause options")
         : button("layout", view === "list" ? "Grid" : "List") +
           button("fav", onlyFav ? "All files" : "Favorites") +
           button("csv", "Export CSV"));

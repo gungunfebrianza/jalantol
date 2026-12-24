@@ -1,0 +1,73 @@
+/* Design tokens shared by the file share, Drive dashboard and desktop setup. */
+:root {
+  --paper: #f5f7f3;
+  --card: #fff;
+  --ink: #162f2a;
+  --hint: #5b6e68;
+  --line: #dde5df;
+  --accent: #096848;
+  --soft: #e5f4ec;
+  --sand: #fff1d7;
+  --ochre: #855207;
+  --danger: #a5331f;
+  --track: #e9eee9;
+  --brand: #096848;
+  --brand-hover: #07533a;
+  --focus: #54b990;
+  --shadow: 0 2px 4px #12393008, 0 8px 24px #12393008;
+
+  --font: "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, monospace;
+  --text-sm: 13px;
+  --text: 14px;
+  --text-lg: 18px;
+  --title: 32px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 18px;
+  --space-5: 24px;
+  --radius-s: 10px;
+  --radius: 16px;
+  --radius-l: 20px;
+  --control: 34px;
+  color-scheme: light;
+}
+
+/* Dark follows the system unless a page was set to light. The dashboard can
+   also force it with data-theme="dark"; keep the two blocks identical. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #101d1b;
+    --card: #182825;
+    --ink: #f3f8f6;
+    --hint: #adbfbb;
+    --line: #30423f;
+    --accent: #7addb7;
+    --soft: #234438;
+    --sand: #493614;
+    --ochre: #ffcd72;
+    --danger: #ffab9b;
+    --track: #354a44;
+    --brand: #16785d;
+    --brand-hover: #19674f;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #101d1b;
+  --card: #182825;
+  --ink: #f3f8f6;
+  --hint: #adbfbb;
+  --line: #30423f;
+  --accent: #7addb7;
+  --soft: #234438;
+  --sand: #493614;
+  --ochre: #ffcd72;
+  --danger: #ffab9b;
+  --track: #354a44;
+  --brand: #16785d;
+  --brand-hover: #19674f;
+  color-scheme: dark;
+}

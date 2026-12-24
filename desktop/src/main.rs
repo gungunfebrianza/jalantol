@@ -867,6 +867,15 @@ fn shutdown(state: &Shared) {
 }
 
 fn main() {
+    // WebKitGTK's DMA-BUF renderer can leave the window blank on NVIDIA's driver
+    // ("Failed to create GBM buffer"). An existing setting wins.
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/proc/driver/nvidia").exists()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        // SAFETY: first thing in main, before any other thread exists.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     // Build the shared client before the async runtime exists.
     let _ = client();
     let state = Shared::default();

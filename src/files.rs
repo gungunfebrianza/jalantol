@@ -466,6 +466,14 @@ pub enum Source<'a> {
 }
 
 impl Source<'_> {
+    /// Display name of the listed folder.
+    pub fn folder_name(&self, root: &Path) -> String {
+        root.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn entries(&self, root: &Path, rel: &str) -> Result<Vec<(Option<String>, io::Result<Info>)>> {
         Ok(match self {
             Self::Ambient => {
@@ -711,11 +719,7 @@ pub fn list_from(
         share_id: Some(hex::encode(Sha256::digest(
             root.as_os_str().as_encoded_bytes(),
         ))),
-        folder: root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        folder: source.folder_name(root),
         write,
         entries,
         skipped,

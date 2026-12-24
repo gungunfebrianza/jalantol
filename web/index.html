@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Jalantol · Shared files</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/components.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -17,7 +20,7 @@
   <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
 </svg>
 <header>
-  <div class="brand"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#075847"/><path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/><path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/></svg>Jalantol</div>
+  <div class="brand"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#096848"/><path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/><path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/></svg>Jalantol</div>
   <button id="leave" hidden>Disconnect</button>
 </header>
 <main>
@@ -63,20 +66,26 @@
         <option value="size">Largest first</option>
       </select>
     </div>
+    <label class="deep"><input type="checkbox" id="deep"> Include subfolders in search</label>
     <div id="drop" hidden>Drop files here to upload to this folder</div>
-    <div id="transfers" hidden>
+    <div id="transfers" class="card" hidden>
       <div class="bar">
         <strong id="progressLabel" role="status"></strong>
         <button id="cancel">Cancel</button>
         <button id="retry" hidden>Retry failed</button>
       </div>
       <progress id="progress" max="1" value="0" aria-label="Upload progress"></progress>
+      <small id="rate"></small>
       <div id="failures"></div>
     </div>
     <p id="status" role="status"></p>
-    <div class="panel">
+    <div class="panel card">
       <div class="bar"><nav id="crumbs" aria-label="Folder path"></nav>
-        <button id="reload" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#refresh"/></svg></button>
+        <button id="all">Select page</button><button id="reload" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#refresh"/></svg></button>
+      </div>
+      <div id="selection" class="bar" hidden>
+        <strong id="selected" role="status"></strong>
+        <div><button id="clear">Clear</button><button id="zip" class="primary">Download ZIP</button></div>
       </div>
       <div id="rows"></div>
       <footer class="bar"><span id="count"></span>
@@ -86,6 +95,7 @@
       </footer>
     </div>
     <form id="save" method="post" action="/download" hidden><input name="path"><input name="key" type="password" autocomplete="off"></form>
+    <form id="archive" method="post" action="/archive" hidden><input name="paths"><input name="key" type="password" autocomplete="off"></form>
   </section>
 </main>
 </body>

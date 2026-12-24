@@ -854,3 +854,100 @@ fn interrupt_stops_the_host_cleanly() {
     assert_eq!(temps(host.path()), Vec::<String>::new());
     assert!(!host.path().join("open").exists());
 }
+
+#[test]
+fn browser_listings_page_sort_and_search() {
+    let host = tempdir().unwrap();
+    fs::create_dir_all(host.path().join("shots/old")).unwrap();
+    for name in ["a10", "a2", "b"] {
+        fs::write(host.path().join(name), name).unwrap();
+    }
+    fs::write(host.path().join("shots/old/A-final"), "x").unwrap();
+    let s = Server::start(host.path(), false);
+    let get = |query: &str| -> serde_json::Value {
+        client()
+            .get(format!("{}/list?{query}", s.1))
+            .bearer_auth(KEY)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap()
+    };
+    let paths = |v: &serde_json::Value| -> Vec<String> {
+        v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = get("limit=2");
+    assert_eq!(paths(&first), ["shots", "a2"]);
+    assert_eq!(first["total"], 4);
+    assert_eq!(paths(&get("limit=2&offset=2")), ["a10", "b"]);
+    assert_eq!(paths(&get("limit=9&q=A")), ["a2", "a10"]);
+    assert_eq!(
+        paths(&get("limit=9&q=a&deep=true")),
+        ["shots/old/A-final", "a2", "a10"]
+    );
+    // Older clients ask without a limit and see what they always did.
+    assert!(get("").get("total").is_none());
+}
+
+#[test]
+fn chosen_files_and_folders_download_as_one_zip() {
+    let host = tempdir().unwrap();
+    fs::create_dir_all(host.path().join("in/sub")).unwrap();
+    fs::write(host.path().join("in/sub/deep.txt"), "deep content").unwrap();
+    fs::write(host.path().join("in/top.txt"), "top content").unwrap();
+    let s = Server::start(host.path(), false);
+    let post = |key: &str, paths: &str| {
+        client()
+            .post(format!("{}/archive", s.1))
+            .form(&[("key", key), ("paths", paths)])
+            .send()
+            .unwrap()
+    };
+    let response = post(KEY, r#"["in/sub","in/top.txt"]"#);
+    assert_eq!(response.status(), 200);
+    let body = response.bytes().unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    let mut read = |name: &str| {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+        text
+    };
+    assert_eq!(read("sub/deep.txt"), "deep content");
+    assert_eq!(read("top.txt"), "top content");
+    assert_eq!(post("wrong", r#"["in"]"#).status(), 401);
+    assert_eq!(post(KEY, r#"["../x"]"#).status(), 400);
+    assert_eq!(post(KEY, "[]").status(), 400);
+}
+
+#[test]
+fn assets_revalidate_and_text_is_compressed() {
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("f"), vec![b'a'; 4096]).unwrap();
+    let s = Server::start(host.path(), false);
+    let c = client();
+    let first = c.get(format!("{}/app.js", s.1)).send().unwrap();
+    assert_eq!(first.headers()["cache-control"], "no-cache");
+    let tag = first.headers()["etag"].clone();
+    let again = c
+        .get(format!("{}/app.js", s.1))
+        .header("if-none-match", tag)
+        .send()
+        .unwrap();
+    assert_eq!(again.status(), 304);
+    let gzip = |path: &str| {
+        c.get(format!("{}{path}", s.1))
+            .header("accept-encoding", "gzip")
+            .bearer_auth(KEY)
+            .send()
+            .unwrap()
+    };
+    assert_eq!(gzip("/app.js").headers()["content-encoding"], "gzip");
+    let file = gzip("/file?path=f");
+    assert!(!file.headers().contains_key("content-encoding"));
+    assert_eq!(file.headers()["content-length"], "4096");
+}

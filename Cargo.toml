@@ -51,12 +51,18 @@ unicode-normalization = "0.1"
 fastcdc = "5"
 hmac = { version = "0.12", optional = true }
 zeroize = { version = "1.8", optional = true, features = ["derive"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
+zip = { version = "4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Power", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+# Reads back the archives the server writes.
+zip = { version = "4", default-features = false }
 
 [profile.release]
 strip = true

@@ -25,6 +25,10 @@ use std::{
 
 /// Parallel transfers per sync.
 const WORKERS: usize = 4;
+/// Small downloads spend their time waiting for the disk to flush, and flushes
+/// that overlap are committed together, so more of them run at once.
+const SMALL_WORKERS: usize = 32;
+const SMALL: u64 = 256 * 1024;
 /// Files at least this large are uploaded and downloaded resumably.
 const RESUME_MIN: u64 = 4 << 20;
 /// A transfer fails when no bytes arrive for this long.
@@ -943,26 +947,31 @@ impl Peer {
         cache: &HashCache,
         done: impl Fn(&Job) + Sync,
     ) -> Vec<String> {
-        let next = AtomicUsize::new(0);
         let failures = Mutex::new(vec![]);
-        std::thread::scope(|scope| {
-            for _ in 0..WORKERS.min(jobs.len()) {
-                scope.spawn(|| {
-                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        match self.transfer(root, job, cache) {
-                            Ok(()) => done(job),
-                            Err(e) => {
-                                eprintln!("FAILED  {}  ({e:#})", job.path);
-                                failures
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .push(job.path.clone());
+        // Uploads stay at WORKERS: the host accepts only that many.
+        let (small, rest): (Vec<&Job>, Vec<&Job>) =
+            jobs.iter().partition(|j| !j.push && j.size < SMALL);
+        for (jobs, workers) in [(small, SMALL_WORKERS), (rest, WORKERS)] {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers.min(jobs.len()) {
+                    scope.spawn(|| {
+                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            match self.transfer(root, job, cache) {
+                                Ok(()) => done(job),
+                                Err(e) => {
+                                    eprintln!("FAILED  {}  ({e:#})", job.path);
+                                    failures
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .push(job.path.clone());
+                                }
                             }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        }
         let mut failures = failures
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);

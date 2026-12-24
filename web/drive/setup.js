@@ -9,8 +9,20 @@ async function task(text, run) {
   el("message").textContent=text;
   try {await run();el("message").textContent="";}
   catch(e){el("message").textContent=String(e);}
-  finally {busy=false;document.querySelectorAll("button,input").forEach(b=>b.disabled=false);}
+  finally {busy=false;document.querySelectorAll("button,input").forEach(b=>b.disabled=false);ready();}
 }
+// "Open dashboard" stays off until everything it needs is there.
+function ready() {
+  const missing = [
+    !state?.signedIn && "connect Google Drive",
+    !el("device").value.trim() && "name this device",
+    !el("source").value && "choose a backup source",
+    !el("restore").value && "choose a restore destination",
+  ].filter(Boolean);
+  el("start").disabled = busy || missing.length > 0;
+  el("missing").textContent = missing.length ? "To continue: " + missing.join(", ") + "." : "";
+}
+el("device").oninput = ready;
 async function inspect(initial=false) {
   state=await invoke("diagnostics");
   el("status").textContent=state.port ? "Connected · 127.0.0.1:"+state.port : state.signedIn ? "Sign-in saved" : "Setup required";

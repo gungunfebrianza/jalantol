@@ -834,19 +834,24 @@ pub(super) async fn serve_routes(
                 .route("/api/v1/projects/{channel}/{op}", post(bridge));
         }
         router=router.route("/",get(async||([(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(header::CACHE_CONTROL,"no-store")],Html(include_str!("../../web/drive/index.html")))))
-        .route("/drive.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/drive.js"))))
-        .route("/workspace.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/workspace.js"))))
-        .route("/storage.js",get(async||([(header::CONTENT_TYPE,"text/javascript")],include_str!("../../web/drive/storage.js"))))
-        .route("/workspace.css",get(async||([(header::CONTENT_TYPE,"text/css")],include_str!("../../web/drive/workspace.css"))))
+        .route("/drive.js",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/javascript",include_str!("../../web/drive/drive.js"))))
+        .route("/workspace.js",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/javascript",include_str!("../../web/drive/workspace.js"))))
+        .route("/storage.js",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/javascript",include_str!("../../web/drive/storage.js"))))
+        .route("/tokens.css",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/css",include_str!("../../web/drive/tokens.css"))))
+        .route("/components.css",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/css",include_str!("../../web/drive/components.css"))))
+        .route("/drive.css",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/css",include_str!("../../web/drive/drive.css"))))
+        .route("/workspace.css",get(async|h: HeaderMap|crate::server::web::asset(&h,"text/css",include_str!("../../web/drive/workspace.css"))))
         .route("/api",post(api));
     }
-    let routes = router.with_state(Arc::new(StateData {
-        hub: hub.clone(),
-        owner: zeroize::Zeroizing::new(owner),
-        host,
-        failures: Mutex::default(),
-        sessions: Mutex::default(),
-    }));
+    let routes = router
+        .layer(crate::server::web::compression())
+        .with_state(Arc::new(StateData {
+            hub: hub.clone(),
+            owner: zeroize::Zeroizing::new(owner),
+            host,
+            failures: Mutex::default(),
+            sessions: Mutex::default(),
+        }));
     let socket = tokio::net::TcpListener::from_std(listener)?;
     if hub.runtime.tls.is_some() && (peer_only || hub.coordinator.is_some()) {
         return peer_tls::serve(socket, hub, routes).await;

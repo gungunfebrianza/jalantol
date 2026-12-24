@@ -1,0 +1,158 @@
+/* Base components. Pages add layout; they should not restyle these. */
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--text) / 1.5 var(--font);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+/* Button */
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control);
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s;
+}
+button:hover {
+  background: var(--soft);
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.52;
+}
+.primary {
+  background: var(--brand);
+  color: #fff;
+}
+.primary:hover {
+  background: var(--brand-hover);
+}
+.primary:disabled:hover {
+  background: var(--brand);
+}
+.outline {
+  background: var(--card);
+  border-color: var(--line);
+}
+
+/* Input */
+input:not([type="checkbox"], [type="file"]),
+select {
+  min-height: var(--control);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--card);
+}
+input[type="checkbox"] {
+  accent-color: var(--brand);
+}
+select {
+  cursor: pointer;
+}
+:is(button, input, select, summary, a):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Card */
+.card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+/* Pill */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 30px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Progress bar */
+.track,
+progress {
+  height: 7px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: var(--track);
+}
+.track div {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.35s;
+}
+progress {
+  display: block;
+  width: 100%;
+  appearance: none;
+}
+progress::-webkit-progress-bar {
+  background: var(--track);
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+/* Dialog */
+dialog {
+  width: min(460px, 94%);
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 80px #051d1850;
+}
+dialog::backdrop {
+  background: #0c262469;
+  backdrop-filter: blur(3px);
+}
+
+/* Empty state */
+.empty {
+  padding: 45px 24px;
+  color: var(--hint);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
