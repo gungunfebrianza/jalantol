@@ -137,7 +137,8 @@ fn base() -> Result<PathBuf> {
 fn settings() -> Result<PathBuf> {
     Ok(base()?.join("desktop.json"))
 }
-fn agent() -> Result<Command> {
+/// The `jalantol` executable next to the desktop app, with no window.
+fn executable() -> Result<Command> {
     let path = std::env::current_exe()
         .map_err(error)?
         .with_file_name(if cfg!(windows) {
@@ -154,7 +155,12 @@ fn agent() -> Result<Command> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    command.arg("drive").stdin(Stdio::null());
+    command.stdin(Stdio::null());
+    Ok(command)
+}
+fn agent() -> Result<Command> {
+    let mut command = executable()?;
+    command.arg("drive");
     Ok(command)
 }
 
@@ -341,6 +347,183 @@ impl Drop for Running {
     }
 }
 
+/// A folder shared with `jalantol serve`, started from the desktop app.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+struct ShareOptions {
+    folder: PathBuf,
+    #[serde(default)]
+    write: bool,
+    #[serde(default)]
+    tailscale: bool,
+}
+impl ShareOptions {
+    fn check(&self) -> Result<PathBuf> {
+        if !self.folder.is_absolute() || !self.folder.is_dir() {
+            return Err("Choose an existing local folder.".into());
+        }
+        let folder = self.folder.canonicalize().map_err(error)?;
+        if folder.parent().is_none() {
+            return Err("Share a folder, not an entire drive.".into());
+        }
+        // Never expose Jalantol's own state (catalog, sign-in, keys).
+        if let Some(state) = dirs::data_local_dir().map(|d| d.join(".jalantol"))
+            && let Ok(state) = state.canonicalize()
+            && folder.starts_with(&state)
+        {
+            return Err("Choose a folder outside Jalantol's own data.".into());
+        }
+        Ok(folder)
+    }
+}
+fn share_settings() -> Result<PathBuf> {
+    Ok(base()?.join("share.json"))
+}
+
+struct Sharing {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    options: ShareOptions,
+    url: String,
+    key: String,
+    stopped: bool,
+}
+impl Sharing {
+    /// Closes stdin (the share stops as on Ctrl+C), waits up to `grace`, then kills.
+    fn stop(&mut self, grace: Duration) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        drop(self.stdin.take());
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+    fn info(&self) -> Value {
+        json!({"folder":self.options.folder,"write":self.options.write,
+            "tailscale":self.options.tailscale,"url":self.url,"key":self.key})
+    }
+}
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        self.stop(STOP_GRACE);
+    }
+}
+
+/// The address and key a share prints once it listens.
+#[derive(Default, Debug, PartialEq)]
+struct Banner {
+    url: String,
+    key: String,
+}
+impl Banner {
+    /// Reads one line of `jalantol serve` output; true once the share is ready.
+    fn read(&mut self, line: &str) -> bool {
+        if let Some(url) = line.strip_prefix("Open: ")
+            && url.starts_with("http://")
+        {
+            self.url = url.trim().into();
+        }
+        if let Some(key) = line.strip_prefix("Access key: ") {
+            self.key = key.trim().into();
+        }
+        line.starts_with("Press Ctrl") && !self.url.is_empty() && !self.key.is_empty()
+    }
+}
+
+fn start_sharing(options: ShareOptions, log: &Log) -> Result<Sharing> {
+    let folder = options.check()?;
+    // 7433 is the usual port; another share already using it gets a free one.
+    let port = if TcpListener::bind(("0.0.0.0", 7433)).is_ok() {
+        "7433"
+    } else {
+        "0"
+    };
+    let mut cmd = executable()?;
+    cmd.arg("serve")
+        .arg(&folder)
+        .args(["--port", port, "--desktop-child"])
+        // A fresh random key for every share, never one from the environment.
+        .env_remove("JALANTOL_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if options.write {
+        cmd.arg("--write");
+    }
+    if options.tailscale {
+        cmd.arg("--tailscale");
+    }
+    let mut child = cmd.spawn().map_err(error)?;
+    job::assign(&child);
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().ok_or("Share output unavailable")?;
+    let stderr = child.stderr.take().ok_or("Share output unavailable")?;
+    let mut sharing = Sharing {
+        child,
+        stdin,
+        options,
+        url: String::new(),
+        key: String::new(),
+        stopped: false,
+    };
+    let detail = Arc::new(Mutex::new(String::new()));
+    {
+        let (detail, log) = (detail.clone(), log.clone());
+        thread::spawn(move || {
+            each_line(stderr, |line| {
+                if line.starts_with("Error:") {
+                    *detail.lock().unwrap() = line.chars().take(230).collect();
+                }
+                record(&log, &format!("share: {line}"));
+            });
+        });
+    }
+    let (tx, lines) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        each_line(stdout, |line| {
+            let _ = tx.send(line);
+        })
+    });
+    let mut banner = Banner::default();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if banner.read(&line) {
+                    sharing.url = banner.url;
+                    sharing.key = banner.key;
+                    return Ok(sharing);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                sharing.stop(Duration::ZERO);
+                return Err("The share did not start within 20 seconds. See diagnostics.".into());
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    sharing.stop(Duration::from_secs(2));
+    thread::sleep(Duration::from_millis(200));
+    let detail = detail.lock().unwrap().clone();
+    Err(if detail.is_empty() {
+        if sharing.options.tailscale {
+            "Could not start the share. Check that Tailscale is connected.".into()
+        } else {
+            "Could not start the share. See diagnostics.".into()
+        }
+    } else {
+        detail.trim_start_matches("Error:").trim().to_owned()
+    })
+}
+
 #[derive(Default)]
 struct Supervisor {
     running: Option<Running>,
@@ -357,6 +540,10 @@ struct Supervisor {
     helper: Option<Child>,
     quitting: bool,
     log: Log,
+    share: Option<Sharing>,
+    /// Why the last share stopped on its own, shown until the next start.
+    share_notice: String,
+    share_starting: bool,
 }
 
 /// Clears the busy flag when the guarded operation ends, however it ends.
@@ -765,6 +952,106 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
     Ok(())
 }
 
+/// The running share, after noticing if it stopped on its own.
+fn share_state(s: &mut Supervisor) -> Value {
+    if s.share
+        .as_mut()
+        .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
+    {
+        s.share.take();
+        s.share_notice = "The share stopped. See diagnostics, then start it again.".into();
+    }
+    let saved = share_settings()
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|v| serde_json::from_slice::<ShareOptions>(&v).ok());
+    json!({"running":s.share.as_ref().map(Sharing::info),"starting":s.share_starting,
+        "notice":s.share_notice,"saved":saved,"available":executable().is_ok()})
+}
+#[tauri::command]
+fn share_status(state: tauri::State<Shared>) -> Value {
+    share_state(&mut state.lock().unwrap())
+}
+#[tauri::command]
+async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> Result<Value> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = {
+            let mut s = shared.lock().unwrap();
+            if s.quitting {
+                return Err("Jalantol is closing.".into());
+            }
+            if s.share.is_some() || s.share_starting {
+                return Err("Stop the current share first.".into());
+            }
+            s.share_starting = true;
+            s.share_notice.clear();
+            s.log.clone()
+        };
+        let result = start_sharing(options.clone(), &log);
+        let mut s = shared.lock().unwrap();
+        s.share_starting = false;
+        let sharing = result.inspect_err(|e| s.share_notice = e.clone())?;
+        if s.quitting {
+            return Err("Jalantol is closing.".into());
+        }
+        let info = sharing.info();
+        s.share = Some(sharing);
+        drop(s);
+        // Remembered for next time; the key never is.
+        if let Ok(path) = share_settings() {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| {
+                std::fs::write(&path, serde_json::to_vec(&options).unwrap_or_default())
+            });
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(error)?
+}
+#[tauri::command]
+async fn stop_share(state: tauri::State<'_, Shared>) -> Result<()> {
+    let sharing = state.lock().unwrap().share.take();
+    // Open transfers get a few seconds to finish; stopping blocks, so not here.
+    tauri::async_runtime::spawn_blocking(move || drop(sharing))
+        .await
+        .map_err(error)
+}
+/// Opens the running share in the default browser. Only that address, never
+/// one from the page.
+#[tauri::command]
+fn open_share(state: tauri::State<Shared>) -> Result<()> {
+    let url = state
+        .lock()
+        .unwrap()
+        .share
+        .as_ref()
+        .map(|s| s.url.clone())
+        .ok_or("No folder is shared.")?;
+    if !url.starts_with("http://") || url.contains(['"', ' ', '&', '^', '|', '<', '>']) {
+        return Err("Unexpected share address.".into());
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", &url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(&url);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(error)
+}
+
 fn show(handle: &tauri::AppHandle) {
     if let Some(win) = handle.get_webview_window("main") {
         let _ = win.show();
@@ -854,11 +1141,12 @@ fn monitor(app: tauri::AppHandle, state: Shared, label: MenuItem<tauri::Wry>) {
 
 /// Stops helpers immediately and gives the agent a clean shutdown.
 fn shutdown(state: &Shared) {
-    let (running, helper) = {
+    let (running, helper, share) = {
         let mut s = state.lock().unwrap();
         s.quitting = true;
-        (s.running.take(), s.helper.take())
+        (s.running.take(), s.helper.take(), s.share.take())
     };
+    drop(share);
     if let Some(mut child) = helper {
         let _ = child.kill();
         let _ = child.wait();
@@ -896,7 +1184,11 @@ fn main() {
             connect_google,
             start_drive,
             drive_request,
-            unlock
+            unlock,
+            share_status,
+            start_share,
+            stop_share,
+            open_share
         ])
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "Open Jalantol", true, None::<&str>)?;
@@ -1004,6 +1296,38 @@ mod tests {
         assert_eq!(lines[2].len(), MAX_LINE);
         assert_eq!(lines[3], "y".repeat(10));
         assert_eq!(lines[4], "last");
+    }
+    #[test]
+    fn reads_the_share_banner() {
+        let mut banner = Banner::default();
+        for line in [
+            "Jalantol  |  read + write",
+            "Folder: \\\\?\\D:\\Berbagi",
+            "Open: http://100.64.0.10:7433/",
+        ] {
+            assert!(!banner.read(line));
+        }
+        assert!(!banner.read("Press Ctrl+C to stop."), "no key yet");
+        assert!(!banner.read("Access key: 00d23adef237bfad45ecf8f206528339a465a4a8a21947f5"));
+        assert!(banner.read("Press Ctrl+C to stop."));
+        assert_eq!(banner.url, "http://100.64.0.10:7433/");
+        assert_eq!(banner.key.len(), 48);
+    }
+    #[test]
+    fn shares_only_ordinary_folders() {
+        let base = std::env::current_dir().unwrap();
+        let share = |folder: PathBuf| ShareOptions {
+            folder,
+            write: false,
+            tailscale: false,
+        };
+        assert!(share(base.join("src")).check().is_ok());
+        assert!(share(PathBuf::from("src")).check().is_err(), "relative");
+        assert!(share(base.join("missing")).check().is_err());
+        let root = base.ancestors().last().unwrap().to_path_buf();
+        assert!(share(root).check().is_err(), "an entire drive");
+        let saved: ShareOptions = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
+        assert!(!saved.write && !saved.tailscale);
     }
     #[test]
     fn claims_reject_concurrent_helpers() {

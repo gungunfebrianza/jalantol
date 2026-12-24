@@ -1,0 +1,15 @@
+/* Share page additions to setup.css. */
+nav{display:flex;gap:var(--space-1);padding:3px;border:1px solid var(--line);border-radius:30px;background:var(--paper)}
+nav a{padding:5px 14px;border-radius:30px;color:var(--hint);font-size:var(--text-sm);font-weight:600;text-decoration:none}
+nav a:hover{color:var(--ink)}
+nav a[aria-current=page]{background:var(--card);color:var(--accent);box-shadow:var(--shadow)}
+code{font-family:var(--mono);font-size:.92em}
+#running h2{overflow-wrap:anywhere}
+#name{color:var(--accent)}
+#setup .path+h2{margin-top:var(--space-5)}
+#mode{margin-bottom:var(--space-2)}
+.path input#url,.path input#key{font-family:var(--mono)}
+.path button{background:var(--card);border-color:var(--line)}
+.danger{margin-top:var(--space-5);background:var(--danger);color:var(--card)}
+.danger:hover{background:var(--danger);filter:brightness(.9)}
+@media(max-width:800px){nav a{padding:5px 10px}}

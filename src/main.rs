@@ -47,8 +47,12 @@ enum Action {
         write: bool,
         /// Add a desktop tray menu for this share.
         #[cfg(feature = "tray")]
-        #[arg(long)]
+        #[arg(long, conflicts_with = "desktop_child")]
         tray: bool,
+        /// The desktop app owns a pipe for the lifetime of this share: closing
+        /// it stops the share as Ctrl+C would.
+        #[arg(long, hide = true)]
+        desktop_child: bool,
     },
     /// List a remote folder.
     Ls {
@@ -148,6 +152,7 @@ fn main() -> Result<()> {
             write,
             #[cfg(feature = "tray")]
             tray,
+            desktop_child,
         } => {
             let ip = if tailscale {
                 tailscale_ip()?
@@ -205,10 +210,23 @@ fn main() -> Result<()> {
                     runtime.shutdown_timeout(std::time::Duration::from_secs(5));
                 });
             }
-            let result =
-                runtime.block_on(server::serve(root, listener, token, write, paused, async {
+            let stop = async move {
+                if desktop_child {
+                    // Windows cannot send Ctrl+C to a windowless child, so the
+                    // desktop app asks for a stop by closing our stdin.
+                    let eof = tokio::task::spawn_blocking(|| {
+                        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                    });
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = eof => {}
+                    }
+                } else {
                     let _ = tokio::signal::ctrl_c().await;
-                }));
+                }
+            };
+            let result =
+                runtime.block_on(server::serve(root, listener, token, write, paused, stop));
             runtime.shutdown_timeout(std::time::Duration::from_secs(5));
             result
         }

@@ -174,11 +174,11 @@ const { createInterface } = require("node:readline");
     desktop.on("pageerror",e=>errors.push(e.message));
     await desktop.route("**/*", async route => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      if (!/^(setup\.(html|js|css)|index\.html|drive\.js|workspace\.(js|css)|storage\.js)$/.test(name)) return route.abort();
+      if (!/^((setup|share)\.(html|js|css)|index\.html|drive\.js|workspace\.(js|css)|storage\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
-    let signedIn=false, port=0, locked=false, startup=false;
-    const paths=["/source","/restore"];
+    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null;
+    const paths=["/source","/restore","/shared"];
     await desktop.exposeFunction("invoke",async (cmd,args={})=>{
       switch(cmd) {
         case "diagnostics": return {available:true,device:"studio",signedIn,port,locked,startup,restarts:0};
@@ -189,6 +189,15 @@ const { createInterface } = require("node:readline");
           assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[]});
           port=7543;return;
         case "unlock":locked=false;return;
+        case "share_status": return {running:sharing,starting:false,notice:"",saved,available:true};
+        case "start_share":
+          assert.deepEqual(args.options,{folder:"/shared",write:true,tailscale:false});
+          assert(!sharing);
+          saved=args.options;
+          sharing={...args.options,url:"http://127.0.0.1:7433/",key:"ab".repeat(24)};
+          return sharing;
+        case "stop_share": sharing=null; return;
+        case "open_share": assert(sharing); opened=true; return;
         case "drive_request":
           if(args.body.op==="login")return {session:"desktop"};
           if(args.body.op==="lock"){locked=true;return {};}
@@ -210,6 +219,9 @@ const { createInterface } = require("node:readline");
     for(const selector of ["#chooseSource","#chooseRestore","#startup","#start"]) await desktop.click(selector);
     await desktop.waitForSelector("#main");
     assert(startup);
+    // The desktop dashboard links to folder sharing; a browser one does not.
+    assert(await desktop.locator("#shareFolder").isVisible());
+    assert(!(await page.locator("#shareFolder").isVisible()));
     await desktop.click("#reset");
     await desktop.getByText(/Dashboard locked/).waitFor();
     assert(locked);
@@ -219,6 +231,27 @@ const { createInterface } = require("node:readline");
     await desktop.evaluate(()=>{lastInput=0;});
     await desktop.getByText(/Dashboard locked/).waitFor();
     assert(locked);
+    // Share a folder from the desktop app, then stop sharing.
+    await desktop.goto("http://desktop.test/share.html");
+    await desktop.waitForSelector("#start:disabled");
+    await desktop.click("#choose");
+    await desktop.check("#write");
+    await desktop.click("#start");
+    await desktop.waitForSelector("#running:not([hidden])");
+    assert.equal(await desktop.inputValue("#url"), "http://127.0.0.1:7433/");
+    assert.equal(await desktop.getAttribute("#key", "type"), "password");
+    await desktop.click("#reveal");
+    assert.equal(await desktop.getAttribute("#key", "type"), "text");
+    await desktop.click("#open");
+    assert(opened);
+    await desktop.click("#stop");
+    await desktop.waitForSelector("#setup:not([hidden])");
+    assert(!sharing);
+    // The last folder and options are offered again.
+    await desktop.reload();
+    await desktop.waitForSelector("#start:enabled");
+    assert.equal(await desktop.inputValue("#folder"), "/shared");
+    assert(await desktop.isChecked("#write"));
     await desktop.close();
     assert.deepEqual(errors, []);
     console.log("Browser flow passed");

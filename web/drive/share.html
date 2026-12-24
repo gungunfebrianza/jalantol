@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jalantol · Share a folder</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="components.css"><link rel="stylesheet" href="setup.css"><link rel="stylesheet" href="share.css"></head>
+<body>
+<header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#096848"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span>
+<nav aria-label="Desktop sections"><a href="setup.html?from=share">Drive backup</a><a href="share.html" aria-current="page">Share a folder</a></nav>
+<span id="status" role="status">Checking this computer…</span></header>
+<main>
+<aside><span class="eyebrow">FOLDER SHARING</span><h1>Open it<br>anywhere.</h1>
+<p>Share one folder with your phone, laptop or DGX Spark. They open it in a browser with the access key. Nothing to install there.</p>
+<svg viewBox="0 0 380 210" aria-hidden="true"><circle cx="282" cy="54" r="31" fill="#ffce76"/><path fill="#aad4b2" d="M0 150Q78 16 193 105Q276 40 380 90V210H0Z"/><path d="M0 139Q97 77 203 141Q289 90 380 122V210H0Z" fill="#56a786"/><path fill="#176f57" d="M0 173Q144 162 236 148Q340 116 380 140V210H0Z"/><path d="M145 210Q346 141 198 131Q111 124 209 103Q136 126 211 127Q410 136 302 210Z" fill="#f8eed1"/><path d="M218 210Q357 145 208 129Q131 123 209 103" fill="none" stroke="#317c62" stroke-dasharray="10 7" stroke-width="2"/></svg>
+<details><summary>How it works</summary><p>Jalantol runs <code>jalantol serve</code> for you. Tailscale encrypts the connection between your devices; the share is never opened to the internet. Stopping the share, or quitting Jalantol from the tray, lets open transfers finish first.</p></details></aside>
+<section>
+<div id="setup">
+<h2><b>1</b> Choose a folder</h2>
+<label for="folder">Folder to share</label><div class="path"><input id="folder" readonly placeholder="Choose the folder to share"><button id="choose">Browse</button></div>
+<h2><b>2</b> Choose access</h2>
+<label class="check"><input type="checkbox" id="tailscale">Reachable from my Tailscale devices</label>
+<small>Off: only this computer can open the share, which is handy for a first try.</small>
+<label class="check"><input type="checkbox" id="write">Allow uploads and replacements</label>
+<small id="writeHint">Anyone with the key can add files, and replace files through sync, anywhere in this folder. To only receive files, share a dedicated inbox.</small>
+<button class="primary" id="start" disabled>Start sharing →</button>
+<small id="missing" aria-live="polite"></small>
+</div>
+<div id="running" hidden>
+<h2>Sharing <span id="name"></span></h2>
+<p id="mode"></p>
+<label for="url">Address</label><div class="path"><input id="url" readonly><button id="copyUrl">Copy</button><button id="open">Open</button></div>
+<label for="key">Access key</label><div class="path"><input id="key" type="password" readonly autocomplete="off"><button id="reveal" aria-pressed="false">Show</button><button id="copyKey">Copy</button></div>
+<small>Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.</small>
+<button class="primary danger" id="stop">Stop sharing</button>
+</div>
+<p id="message" role="alert"></p></section></main>
+<script src="share.js"></script></body></html>

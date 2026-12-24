@@ -50,6 +50,12 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 **Write access applies to the whole share.** Browser uploads and `send` refuse duplicate names, but anyone with the key and network access can replace files through sync. Share a dedicated inbox if you only want to receive files there.
 
+### Share from the desktop app
+
+Prefer not to use a terminal? Open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. The app remembers the folder and options, never the key. It refuses an entire drive and Jalantol's own data folder.
+
+![The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button](docs/screenshots/desktop-share.png)
+
 ## Google Drive
 
 **[Jalantol 0.7.0](https://github.com/gungunfebrianza/jalantol/releases/tag/v0.7.0)** adds the Baper companion for guided Drive setup, live upload progress and verified recovery. [Download the Windows x64 ZIP](https://github.com/gungunfebrianza/jalantol/releases/download/v0.7.0/Jalantol-0.7.0-windows-x64.zip), extract the folder and start `jalantol-desktop.exe`. Keep `jalantol.exe` next to it. Read the [upgrade guide](docs/drive/README.md#upgrading-to-070) before replacing an existing installation.

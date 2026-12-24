@@ -649,6 +649,11 @@ function go(t) {
   render();
 }
 document.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+// The desktop app can also share a folder; a browser dashboard cannot.
+if (nativeDrive) {
+  $("shareFolder").hidden = false;
+  $("shareFolder").onclick = () => location.assign("share.html");
+}
 $("filters").onclick = (e) => {
   if (e.target.dataset.filter) {
     filter = e.target.dataset.filter;

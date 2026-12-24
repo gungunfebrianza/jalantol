@@ -951,3 +951,56 @@ fn assets_revalidate_and_text_is_compressed() {
     assert!(!file.headers().contains_key("content-encoding"));
     assert_eq!(file.headers()["content-length"], "4096");
 }
+
+/// The desktop app stops a share by closing its stdin, since Windows cannot
+/// send Ctrl+C to a windowless child.
+#[test]
+fn closing_stdin_stops_a_desktop_share() {
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("a.txt"), "a").unwrap();
+    let cache = tempdir().unwrap();
+    let mut child = Command::new(BIN)
+        .env_remove("JALANTOL_TOKEN")
+        .env("JALANTOL_CACHE_DIR", cache.path())
+        .args(["serve", "--port", "0", "--write", "--desktop-child"])
+        .arg(host.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut url, mut key) = (String::new(), String::new());
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if let Some(u) = line.strip_prefix("Open: ") {
+            url = u.trim_end_matches('/').to_owned();
+        }
+        if let Some(k) = line.strip_prefix("Access key: ") {
+            key = k.to_owned();
+        }
+        if line.starts_with("Press Ctrl") {
+            break;
+        }
+    }
+    // A fresh key is generated for every desktop share.
+    assert_eq!(key.len(), 48);
+    let listed = client()
+        .get(format!("{url}/list?path="))
+        .bearer_auth(&key)
+        .send()
+        .unwrap();
+    assert!(listed.status().is_success());
+    drop(child.stdin.take());
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "share did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+    assert!(TcpStream::connect(&url[7..]).is_err());
+}
