@@ -72,7 +72,8 @@ jobs:
           cp docs/drive/* "$dir/Guide/"
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/jalantol.exe desktop/target/release/jalantol-desktop.exe "$dir/"
-            sed "s/{VERSION}/$VERSION/g" packaging/START-HERE-windows.txt | sed 's/$/\r/' > "$dir/START-HERE.txt"
+            # Notepad-friendly CRLF, whatever line endings the checkout used.
+            sed -e 's/\r$//' -e "s/{VERSION}/$VERSION/g" -e 's/$/\r/' packaging/START-HERE-windows.txt > "$dir/START-HERE.txt"
             archive="$name.zip"
             (cd dist && 7z a -tzip "$archive" "$name" > /dev/null)
           else
@@ -86,7 +87,7 @@ jobs:
             if [[ "$RUNNER_OS" == Linux ]]; then
               cp desktop/org.jalantol.policy "$dir/"
             fi
-            sed -e "s/{VERSION}/$VERSION/g" -e "s/{PLATFORM}/$LABEL/g" -e "s|{DESKTOP}|$line|" \
+            sed -e 's/\r$//' -e "s/{VERSION}/$VERSION/g" -e "s/{PLATFORM}/$LABEL/g" -e "s|{DESKTOP}|$line|" \
               packaging/START-HERE-unix.txt > "$dir/START-HERE.txt"
             archive="$name.tar.gz"
             # tar keeps the executable bit, so nothing needs chmod after extraction.
