@@ -609,13 +609,14 @@ fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
     let (_dir, h, _) = fixture(false);
     fs::write(h.root.join("kept.txt"), "kept")?;
     fs::write(h.root.join("gone.txt"), "gone")?;
+    fs::write(h.root.join("edited.txt"), "edited")?;
     h.scan("", "archive", "once", true, "")?;
     while h.work()? {}
     let id = |path: &str| -> Result<i64> {
         Ok(h.db()
             .query_row("SELECT id FROM jobs WHERE j_path=?", [path], |r| r.get(0))?)
     };
-    for path in ["kept.txt", "gone.txt"] {
+    for path in ["kept.txt", "gone.txt", "edited.txt"] {
         let job = id(path)?;
         let j = h.version(job)?;
         h.db().execute(
@@ -625,6 +626,8 @@ fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
     }
     // Crash after the move of gone.txt but before the catalog recorded it.
     fs::remove_file(h.root.join("gone.txt"))?;
+    // Edited before the restart: still on disk, so it was not moved.
+    fs::write(h.root.join("edited.txt"), "edited again, and longer")?;
     h.init()?;
     let archived = |path: &str| -> Result<bool> {
         let job = id(path)?;
@@ -636,6 +639,7 @@ fn interrupted_archive_is_reconciled_at_startup() -> Result<()> {
     };
     assert!(archived("gone.txt")?);
     assert!(!archived("kept.txt")?);
+    assert!(!archived("edited.txt")?);
     assert!(h.root.join("kept.txt").exists());
     let left: i64 = h
         .db()
@@ -664,6 +668,12 @@ fn catalog_checks_gate_destructive_work_and_backups_verify() -> Result<()> {
     while h.work()? {}
     h.require_integrity()?;
     h.set("integrity", &json!({"ok":false}).to_string())?;
+    assert!(h.require_integrity().is_err());
+    h.check_catalog(true)?;
+    h.require_integrity()?;
+    // A quick check (as at startup) does not clear a failed full check.
+    h.set("integrity_full", &json!({"ok":false}).to_string())?;
+    h.check_catalog(false)?;
     assert!(h.require_integrity().is_err());
     h.check_catalog(true)?;
     h.require_integrity()?;

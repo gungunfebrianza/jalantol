@@ -431,6 +431,13 @@ impl Hub {
                 Ok(())
             };
             record(json!({"format":1,"device":self.device,"at":now(),"account":self.identify()}))?;
+            // One read snapshot for the whole export (uploads go on meanwhile),
+            // taken before the pins: every job, member and root it lists is
+            // consistent, and every listed job was done when the pins were written.
+            // Dropping the read-only transaction ends the snapshot.
+            let reader = self.reader()?;
+            let db = reader.unchecked_transaction()?;
+            db.query_row("SELECT count(*) FROM meta", [], |_| Ok(()))?;
             {
                 let mut db = self.db();
                 let tx = db.transaction()?;
@@ -450,8 +457,6 @@ impl Hub {
                 tx.execute("INSERT OR REPLACE INTO meta VALUES('kit_last',?)", [&tag])?;
                 tx.commit()?;
             }
-            // The export reads a snapshot through its own connection: uploads go on.
-            let db = self.reader()?;
             let mut stmt=db.prepare("SELECT id,data,finished,id IN(SELECT job FROM invalid) FROM jobs WHERE state IN ('done','restoring') ORDER BY id")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {

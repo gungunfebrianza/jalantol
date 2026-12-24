@@ -443,19 +443,23 @@ impl Hub {
             .unwrap_or(0))
     }
     fn prefs(&self) -> Result<Prefs> {
-        let cached = self.runtime.prefs.lock().unwrap().clone();
-        let mut prefs = match cached {
-            Some(p) => p,
+        // The cache stays locked while the row is read: otherwise a `set` between
+        // the read and the store would be overwritten by the stale value. `set`
+        // never holds the database lock while it takes this one.
+        let mut cache = self.runtime.prefs.lock().unwrap();
+        let mut prefs = match &*cache {
+            Some(p) => p.clone(),
             None => {
                 let p: Prefs = self
                     .config("prefs")?
                     .map(|s| serde_json::from_str(&s))
                     .transpose()?
                     .unwrap_or_default();
-                *self.runtime.prefs.lock().unwrap() = Some(p.clone());
+                *cache = Some(p.clone());
                 p
             }
         };
+        drop(cache);
         if prefs.pause_until > 0 && prefs.pause_until <= now() {
             prefs.paused = false;
             prefs.pause_until = 0;

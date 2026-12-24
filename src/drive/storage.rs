@@ -314,21 +314,29 @@ impl Hub {
     pub(super) fn finish_archiving(&self) -> Result<()> {
         let pending = self
             .db()
-            .prepare("SELECT job,path,size,modified FROM archiving")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })?
+            .prepare("SELECT job,path FROM archiving")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (job, path, size, modified) in pending {
-            let present = scan::open_checked(&self.root, &path)
-                .ok()
-                .and_then(|f| f.metadata().ok())
-                .is_some_and(|m| m.len() as i64 == size && queue::modified(&m) as i64 == modified);
+        for (job, path) in pending {
+            // Only a file that is really gone was moved. One that is still there,
+            // changed or not, was kept; anything else is decided on a later start.
+            let present = crate::files::resolve(&self.root, &path)
+                .map_err(|e| e.to_string())
+                .and_then(|p| match p.symlink_metadata() {
+                    Ok(_) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e.to_string()),
+                });
+            let present = match present {
+                Ok(present) => present,
+                Err(e) => {
+                    self.log(
+                        "archive",
+                        &format!("Interrupted archive of {path} left for the next start: {e}"),
+                    );
+                    continue;
+                }
+            };
             let mut db = self.db();
             let tx = db.transaction()?;
             if !present {

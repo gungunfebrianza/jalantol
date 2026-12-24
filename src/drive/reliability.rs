@@ -186,6 +186,10 @@ impl Hub {
         let report = json!({"at":now(),"ok":result.is_ok(),"full":full,
             "detail":result.as_ref().err().map(|e| e.to_string()).unwrap_or_default()});
         self.set("integrity", &report.to_string())?;
+        if full {
+            // Kept apart: a later quick check must not clear a failed full one.
+            self.set("integrity_full", &report.to_string())?;
+        }
         if let Err(e) = &result {
             self.set(
                 "health",
@@ -207,6 +211,14 @@ impl Hub {
         ensure!(
             report["ok"] == true,
             "Catalog check pending or failed. Wait for the check or restore a catalog backup."
+        );
+        let full: Value = self
+            .config("integrity_full")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        ensure!(
+            full.is_null() || full["ok"] == true,
+            "The last full catalog check failed. Restore a catalog backup or wait for a full check to pass."
         );
         Ok(())
     }

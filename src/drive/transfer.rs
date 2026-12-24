@@ -725,8 +725,18 @@ impl Hub {
         let _guard = self.runtime.restore.write().unwrap();
         let res = (|| -> Result<String> {
             if verify {
+                // The plaintext hash is checked during the download either way.
                 let wire = job.read_back(self, std::io::sink())?;
-                ensure!(wire == job.checksum, "Drive checksum mismatch");
+                if job.checksum.len() == 64 {
+                    ensure!(wire == job.checksum, "Drive checksum mismatch");
+                } else {
+                    // Versions from releases that stored no checksum get the one
+                    // this verified read-back produced.
+                    self.db().execute(
+                        "UPDATE jobs SET data=json_set(data,'$.checksum',?) WHERE id=? AND length(coalesce(json_extract(data,'$.checksum'),''))!=64",
+                        params![wire, id],
+                    )?;
+                }
                 return Ok(format!(
                     "Read-back verified {}",
                     chrono::Local::now().format("%F %R")

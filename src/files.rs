@@ -955,11 +955,59 @@ pub struct Anchor {
     name: String,
 }
 
+/// Staging names this process is writing right now. On Windows a file's
+/// directory entry often keeps its creation time while it stays open, so the
+/// sweep cannot tell a live upload from an abandoned one by age alone.
+static LIVE: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// Keeps `name` out of [`sweep_temps`] while it is held.
+pub struct Live(String);
+
+impl Live {
+    pub fn new(name: &str) -> Self {
+        *LIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default() += 1;
+        Self(name.to_owned())
+    }
+
+    /// Holds `name` only if nothing else in this process does.
+    pub fn claim(name: &str) -> Option<Self> {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.contains_key(name) {
+            return None;
+        }
+        live.insert(name.to_owned(), 1);
+        Some(Self(name.to_owned()))
+    }
+
+    fn held(name: &str) -> bool {
+        LIVE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(name)
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = live.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                live.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// A staging file inside an [`Anchor`]'s folder, removed unless committed.
 pub struct Staged {
     dir: cap_std::fs::Dir,
     name: String,
     file: Option<File>,
+    _live: Live,
 }
 
 impl Staged {
@@ -1059,6 +1107,7 @@ impl Anchor {
                 Ok(file) => {
                     return Ok(Staged {
                         dir: self.dir.try_clone()?,
+                        _live: Live::new(&name),
                         name,
                         file: Some(file.into_std()),
                     });
@@ -1077,6 +1126,7 @@ impl Anchor {
             dir: self.dir.try_clone()?,
             name: name.to_owned(),
             file: Some(file),
+            _live: Live::new(name),
         })
     }
 
@@ -1235,6 +1285,7 @@ pub fn sweep_temps(source: &Source, root: &Path, max_age: Duration, budget: Dura
                 }
             } else if is_temp_name(&name)
                 && old
+                && !Live::held(&name)
                 && match source {
                     Source::Ambient => fs::remove_file(root.join(&rel)).is_ok(),
                     Source::Confined(share) => share.remove_file(&rel).is_ok(),
@@ -1690,6 +1741,21 @@ mod tests {
         );
         assert!(d.path().join(".jalantol-hashes.json").exists());
         assert!(d.path().join(".jalantol-fresh1").exists());
+        // An upload still writing an old-looking staging file keeps it.
+        fs::write(d.path().join(".jalantol-liveup"), "")?;
+        age(&d.path().join(".jalantol-liveup"), 7200);
+        let live = Live::new(".jalantol-liveup");
+        let sweep = || {
+            sweep_temps(
+                &Source::Ambient,
+                d.path(),
+                Duration::from_secs(3600),
+                Duration::from_secs(5),
+            )
+        };
+        assert_eq!(sweep(), 0);
+        drop(live);
+        assert_eq!(sweep(), 1);
         Ok(())
     }
 

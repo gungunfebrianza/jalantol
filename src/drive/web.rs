@@ -855,7 +855,16 @@ pub(super) async fn serve_routes(
     // request headers within 30 seconds or the connection is closed.
     let slots = Arc::new(tokio::sync::Semaphore::new(128));
     loop {
-        let (tcp, addr) = socket.accept().await?;
+        // A client that resets before it is accepted, or a full descriptor table,
+        // must not stop the agent: wait briefly and keep accepting.
+        let (tcp, addr) = match socket.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("Dashboard accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             drop(tcp);
             continue;

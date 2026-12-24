@@ -840,6 +840,8 @@ async fn upload(
         // Two writers appending to one part file would corrupt it.
         let _writing = try_lock_path(&s.locks, &format!("\0{}\0{part}", q.path))
             .ok_or((StatusCode::CONFLICT, "This upload is already in progress"))?;
+        // An open part file is never swept, however long the upload runs.
+        let _live = files::Live::new(&part);
         let (target, name) = (at.clone(), part.clone());
         let file = blocking(move || {
             let file = target.part(&name).map_err(|_| IO_ERROR)?;

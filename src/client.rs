@@ -584,7 +584,19 @@ impl Peer {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let part = dest.with_file_name(format!(".jalantol-{}.part", &hash[..16]));
+        // Parallel workers fetching two identical files must not share one part
+        // file: the second one to arrive uses a part of its own.
+        let shared = dest.with_file_name(format!(".jalantol-{}.part", &hash[..16]));
+        let (part, claim) = match files::Live::claim(&shared.to_string_lossy()) {
+            Some(claim) => (shared, claim),
+            None => {
+                let key = hex::encode(Sha256::digest(format!("{}\0{hash}", files::fold(rel))));
+                let own = dest.with_file_name(format!(".jalantol-{}.part", &key[..16]));
+                let claim = files::Live::claim(&own.to_string_lossy())
+                    .context("this file is already being downloaded")?;
+                (own, claim)
+            }
+        };
         let mut file = File::options()
             .read(true)
             .write(true)
@@ -612,6 +624,7 @@ impl Peer {
                     // there is no range request, so this cannot repeat).
                     drop(file);
                     fs::remove_file(&part)?;
+                    drop(claim);
                     return self.download_resumable(path, dest, hash, old, rel, cache);
                 }
                 have
