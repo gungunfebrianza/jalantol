@@ -2014,7 +2014,7 @@ mod tests {
             assert!(!banner.read(line));
         }
         assert!(!banner.read("Press Ctrl+C to stop."), "no key yet");
-        assert!(!banner.read("Access key: 00d23adef237bfad45ecf8f206528339a465a4a8a21947f5"));
+        assert!(!banner.read("Access key: 0123456789abcdef0123456789abcdef0123456789abcdef"));
         assert!(banner.read("Press Ctrl+C to stop."));
         assert_eq!(banner.url, "http://100.64.0.10:7433/");
         assert_eq!(banner.key.len(), 48);
