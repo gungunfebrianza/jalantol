@@ -1,6 +1,6 @@
 {
   "productName": "Jalantol",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "identifier": "com.jalantol.desktop",
   "build": {
     "frontendDist": "../web/drive"

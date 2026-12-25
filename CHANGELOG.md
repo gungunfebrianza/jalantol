@@ -3,16 +3,26 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
-## Unreleased
+## 0.8.6
 
+A small release on top of 0.8.5.
+
+- Windows: `jalantol service uninstall` left the share running, and
+  installing a service again kept the old share alive beside the new task:
+  ending the task stopped only its console host. Both now stop the share
+  itself. Found by the new Windows end-to-end test.
 - A share on battery stays awake only for requests that carry the access
   key: loading the share's page without it no longer counts as use.
 - Desktop: two syncs started at the same moment could both start, and the
   first could then no longer be stopped; the sync page also hides **Stop**
   as soon as a sync ends.
+- The Mac `START-HERE.txt` names 0.8.2 as the last release with the old
+  folder layout (0.8.5's said 0.8.4, which was never published).
 - The Mac install and two-way sync guides now follow 0.8.5, with new
-  screenshots; posts no longer point readers at 0.8.4, which was never
-  published.
+  screenshots; posts no longer point readers at 0.8.4.
+- CI now runs the desktop **Sync a folder** page in the browser test, and
+  installs, reinstalls and removes a share as a Task Scheduler task on
+  Windows (`scripts/windows-e2e.ps1`).
 
 ## 0.8.5
 
