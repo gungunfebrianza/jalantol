@@ -38,6 +38,7 @@ function show(state) {
     el("url").value = el("key").value = "";
     el("key").type = "password";
     el("reveal").textContent = "Show";
+    if (el("qrBox")) { el("qrBox").hidden = true; el("qr").innerHTML = ""; el("toggleQr")?.setAttribute("aria-expanded", "false"); }
     el("lockedStop").hidden = !share;
     el("lockedText").textContent = share
       ? `${base(share.folder)} is still shared. Unlock to see its address and key, or stop sharing now.`
@@ -47,7 +48,13 @@ function show(state) {
   el("setup").hidden = !!share;
   el("running").hidden = !share;
   firewall();
+  if (el("shareStartup") && typeof state.startup === "boolean") el("shareStartup").checked = state.startup;
+  if (el("serviceNotice")) {
+    el("serviceNotice").hidden = !state.serviceNotice;
+    el("serviceNotice").textContent = state.serviceNotice || "";
+  }
   if (!share) {
+    if (el("qrBox")) { el("qrBox").hidden = true; el("qr").innerHTML = ""; el("toggleQr")?.setAttribute("aria-expanded", "false"); }
     if (state.notice) el("message").textContent = state.notice;
     return;
   }
@@ -55,6 +62,15 @@ function show(state) {
   el("mode").textContent = (share.write ? "Read and write" : "Read only") + " · " + share.folder;
   el("url").value = share.url;
   el("key").value = share.key;
+  if (el("qrHint")) {
+    el("qrHint").textContent = share.tailscale
+      ? "Scan to open the address on your phone. Send the access key separately."
+      : "Local preview address (127.0.0.1). Turn on Tailscale to open this from your phone.";
+  }
+  if (el("qrBox") && !el("qrBox").hidden && typeof window.qrSvg === "function") {
+    const svg = window.qrSvg(share.url);
+    el("qr").innerHTML = svg || "<small>Address is too long for a QR code. Use Copy instead.</small>";
+  }
   el("keyHint").textContent = share.keep
     ? "Send the address and key separately. This share keeps its key when it restarts; on another computer, jalantol key save stores it for scheduled syncs."
     : "Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.";
@@ -117,6 +133,20 @@ for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
 el("open").onclick = () => task("", () => invoke("open_share"));
 el("copyUrl").onclick = () => copy("url");
 el("copyKey").onclick = () => copy("key");
+if (el("toggleQr")) {
+  el("toggleQr").onclick = () => {
+    const showQr = el("qrBox").hidden;
+    el("qrBox").hidden = !showQr;
+    el("toggleQr").setAttribute("aria-expanded", String(showQr));
+    if (showQr && typeof window.qrSvg === "function") {
+      const svg = window.qrSvg(el("url").value);
+      el("qr").innerHTML = svg || "<small>Address is too long for a QR code. Use Copy instead.</small>";
+    }
+  };
+}
+if (el("shareStartup")) {
+  el("shareStartup").onchange = () => task("", () => invoke("startup", { enable: el("shareStartup").checked }));
+}
 el("reveal").onclick = () => {
   const hidden = el("key").type === "password";
   el("key").type = hidden ? "text" : "password";

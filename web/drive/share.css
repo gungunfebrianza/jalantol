@@ -12,4 +12,8 @@ code{font-family:var(--mono);font-size:.92em}
 .path button{background:var(--card);border-color:var(--line)}
 .danger{margin-top:var(--space-5);background:var(--danger);color:var(--card)}
 .danger:hover{background:var(--danger);filter:brightness(.9)}
+#qrBox{margin:var(--space-3) 0;padding:var(--space-3);border:1px solid var(--line);border-radius:var(--radius);background:var(--soft);display:flex;align-items:center;gap:var(--space-3)}
+#qrBox[hidden]{display:none}
+#qr svg{display:block;border-radius:6px;flex:none}
+.warn-note{margin-top:var(--space-2);padding:var(--space-2) var(--space-3);border-radius:var(--radius);background:var(--soft);color:var(--ink)}
 @media(max-width:800px){nav a{padding:5px 10px}}

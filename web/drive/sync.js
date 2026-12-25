@@ -6,29 +6,34 @@ async function task(text, run) {
   if (busy) return;
   busy = true;
   // Stop stays usable while a sync runs.
-  document.querySelectorAll("button:not(#stop),input").forEach(b => b.disabled = true);
+  document.querySelectorAll("button:not(#stop),input,select").forEach(b => b.disabled = true);
   el("message").textContent = text;
   try { await run(); el("message").textContent = ""; }
   catch (e) { el("message").textContent = String(e); }
   finally {
     busy = false;
-    document.querySelectorAll("button,input").forEach(b => b.disabled = false);
+    document.querySelectorAll("button,input,select").forEach(b => b.disabled = false);
     ready();
   }
 }
 const mode = () => document.querySelector("input[name=mode]:checked").value;
 function options() {
+  const mc = el("maxChange") ? Number(el("maxChange").value) : 30;
   return { host: el("host").value.trim(), folder: el("folder").value, mode: mode(),
-    delete: mode() === "two-way" && el("delete").checked, replace: mode() !== "two-way" && el("replace").checked };
+    delete: mode() === "two-way" && el("delete").checked, replace: mode() !== "two-way" && el("replace").checked,
+    max_change: mc > 0 ? mc : null, interval: el("interval") ? el("interval").value : "1h" };
 }
 function ready() {
   const twoWay = mode() === "two-way";
   el("deleteRow").hidden = !twoWay;
   el("replaceRow").hidden = twoWay;
+  if (el("maxChangeRow")) el("maxChangeRow").hidden = !(twoWay || el("replace").checked);
   const missing = !el("host").value.trim() ? "To continue: enter the share's address."
     : !el("folder").value ? "To continue: choose a folder here." : "";
   el("missing").textContent = missing;
   for (const id of ["preview", "run", "hourly"]) el(id).disabled = busy || !!missing;
+  if (el("interval")) el("interval").disabled = busy || !!missing;
+  if (el("checkTrash")) el("checkTrash").disabled = busy || !el("folder").value;
   el("saveKey").disabled = busy || !el("host").value.trim() || !el("key").value;
 }
 function show(title, result) {
@@ -103,6 +108,8 @@ async function refresh() {
     if (radio) radio.checked = true;
     el("delete").checked = !!s.delete;
     el("replace").checked = !!s.replace;
+    if (el("maxChange") && s.max_change !== undefined) el("maxChange").value = s.max_change ? String(s.max_change) : "0";
+    if (el("interval") && s.interval) el("interval").value = s.interval;
     await scheduleState();
     await keyState();
   }
@@ -113,15 +120,21 @@ async function scheduleState() {
   try {
     const text = await invoke("sync_schedule", { options: options(), action: "status" });
     el("hourly").checked = true;
+    committed = snapshot();
+    if (el("viewLog")) el("viewLog").hidden = false;
     const last = text.split("\n").find(l => l.startsWith("Last sync:"));
-    el("scheduleState").textContent = "Runs every hour while you are signed in. " + (last || "");
+    el("scheduleState").textContent = "Runs in the background while you are signed in. " + (last || "");
   } catch {
     el("hourly").checked = false;
+    if (el("viewLog")) el("viewLog").hidden = true;
   }
 }
 el("choose").onclick = () => task("", async () => {
   const path = await invoke("pick", { client: false, purpose: "sync" });
-  if (path) el("folder").value = path;
+  if (path) {
+    el("folder").value = path;
+    if (el("trashList")) el("trashList").replaceChildren();
+  }
 });
 el("saveKey").onclick = () => task("Checking the key with the share…", async () => {
   const said = await invoke("save_sync_key", { host: el("host").value.trim(), key: el("key").value });
@@ -142,18 +155,89 @@ el("hourly").onchange = () => task("", async () => {
   const on = el("hourly").checked;
   try {
     const said = await invoke("sync_schedule", { options: options(), action: on ? "on" : "off" });
+    if (on) committed = snapshot();
+    if (el("viewLog")) el("viewLog").hidden = !on;
     el("scheduleState").textContent = on ? said.split("\n").slice(0, 2).join(" ") : "Not synced in the background.";
   } catch (e) {
     el("hourly").checked = !on;
     throw e;
   }
 });
+let committed = null;
+function snapshot() {
+  return { mode: mode(), delete: el("delete").checked, replace: el("replace").checked,
+    maxChange: el("maxChange")?.value || "30", interval: el("interval")?.value || "1h" };
+}
+function restoreSnapshot(snap) {
+  if (!snap) return;
+  const radio = document.querySelector(`input[name=mode][value="${snap.mode}"]`);
+  if (radio) radio.checked = true;
+  el("delete").checked = snap.delete;
+  el("replace").checked = snap.replace;
+  if (el("maxChange")) el("maxChange").value = snap.maxChange;
+  if (el("interval")) el("interval").value = snap.interval;
+  ready();
+}
+function updateScheduleIfOn() {
+  ready();
+  if (!el("hourly").checked) { committed = snapshot(); return; }
+  const prev = committed;
+  task("Updating schedule…", async () => {
+    try {
+      const said = await invoke("sync_schedule", { options: options(), action: "on" });
+      el("scheduleState").textContent = said.split("\n").slice(0, 2).join(" ");
+      committed = snapshot();
+    } catch (e) {
+      restoreSnapshot(prev);
+      throw e;
+    }
+  });
+}
+if (el("interval")) el("interval").onchange = updateScheduleIfOn;
+if (el("maxChange")) el("maxChange").onchange = updateScheduleIfOn;
+el("delete").onchange = updateScheduleIfOn;
+el("replace").onchange = updateScheduleIfOn;
+if (el("viewLog")) {
+  el("viewLog").onclick = () => task("Reading background sync log…", async () => {
+    const text = await invoke("sync_log", { options: options() });
+    show("Background sync log", { out: text, err: "", conflicts: [] });
+  });
+}
+if (el("checkTrash")) {
+  el("checkTrash").onclick = () => task("Checking .jalantol-trash…", async () => {
+    const text = await invoke("sync_trash_list", { folder: el("folder").value });
+    const list = el("trashList");
+    list.replaceChildren();
+    const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+    const items = lines.map(l => l.match(/^(\d{4}-\d{2}-\d{2})  (.+)  \(([^)]+)\)$/)).filter(Boolean);
+    if (!items.length) {
+      const li = document.createElement("li");
+      li.textContent = text || "Trash is empty.";
+      list.append(li);
+      return;
+    }
+    for (const [full, , rel] of items) {
+      const li = document.createElement("li");
+      const code = document.createElement("code");
+      code.textContent = full;
+      const btn = document.createElement("button");
+      btn.textContent = "Restore";
+      btn.onclick = () => task(`Restoring ${rel}…`, async () => {
+        const res = await invoke("sync_trash_restore", { folder: el("folder").value, path: rel });
+        show("Restored from trash", { out: res, err: "", conflicts: [] });
+        li.remove();
+      });
+      li.append(code, btn);
+      list.append(li);
+    }
+  });
+}
 el("unlock").onclick = () => task("Waiting for this computer's sign-in…", async () => {
   await invoke("unlock");
   await refresh();
 });
 for (const id of ["host", "key"]) el(id).addEventListener("input", ready);
-document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = ready);
+document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = updateScheduleIfOn);
 // Using this page counts as activity for the inactivity lock, as on Share.
 let pinged = 0;
 for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {

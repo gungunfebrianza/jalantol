@@ -1,0 +1,34 @@
+{
+    "version": "0.8.6",
+    "description": "Private folder sharing, two-way sync and Google Drive backups over Tailscale",
+    "homepage": "https://github.com/gungunfebrianza/jalantol",
+    "license": "Unknown",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.6/Jalantol-0.8.6-windows-x64.zip",
+            "hash": "8666413a3b902628553fd13b860be1df4bd7c3eb9e1caf98b1a6ccd8004c0b2c",
+            "extract_dir": "Jalantol-0.8.6-windows-x64"
+        }
+    },
+    "bin": "jalantol.exe",
+    "shortcuts": [
+        [
+            "jalantol-desktop.exe",
+            "Jalantol"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/gungunfebrianza/jalantol"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/gungunfebrianza/jalantol/releases/download/v$version/Jalantol-$version-windows-x64.zip",
+                "extract_dir": "Jalantol-$version-windows-x64",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            }
+        }
+    }
+}

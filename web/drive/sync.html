@@ -25,12 +25,22 @@
 <label class="check"><input type="radio" name="mode" value="push">Send from here to the share</label>
 <label class="check" id="deleteRow"><input type="checkbox" id="delete">Sync deletions (moved to the other side's trash)</label>
 <label class="check" id="replaceRow" hidden><input type="checkbox" id="replace">Replace files that differ</label>
+<div class="inline-field" id="maxChangeRow">
+<label for="maxChange">Safety limit: stop if more than</label>
+<select id="maxChange"><option value="10">10%</option><option value="30" selected>30% (default)</option><option value="50">50%</option><option value="80">80%</option><option value="0">Off</option></select>
+<span>of files would change</span></div>
 <div class="actions"><button id="preview">Preview</button><button class="primary" id="run">Sync now</button></div>
 <div id="working" hidden><p id="progress" aria-live="polite"></p><button class="primary danger" id="stop">Stop the sync</button>
 <small>Stopping keeps every file that is done; the next sync goes on from there.</small></div>
 <small id="missing" aria-live="polite"></small>
-<label class="check"><input type="checkbox" id="hourly">Sync every hour in the background</label>
+<div class="schedule-row"><label class="check"><input type="checkbox" id="hourly">Sync in the background</label>
+<select id="interval" aria-label="Background sync interval"><option value="15m">every 15 min</option><option value="30m">every 30 min</option><option value="1h" selected>every hour</option><option value="6h">every 6 hours</option><option value="1d">once a day</option></select>
+<button id="viewLog" hidden>View log</button></div>
 <small id="scheduleState" aria-live="polite">Runs while you are signed in, even with Jalantol closed. Needs the key saved above.</small>
+<details id="trashBox"><summary>Trash (<code>.jalantol-trash</code>)</summary>
+<p class="hint">Deleted files from two-way sync stay here for 30 days before clearing automatically.</p>
+<button id="checkTrash">Check trash</button>
+<ul id="trashList" aria-label="Trash items"></ul></details>
 </div>
 <div id="result" hidden>
 <h2 id="resultTitle"></h2>

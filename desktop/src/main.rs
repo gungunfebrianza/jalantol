@@ -1692,6 +1692,74 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
     Ok(())
 }
 
+/// Checks whether a CLI `jalantol service` is already installed on port 7433
+/// so the desktop Share tab can warn about port conflicts before starting.
+fn cli_service_notice() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let dir = dirs::config_dir()?.join("systemd/user");
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("jalantol-") && name.ends_with(".service") {
+                let text = std::fs::read_to_string(entry.path()).ok()?;
+                let exec = text.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+                let (_, rest) = exec.split_once(" serve ")?;
+                let tail = if let Some(quoted) = rest.strip_prefix('"') {
+                    let mut chars = quoted.chars();
+                    let mut escaped = false;
+                    for c in chars.by_ref() {
+                        if escaped {
+                            escaped = false;
+                        } else if c == '\\' {
+                            escaped = true;
+                        } else if c == '"' {
+                            break;
+                        }
+                    }
+                    chars.as_str()
+                } else {
+                    rest.split_once(' ').map_or("", |(_, after)| after)
+                };
+                let words: Vec<&str> = tail.split_whitespace().collect();
+                let port = words
+                    .windows(2)
+                    .find_map(|w| {
+                        (w[0] == "--port")
+                            .then(|| w[1].parse::<u16>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(SHARE_PORT);
+                if port == SHARE_PORT {
+                    return Some(format!(
+                        "A CLI background service ({name}) is installed on port {SHARE_PORT}. Stop it or use `jalantol service uninstall` before starting a kept-key desktop share."
+                    ));
+                }
+            }
+        }
+        return None;
+    }
+    let app = if cfg!(windows) {
+        ".jalantol"
+    } else {
+        "jalantol"
+    };
+    let dir = dirs::data_local_dir()?.join(app).join("services");
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+            && v["port"].as_u64() == Some(u64::from(SHARE_PORT))
+        {
+            let folder = v["folder"].as_str().unwrap_or("a folder");
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("share");
+            return Some(format!(
+                "A CLI share service ({name}) is configured for {folder} on port {SHARE_PORT}. Run `jalantol service uninstall --name {name}` if you want to manage sharing from this window instead."
+            ));
+        }
+    }
+    None
+}
+
 /// The running share, after noticing if it stopped on its own.
 fn share_state(s: &mut Supervisor) -> Value {
     s.reap_share();
@@ -1701,12 +1769,20 @@ fn share_state(s: &mut Supervisor) -> Value {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|v| serde_json::from_slice::<ShareOptions>(&v).ok());
     json!({"running":s.share.as_ref().map(|r| r.info(locked)),"starting":s.share_starting,
-        "notice":s.share_notice,"saved":if locked { None } else { saved },"locked":locked,
+        "notice":s.share_notice,"serviceNotice":if locked { None } else { cli_service_notice() },
+        "saved":if locked { None } else { saved },"locked":locked,
         "windows":cfg!(windows),"available":executable().is_ok()})
 }
 #[tauri::command]
-fn share_status(state: tauri::State<Shared>) -> Value {
-    share_state(&mut state.lock().unwrap())
+fn share_status(app: tauri::AppHandle, state: tauri::State<Shared>) -> Value {
+    let mut v = share_state(&mut state.lock().unwrap());
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert(
+            "startup".into(),
+            json!(app.autolaunch().is_enabled().unwrap_or(false)),
+        );
+    }
+    v
 }
 #[tauri::command]
 async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> Result<Value> {
@@ -1802,6 +1878,13 @@ fn resume_share(shared: Shared) {
     });
 }
 
+fn default_max_change() -> Option<u8> {
+    Some(30)
+}
+fn default_interval() -> String {
+    "1h".into()
+}
+
 /// A sync the sync page runs: `jalantol sync HOST FOLDER …`, remembered for
 /// next time.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -1816,8 +1899,24 @@ struct SyncOptions {
     /// One-way: replace files that differ.
     #[serde(default)]
     replace: bool,
+    /// Ransomware/corruption guard percent for two-way or --replace (1..=100; None/0 disables).
+    #[serde(default = "default_max_change")]
+    max_change: Option<u8>,
+    /// Background schedule interval: 15m, 30m, 1h, 6h or 1d.
+    #[serde(default = "default_interval")]
+    interval: String,
 }
 impl SyncOptions {
+    fn schedule_interval(&self) -> Result<&'static str> {
+        match self.interval.trim() {
+            "" | "1h" => Ok("1h"),
+            "15m" => Ok("15m"),
+            "30m" => Ok("30m"),
+            "6h" => Ok("6h"),
+            "1d" => Ok("1d"),
+            _ => Err("Choose a schedule interval of 15m, 30m, 1h, 6h or 1d.".into()),
+        }
+    }
     /// The share as `jalantol` takes it: a Tailscale name or address, and an
     /// optional port. Nothing that could read as an option or a path.
     fn host(&self) -> Result<String> {
@@ -1873,9 +1972,11 @@ impl SyncOptions {
             }
             _ => return Err("Choose how to sync.".into()),
         }
-        // A changed folder that looks like ransomware is not spread.
-        if self.mode == "two-way" || self.replace {
-            args.push("--max-change=30".into());
+        // A changed folder that looks like ransomware is not spread unless turned off.
+        if (self.mode == "two-way" || self.replace)
+            && let Some(limit) = self.max_change.filter(|&n| (1..=100).contains(&n))
+        {
+            args.push(format!("--max-change={limit}").into());
         }
         Ok(args)
     }
@@ -2068,6 +2169,8 @@ async fn sync_key_status(host: String) -> Result<String> {
             mode: String::new(),
             delete: false,
             replace: false,
+            max_change: default_max_change(),
+            interval: default_interval(),
         };
         let host = options.host()?;
         let out = executable()?
@@ -2106,6 +2209,8 @@ async fn save_sync_key(
             mode: String::new(),
             delete: false,
             replace: false,
+            max_change: default_max_change(),
+            interval: default_interval(),
         };
         let host = options.host()?;
         let key = key.trim().to_owned();
@@ -2139,7 +2244,7 @@ async fn sync_schedule(
         // The scheduled run adds its own logging and time limit.
         cmd.args(options.args()?);
         match action.as_str() {
-            "on" => cmd.args(["--schedule", "1h"]),
+            "on" => cmd.args(["--schedule", options.schedule_interval()?]),
             "off" => cmd.arg("--unschedule"),
             "status" => cmd.arg("--schedule-status"),
             _ => return Err("Unknown schedule action.".into()),
@@ -2162,6 +2267,103 @@ async fn sync_schedule(
             && let Ok(path) = sync_settings()
         {
             let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    })
+    .await
+    .map_err(error)?
+}
+
+/// Reads the last lines of the scheduled sync's log file for these options.
+#[tauri::command]
+async fn sync_log(state: tauri::State<'_, Shared>, options: SyncOptions) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "view the sync log")?;
+        let mut cmd = executable()?;
+        cmd.args(options.args()?).arg("--schedule-status");
+        let out = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(error)?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let log_path = text
+            .lines()
+            .find_map(|l| l.strip_prefix("Log: "))
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or("No scheduled sync log found for this share and folder.")?;
+        let raw = std::fs::read(log_path)
+            .map_err(|_| "No sync log entries yet. Wait for the first scheduled run.")?;
+        let tail = if raw.len() > 65_536 {
+            &raw[raw.len() - 65_536..]
+        } else {
+            &raw[..]
+        };
+        let content = String::from_utf8_lossy(tail);
+        let lines: Vec<&str> = content.lines().collect();
+        let start = lines.len().saturating_sub(100);
+        Ok(lines[start..].join("\n"))
+    })
+    .await
+    .map_err(error)?
+}
+
+/// Lists files currently in FOLDER's `.jalantol-trash`.
+#[tauri::command]
+async fn sync_trash_list(state: tauri::State<'_, Shared>, folder: PathBuf) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "check trash")?;
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err("Choose an existing local folder.".into());
+        }
+        let out = executable()?
+            .args(["trash", "list"])
+            .arg(&folder)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(error)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(err.trim().trim_start_matches("Error: ").to_owned());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    })
+    .await
+    .map_err(error)?
+}
+
+/// Restores one deleted file from FOLDER's `.jalantol-trash`.
+#[tauri::command]
+async fn sync_trash_restore(
+    state: tauri::State<'_, Shared>,
+    folder: PathBuf,
+    path: String,
+) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "restore from trash")?;
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err("Choose an existing local folder.".into());
+        }
+        let path = path.trim().to_owned();
+        if path.is_empty() || path.starts_with('-') {
+            return Err("Choose a file path to restore.".into());
+        }
+        let out = executable()?
+            .args(["trash", "restore"])
+            .arg(&folder)
+            .arg(&path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(error)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(err.trim().trim_start_matches("Error: ").to_owned());
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     })
@@ -2387,7 +2589,10 @@ fn main() {
             cancel_sync,
             sync_key_status,
             save_sync_key,
-            sync_schedule
+            sync_schedule,
+            sync_log,
+            sync_trash_list,
+            sync_trash_restore
         ])
         .setup(move |app| {
             // A login item keeps the path the app had when it was turned on,
@@ -2563,6 +2768,8 @@ mod tests {
             mode: mode.into(),
             delete,
             replace,
+            max_change: default_max_change(),
+            interval: default_interval(),
         };
         let words = |o: SyncOptions| -> Vec<String> {
             o.args()
@@ -2590,6 +2797,43 @@ mod tests {
         assert_eq!(
             words(options(" studio ", "get", false, true)),
             ["sync", "studio", &path, "--replace", "--max-change=30"]
+        );
+        assert_eq!(
+            words(SyncOptions {
+                max_change: Some(50),
+                ..options("studio", "get", false, true)
+            }),
+            ["sync", "studio", &path, "--replace", "--max-change=50"]
+        );
+        assert_eq!(
+            words(SyncOptions {
+                max_change: None,
+                ..options("studio", "get", false, true)
+            }),
+            ["sync", "studio", &path, "--replace"]
+        );
+        assert_eq!(
+            options("studio", "get", false, false)
+                .schedule_interval()
+                .unwrap(),
+            "1h"
+        );
+        assert_eq!(
+            SyncOptions {
+                interval: "15m".into(),
+                ..options("studio", "get", false, false)
+            }
+            .schedule_interval()
+            .unwrap(),
+            "15m"
+        );
+        assert!(
+            SyncOptions {
+                interval: "2m".into(),
+                ..options("studio", "get", false, false)
+            }
+            .schedule_interval()
+            .is_err()
         );
         for bad in [
             "",

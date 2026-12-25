@@ -202,7 +202,7 @@ const { createInterface } = require("node:readline");
     let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null;
     // The sync page: its settings, the running sync and its last result.
     let syncSaved=null, syncing=false, progress="", lastSync=null, stopSync=null, syncRuns=0, scheduled=false, keySaved=false;
-    const syncOptions={host:"100.64.0.10",folder:"/project",mode:"two-way",delete:true,replace:false};
+    const syncOptions={host:"100.64.0.10",folder:"/project",mode:"two-way",delete:true,replace:false,max_change:30,interval:"1h"};
     const conflictRun={ok:false,out:"[2026-12-25 10:00:00] Sync started\nCONFLICT  notes.md  (both versions kept)\nSync: 0 sent, 0 received, 1 conflict\n",
       err:"Error: 1 conflict to resolve: make both versions the same, keep both under different names, or choose one with --keep-local PATH or --keep-remote PATH, then sync again\n",conflicts:["notes.md"],dry:false};
     const paths=["/source","/restore","/shared"];
@@ -244,7 +244,7 @@ const { createInterface } = require("node:readline");
         case "unlock":locked=false;return;
         case "share_status": {
           const running=sharing&&(locked?{folder:sharing.folder,write:sharing.write,tailscale:sharing.tailscale}:sharing);
-          return {running,starting:false,notice:"",saved:locked?null:saved,locked,windows:true,available:true};
+          return {running,starting:false,notice:"",serviceNotice:null,startup,saved:locked?null:saved,locked,windows:true,available:true};
         }
         case "share_activity": return;
         case "start_share":
@@ -267,6 +267,16 @@ const { createInterface } = require("node:readline");
           if(args.action==="status"){ if(!scheduled)throw Error("No scheduled sync"); return "org.jalantol.sync\nLast sync: ok at 10:00"; }
           scheduled=args.action==="on";
           return scheduled?"Scheduled org.jalantol.sync: every 60 min, first run now.\nIt runs while you are logged in.":"Removed.";
+        case "sync_log":
+          assert(!locked);
+          return "[2026-12-25 10:00:00] Sync started\n[2026-12-25 10:00:01] Finished: ok";
+        case "sync_trash_list":
+          assert(!locked);
+          return "2026-12-25  Desain/logo-lama.png  (150.0 kB)\n1 file in /project/.jalantol-trash.";
+        case "sync_trash_restore":
+          assert(!locked);
+          assert.equal(args.path,"Desain/logo-lama.png");
+          return "Restored Desain/logo-lama.png from the trash of 2026-12-25.";
         case "cancel_sync": assert(stopSync); stopSync(); return;
         case "run_sync": {
           assert(!locked);
@@ -390,6 +400,9 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.getAttribute("#key", "type"), "text");
     await desktop.click("#open");
     assert(opened);
+    await desktop.click("#toggleQr");
+    await desktop.waitForSelector("#qrBox:not([hidden])");
+    assert((await desktop.innerHTML("#qr")).startsWith("<svg"));
     // Leaving the window hides the key; coming back to a locked desktop hides
     // the address and key at once, without waiting for the next poll, but
     // still allows stopping.
@@ -399,6 +412,7 @@ const { createInterface } = require("node:readline");
     await desktop.evaluate(() => dispatchEvent(new Event("focus")));
     await desktop.waitForSelector("#lockedStop:not([hidden])", {timeout:2000});
     assert.equal(await desktop.inputValue("#key"), "");
+    assert(await desktop.locator("#qrBox").isHidden());
     assert(!(await desktop.content()).includes("ab".repeat(24)));
     await desktop.click("#lockedStop");
     await desktop.waitForSelector("#lockedStop[hidden]", {state:"attached"});
@@ -449,6 +463,13 @@ const { createInterface } = require("node:readline");
     for (let i = 0; i < 50 && !scheduled; i++) await desktop.waitForTimeout(100);
     assert(scheduled);
     await desktop.waitForSelector("#hourly:enabled");
+    await desktop.click("#viewLog");
+    await desktop.getByText(/Finished: ok/).waitFor();
+    await desktop.click("#trashBox summary");
+    await desktop.click("#checkTrash");
+    await desktop.waitForSelector("#trashList li button");
+    await desktop.click("#trashList li button");
+    await desktop.getByText(/Restored Desain\/logo-lama\.png/).waitFor();
     await desktop.uncheck("#hourly");
     for (let i = 0; i < 50 && scheduled; i++) await desktop.waitForTimeout(100);
     assert(!scheduled);

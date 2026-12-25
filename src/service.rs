@@ -228,7 +228,183 @@ pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
 }
 #[cfg(not(unix))]
 pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
-    Ok(fs::write(path, text)?)
+    fs::write(path, text)?;
+    #[cfg(windows)]
+    restrict_windows_acl(path);
+    Ok(())
+}
+
+/// Restricts a private key file on Windows so only the current user SID has
+/// access (equivalent to Unix `chmod 600`), removing inherited group/user ACLs.
+#[cfg(windows)]
+fn restrict_windows_acl(path: &Path) {
+    let sid = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .rsplit(',')
+                .next()
+                .map(|s| s.trim().trim_matches('"').to_owned())
+                .filter(|s| s.starts_with("S-1-"))
+        });
+    let Some(sid) = sid else {
+        eprintln!(
+            "Warning: could not read current Windows user SID to restrict ACL on {}",
+            path.display()
+        );
+        return;
+    };
+    let ok = Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(F)")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!(
+            "Warning: could not restrict NTFS permissions on {}; check its folder ACLs",
+            path.display()
+        );
+    }
+}
+
+/// Named Win32 event shared between `serve --key-file` and `service uninstall`
+/// so stopping a Windows service finishes open transfers gracefully first.
+#[cfg(windows)]
+fn stop_event_name(key_file: &Path) -> Vec<u16> {
+    let canonical = fs::canonicalize(key_file).unwrap_or_else(|_| key_file.to_path_buf());
+    let norm = crate::server::shown(&canonical).to_lowercase();
+    format!("Local\\JalantolStop-{}\0", fingerprint(&norm))
+        .encode_utf16()
+        .collect()
+}
+
+/// Owns the named Win32 stop event for `serve --key-file`. Held alive until
+/// `server::serve` finishes open transfers and closes its listener, so
+/// `stop_windows_share` polling `OpenEventW` knows the port is truly free.
+#[cfg(windows)]
+pub(crate) struct WindowsStopEvent(std::sync::Arc<RawStopEvent>);
+
+#[cfg(windows)]
+struct RawStopEvent(usize);
+
+#[cfg(windows)]
+impl Drop for RawStopEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        // SAFETY: sole owner of the Win32 event handle once all waiters exit.
+        unsafe { CloseHandle(self.0 as HANDLE) };
+    }
+}
+
+#[cfg(windows)]
+impl WindowsStopEvent {
+    pub(crate) fn create(key_file: &Path) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let wide = stop_event_name(key_file);
+        // SAFETY: wide is NUL-terminated UTF-16; returned handle is checked.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
+        (!handle.is_null()).then(|| Self(std::sync::Arc::new(RawStopEvent(handle as usize))))
+    }
+
+    pub(crate) fn waiter(&self) -> impl std::future::Future<Output = ()> + 'static {
+        let ev = self.0.clone();
+        async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                use windows_sys::Win32::{
+                    Foundation::HANDLE,
+                    System::Threading::{INFINITE, WaitForSingleObject},
+                };
+                // SAFETY: `ev` keeps the handle open for the entire wait.
+                unsafe { WaitForSingleObject(ev.0 as HANDLE, INFINITE) };
+            })
+            .await;
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsStopEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{Foundation::HANDLE, System::Threading::SetEvent};
+        // Wake any waiter blocked in `WaitForSingleObject` (e.g. if stopped by
+        // Ctrl+C) so its Arc drops and closes the kernel event cleanly.
+        // SAFETY: `self.0` holds a valid Win32 event handle.
+        unsafe { SetEvent(self.0.0 as HANDLE) };
+    }
+}
+
+/// Probes whether the share is actually accepting TCP connections right now.
+/// Returns `None` when the share uses `--tailscale` and no Tailscale IPv4 is available.
+fn probe_listening(bind: Option<std::net::Ipv4Addr>, port: u16) -> Option<(String, bool)> {
+    let ip = bind.or_else(|| {
+        let out = crate::devices::tailscale()
+            .args(["ip", "-4"])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).ok()?.trim().parse().ok())
+            .flatten()
+    })?;
+    let addr = std::net::SocketAddrV4::new(ip, port);
+    let ok = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::V4(addr),
+        std::time::Duration::from_millis(400),
+    )
+    .is_ok();
+    Some((format!("http://{addr}/"), ok))
+}
+
+/// Last error line recorded in a service log, if any.
+fn last_log_error(log: &Path) -> Option<String> {
+    let text = fs::read_to_string(log).ok()?;
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with("Error:") || l.contains("failed"))
+        .map(|l| l.chars().take(200).collect())
+}
+
+/// Parses `--port` and `--bind` from a Linux systemd unit's `ExecStart=` line,
+/// skipping past the (possibly quoted) shared folder path first.
+fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+    let Some(line) = unit.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
+        return (None, 7433);
+    };
+    let Some((_, rest)) = line.split_once(" serve ") else {
+        return (None, 7433);
+    };
+    let tail = if let Some(quoted) = rest.strip_prefix('"') {
+        let mut chars = quoted.chars();
+        let mut escaped = false;
+        for c in chars.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                break;
+            }
+        }
+        chars.as_str()
+    } else {
+        rest.split_once(' ').map_or("", |(_, after)| after)
+    };
+    let words: Vec<&str> = tail.split_whitespace().collect();
+    let bind = words
+        .windows(2)
+        .find_map(|w| (w[0] == "--bind").then(|| w[1].parse().ok()).flatten());
+    let port = words
+        .windows(2)
+        .find_map(|w| (w[0] == "--port").then(|| w[1].parse().ok()).flatten())
+        .unwrap_or(7433);
+    (bind, port)
 }
 
 fn linux_install(
@@ -319,6 +495,12 @@ fn linux_status(name: &str, show_key: bool) -> Result<()> {
             "no (run: loginctl enable-linger)"
         }
     );
+    let (bind, port) = unit_endpoint(&unit);
+    match probe_listening(bind, port) {
+        Some((url, true)) => println!("Listening: yes ({url})"),
+        Some((url, false)) => println!("Listening: no ({url})"),
+        None => println!("Listening: no (Tailscale IPv4 unavailable)"),
+    }
     match read_key(&p.env) {
         Some(key) if show_key => println!("Access key: {key}"),
         Some(key) => println!("Access key fingerprint: {}", fingerprint(&key)),
@@ -446,6 +628,23 @@ pub fn status(name: &str, show_key: bool) -> Result<()> {
         println!("State: {state}");
     }
     println!("Runs while logged out: no, only while you are signed in");
+    let listening = match probe_listening(about.bind, about.port) {
+        Some((url, true)) => {
+            println!("Listening: yes ({url})");
+            true
+        }
+        Some((url, false)) => {
+            println!("Listening: no ({url})");
+            false
+        }
+        None => {
+            println!("Listening: no (Tailscale IPv4 unavailable)");
+            false
+        }
+    };
+    if !listening && let Some(err) = last_log_error(&f.log) {
+        println!("Last log error: {err}");
+    }
     match read_key_file(&f.key) {
         Some(key) if show_key => println!("Access key: {key}"),
         Some(key) => println!("Access key fingerprint: {}", fingerprint(&key)),
@@ -670,11 +869,51 @@ fn logon_task(exe: &Path, args: &[String], user: &str, folder: &Path) -> String 
     )
 }
 
-/// Stops the `jalantol serve` a share's task started, found by its key file
-/// (only that share has it on its command line). `schtasks /End` stops only
-/// the task's own process, conhost, which leaves the share running.
+/// Stops the `jalantol serve` a share's task started. First signals its named
+/// Win32 stop event so open transfers finish cleanly (as Ctrl+C/SIGTERM does),
+/// then waits briefly before falling back to `Stop-Process -Force` for shares
+/// started by older versions or stuck transfers.
 fn stop_windows_share(key: &Path) {
-    // Single quotes inside a PowerShell string are doubled.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent},
+        };
+        let wide = stop_event_name(key);
+        // SAFETY: wide is NUL-terminated UTF-16; handle is checked before use.
+        let signaled = unsafe {
+            let handle = OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr());
+            if !handle.is_null() {
+                let ok = SetEvent(handle) != 0;
+                CloseHandle(handle);
+                ok
+            } else {
+                false
+            }
+        };
+        if signaled {
+            // Once the server finishes open transfers and exits, Windows closes
+            // its event handle and OpenEventW returns NULL with zero subprocesses.
+            for _ in 0..35 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                // SAFETY: wide is NUL-terminated UTF-16; handle is closed if non-null.
+                let still_open = unsafe {
+                    let handle = OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr());
+                    if !handle.is_null() {
+                        CloseHandle(handle);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !still_open {
+                    return;
+                }
+            }
+        }
+    }
+    // Fallback for older versions without the stop event or stuck transfers.
     let key = key.to_string_lossy().replace('\'', "''");
     let script = format!(
         "Get-CimInstance Win32_Process -Filter \"Name='jalantol.exe'\" | \
@@ -837,5 +1076,28 @@ mod tests {
             let mode = fs::metadata(&env).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        {
+            let out = Command::new("icacls").arg(&env).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                !text.contains("BUILTIN\\Users"),
+                "ACL leaked to Users:\n{text}"
+            );
+            assert!(
+                !text.contains("Everyone"),
+                "ACL leaked to Everyone:\n{text}"
+            );
+        }
+        assert_eq!(
+            unit_endpoint(
+                "ExecStart=/usr/local/bin/jalantol serve \"/home/nama/dir --port 9999\" --bind 100.64.0.10 --port 7434"
+            ),
+            (Some(std::net::Ipv4Addr::new(100, 64, 0, 10)), 7434)
+        );
+        assert_eq!(
+            unit_endpoint("ExecStart=/usr/local/bin/jalantol serve /a --tailscale"),
+            (None, 7433)
+        );
     }
 }

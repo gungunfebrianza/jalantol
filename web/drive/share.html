@@ -23,14 +23,17 @@
 <label class="check"><input type="checkbox" id="keep">Keep the same access key next time</label>
 <small>For devices that sync on a schedule: they keep working after this share restarts. The key is kept in this computer's credential store. Turn it off to retire the key; the next one is new.</small>
 <label class="check"><input type="checkbox" id="resume">Share this folder again when Jalantol starts</label>
-<small id="resumeHint">With <strong>Launch Jalantol when I sign in</strong> (on Drive backup), the share comes back after a restart, with the same key. Its key stays hidden until you unlock Jalantol with this computer's sign-in.</small>
+<small id="resumeHint">With <strong>Launch Jalantol when I sign in</strong>, the share comes back after a restart, with the same key. Its key stays hidden until you unlock Jalantol with this computer's sign-in.</small>
+<label class="check" id="startupRow"><input type="checkbox" id="shareStartup">Launch Jalantol when I sign in</label>
+<small id="serviceNotice" class="warn-note" hidden></small>
 <button class="primary" id="start" disabled>Start sharing →</button>
 <small id="missing" aria-live="polite"></small>
 </div>
 <div id="running" hidden>
 <h2>Sharing <span id="name"></span></h2>
 <p id="mode"></p>
-<label for="url">Address</label><div class="path"><input id="url" readonly><button id="copyUrl">Copy</button><button id="open">Open</button></div>
+<label for="url">Address</label><div class="path"><input id="url" readonly><button id="copyUrl">Copy</button><button id="open">Open</button><button id="toggleQr" aria-expanded="false">QR</button></div>
+<div id="qrBox" hidden><div id="qr"></div><small id="qrHint">Scan to open the address on your phone. Send the access key separately.</small></div>
 <label for="key">Access key</label><div class="path"><input id="key" type="password" readonly autocomplete="off"><button id="reveal" aria-pressed="false">Show</button><button id="copyKey">Copy</button></div>
 <small id="keyHint">Send the address and key separately. A new key is made each time the share starts, so stopping it locks everyone out.</small>
 <small id="firewallRunning" hidden>Another device cannot connect? Check that Windows Firewall allows <code>jalantol.exe</code> on private networks.</small>
@@ -44,4 +47,4 @@
 <button class="primary danger" id="lockedStop" hidden>Stop sharing</button>
 </div>
 <p id="message" role="alert"></p></section></main>
-<script src="share.js"></script></body></html>
+<script src="qr.js"></script><script src="share.js"></script></body></html>

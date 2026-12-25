@@ -49,14 +49,15 @@ enum Action {
     Key(KeyAction),
     /// List the syncs scheduled on this computer with `sync --schedule`.
     Schedules,
-    /// List, restore or empty a folder's trash, which `sync --two-way
-    /// --delete` fills (on this computer or on the share).
+    /// List, restore or empty a synced folder's .jalantol-trash.
     #[command(subcommand)]
     Trash(TrashAction),
-    /// Run a share on its own with a fixed key: a systemd user service on
-    /// Linux, a launchd agent on macOS, a Task Scheduler task on Windows.
+    /// Run a fixed-key share in the background (systemd, launchd, Task Scheduler).
     #[command(subcommand)]
     Service(ServiceAction),
+    /// Check GitHub for a newer Jalantol release and show download info.
+    #[cfg(feature = "drive")]
+    Update,
     /// Share one folder until Ctrl+C. Local preview by default.
     Serve {
         folder: PathBuf,
@@ -141,9 +142,9 @@ enum Action {
         /// the source would cause. With --replace, --push or --two-way.
         #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
         max_change: Option<u8>,
-        /// Repeat after this many seconds, until Ctrl+C.
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with="dry_run")]
-        every: Option<u64>,
+        /// Repeat after TIME (e.g. 30m, 1h, or seconds like 3600), until Ctrl+C.
+        #[arg(long, value_name = "TIME", value_parser = runlog::duration, conflicts_with="dry_run")]
+        every: Option<std::time::Duration>,
         /// One line per run instead of one per file; skips, conflicts and errors still show.
         #[arg(long)]
         quiet: bool,
@@ -423,6 +424,8 @@ fn run(action: Action) -> Result<()> {
             ServiceAction::Status { name, show_key } => service::status(&name, show_key),
             ServiceAction::Uninstall { name, keep_key } => service::uninstall(&name, keep_key),
         },
+        #[cfg(feature = "drive")]
+        Action::Update => check_update(),
         Action::Serve {
             folder,
             tailscale,
@@ -496,6 +499,13 @@ fn run(action: Action) -> Result<()> {
                     runtime.shutdown_timeout(std::time::Duration::from_secs(5));
                 });
             }
+            #[cfg(windows)]
+            let _stop_event = (!desktop_child)
+                .then_some(key_file.as_deref())
+                .flatten()
+                .and_then(service::WindowsStopEvent::create);
+            #[cfg(windows)]
+            let event_waiter = _stop_event.as_ref().map(service::WindowsStopEvent::waiter);
             let stop = async move {
                 if desktop_child {
                     // Windows cannot send Ctrl+C to a windowless child, so the
@@ -508,6 +518,14 @@ fn run(action: Action) -> Result<()> {
                         _ = eof => {}
                     }
                 } else {
+                    #[cfg(windows)]
+                    if let Some(ev) = event_waiter {
+                        tokio::select! {
+                            _ = stop_signal() => {}
+                            _ = ev => {}
+                        }
+                        return;
+                    }
                     stop_signal().await;
                 }
             };
@@ -515,6 +533,9 @@ fn run(action: Action) -> Result<()> {
                 root, listener, token, fixed, write, paused, stop,
             ));
             runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+            // Drop the named stop event only after `serve` and its listener have stopped.
+            #[cfg(windows)]
+            drop(_stop_event);
             result
         }
         Action::Ls { host, path } => Peer::new(host)?.ls(&path),
@@ -614,8 +635,8 @@ fn run(action: Action) -> Result<()> {
                         eprintln!("[{}] Sync failed: {e:#}", runlog::now());
                     }
                 }
-                let Some(seconds) = every else { return Ok(()) };
-                let wait = backoff(seconds, failures);
+                let Some(interval) = every else { return Ok(()) };
+                let wait = backoff(interval.as_secs(), failures);
                 let next = chrono::Local::now() + chrono::Duration::seconds(wait as i64);
                 if failures > 0 {
                     eprintln!("Next attempt in {wait} s, at {}", next.format("%H:%M:%S"));
@@ -867,8 +888,77 @@ fn backoff(every: u64, failures: u32) -> u64 {
         .min(every.max(900))
 }
 
+/// True when `latest` (e.g. "v0.9.0" or "0.9.0") is a newer semver than `current`.
+#[cfg(any(feature = "drive", test))]
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let mut parts = s.trim().trim_start_matches('v').split('.');
+        Some((
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.split('-').next()?.parse().ok()?,
+        ))
+    };
+    matches!((parse(current), parse(latest)), (Some(c), Some(l)) if l > c)
+}
+
+#[cfg(feature = "drive")]
+fn check_update() -> Result<()> {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(format!("jalantol/{current}"))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let release: serde_json::Value = client
+        .get("https://api.github.com/repos/gungunfebrianza/jalantol/releases/latest")
+        .send()
+        .context("reach GitHub Releases")?
+        .error_for_status()
+        .context("read latest release from GitHub")?
+        .json()?;
+    let tag = release["tag_name"]
+        .as_str()
+        .context("missing tag_name in GitHub release")?;
+    let latest = tag.trim_start_matches('v');
+    if !is_newer_version(current, latest) {
+        println!("Jalantol {current} is up to date (latest release: {tag}).");
+        return Ok(());
+    }
+    let asset = if cfg!(windows) {
+        format!("Jalantol-{latest}-windows-x64.zip")
+    } else if cfg!(target_os = "macos") {
+        format!("Jalantol-{latest}-macos-universal.tar.gz")
+    } else if cfg!(target_arch = "aarch64") {
+        format!("Jalantol-{latest}-linux-arm64.tar.gz")
+    } else {
+        format!("Jalantol-{latest}-linux-x64.tar.gz")
+    };
+    println!("Update available: {current} -> {latest}");
+    println!("Release notes: https://github.com/gungunfebrianza/jalantol/releases/tag/{tag}");
+    println!(
+        "Download:      https://github.com/gungunfebrianza/jalantol/releases/download/{tag}/{asset}"
+    );
+    println!(
+        "Checksum:      https://github.com/gungunfebrianza/jalantol/releases/download/{tag}/{asset}.sha256"
+    );
+    println!(
+        "Before replacing the executable, export a Drive recovery kit (if using Drive) and verify the SHA-256 checksum."
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn semver_comparison_handles_multi_digit_parts() {
+        assert!(super::is_newer_version("0.8.6", "0.8.7"));
+        assert!(super::is_newer_version("0.8.6", "v0.10.0"));
+        assert!(super::is_newer_version("0.8.6", "1.0.0"));
+        assert!(!super::is_newer_version("0.8.6", "0.8.6"));
+        assert!(!super::is_newer_version("0.8.6", "v0.8.5"));
+    }
+
     #[test]
     fn backoff_is_capped() {
         assert_eq!(super::backoff(30, 0), 30);

@@ -282,11 +282,18 @@ fn exchange(form: &[(&str, &str)]) -> Result<Value> {
     if response.status().is_server_error() || response.status().as_u16() == 429 {
         bail!("retry: Google token service unavailable")
     }
-    ensure!(
-        response.status().is_success(),
-        "Google token exchange failed ({}). Check your Desktop OAuth client and repeat drive login.",
-        response.status()
-    );
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.json::<Value>().unwrap_or(Value::Null);
+        if body["error"].as_str() == Some("invalid_grant") {
+            bail!(
+                "Google sign-in expired or was revoked (invalid_grant). Apps in Google Cloud Testing mode expire after 7 days: click Reconnect in the desktop app, or run `jalantol drive login`."
+            );
+        }
+        bail!(
+            "Google token exchange failed ({status}). Check your Desktop OAuth client and repeat drive login."
+        );
+    }
     Ok(response.json()?)
 }
 impl Credentials {
