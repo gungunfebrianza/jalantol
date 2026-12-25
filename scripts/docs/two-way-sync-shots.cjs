@@ -3,12 +3,11 @@
 // demo share the same binary serves on 127.0.0.1. Between pictures the script
 // edits the share's folder directly, as someone at the PC would.
 //
-//   node scripts/docs/two-way-sync-shots.cjs <archive.tar.gz> <out dir> [newer jalantol]
+//   node scripts/docs/two-way-sync-shots.cjs <archive.tar.gz> <out dir>
 //
-// With a newer jalantol (0.8.5 or later), it also takes the 🆕 pictures: the
-// share restarts with that build, and the Mac uses it for --delete, the
-// trash and --keep-local; the desktop sync page from this checkout is drawn
-// with a stubbed app that shows the same conflict.
+// For the 0.8.5 macOS archive or later (--keep-local, --delete, the trash).
+// The desktop sync page of this checkout is drawn with a stubbed app that
+// shows the conflict the terminal pictures ran into.
 //
 // Needs macOS, PLAYWRIGHT_CORE and CHROMIUM_PATH. Everything happens in a
 // throwaway folder that is removed at the end: no key is stored, nothing is
@@ -18,8 +17,8 @@ const crypto = require("node:crypto");
 const { spawn, execFileSync } = require("node:child_process");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 
-const [archive, out, newer] = process.argv.slice(2);
-if (!archive || !out || process.platform !== "darwin") throw Error("usage on macOS: two-way-sync-shots.cjs <archive.tar.gz> <out dir> [newer jalantol]");
+const [archive, out] = process.argv.slice(2);
+if (!archive || !out || process.platform !== "darwin") throw Error("usage on macOS: two-way-sync-shots.cjs <archive.tar.gz> <out dir>");
 const root = path.resolve(__dirname, "../..");
 // realpath: macOS reports /private/var/... for the temp folder.
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "jalantol-2way-")));
@@ -174,53 +173,36 @@ async function desktopSync(browser, file, saved, result) {
   await shot("05-konflik.png", run(`echo "- tahap 3: pameran (Mac)" >> ~/Proyek/catatan-rapat.md`, sync, "echo $?"));
 
   await shot("06-simpan-dua-versi.png", run(`mv ~/Proyek/catatan-rapat.md ~/Proyek/"catatan-rapat (Mac).md"`, sync, "ls ~/Proyek"));
+  const conflict = shots["05-konflik.png"][1][1];
 
   // Merged by hand on the Mac, the extra copy deleted on both sides.
   fs.appendFileSync(path.join(home, "Proyek", "catatan-rapat.md"), "- tahap 3: pameran\n");
   for (const dir of [pc, path.join(home, "Proyek")]) fs.rmSync(path.join(dir, "catatan-rapat (Mac).md"));
   run(sync);
-  // A conflict in the report, merged on the Mac afterwards.
+  // Both sides edit the report; the Mac's version is the one to keep.
   put(pc, "Laporan/laporan-akhir.docx", 312_000);
-  put(path.join(home, "Proyek"), "Laporan/laporan-akhir.docx", 315_000);
-  run(sync);
   put(path.join(home, "Proyek"), "Laporan/laporan-akhir.docx", 318_000);
-  const push = `jalantol sync ${local} ~/Proyek --push --replace`;
-  await shot("07-pilih-versi-mac.png", run(`${push} --dry-run`, push, sync));
+  await shot("07-pilih-satu-versi.png", run(sync, `${sync} --keep-local Laporan/laporan-akhir.docx`));
+
+  // At the PC, the old logo goes; --delete sends the Mac's copy to its trash.
+  fs.rmSync(path.join(pc, "Desain/logo-lama.png"));
+  await shot("08-delete-trash.png", run(`${sync} --delete`, "jalantol trash list ~/Proyek"));
 
   // A simulated attack on the PC: every file overwritten. Kept for the
   // picture only; the originals come back from the Mac right after.
-  const files = execFileSync("find", [pc, "-type", "f", "!", "-name", ".*"], { encoding: "utf8" }).trim().split("\n");
+  const files = execFileSync("find", [pc, "-type", "f", "!", "-path", "*/.jalantol-trash/*", "!", "-name", ".*"], { encoding: "utf8" }).trim().split("\n");
   for (const f of files) fs.writeFileSync(f, "ENCRYPTED " + crypto.randomBytes(64).toString("hex"));
-  await shot("08-max-change.png", run(`${sync} --max-change 30`, "echo $?"));
-  run(push);
+  await shot("09-max-change.png", run(`${sync} --max-change 30`, "echo $?"));
+  run(`jalantol sync ${local} ~/Proyek --push --replace`);
 
   // --every keeps running; this stops it after the first run.
-  await shot("09-every.png", runFor(`${sync} --max-change 30 --every 300`, 3000));
+  await shot("10-every.png", runFor(`${sync} --max-change 30 --every 300`, 3000));
 
-  if (newer) {
-    // 🆕 Both computers on the newer build.
-    server.kill();
-    await new Promise((r) => setTimeout(r, 500));
-    bin = path.join(work, "newer");
-    fs.mkdirSync(bin);
-    fs.copyFileSync(newer, path.join(bin, "jalantol"));
-    fs.chmodSync(path.join(bin, "jalantol"), 0o755);
-    await serve();
-    // At the PC, the old logo goes.
-    fs.rmSync(path.join(pc, "Desain/logo-lama.png"));
-    await shot("10-delete.png", run(`${sync} --delete`, "jalantol trash list ~/Proyek"));
-    // Both sides edit the notes again.
-    fs.appendFileSync(path.join(pc, "catatan-rapat.md"), "- tahap 4: undangan (PC)\n");
-    const notes = `echo "- tahap 4: sponsor (Mac)" >> ~/Proyek/catatan-rapat.md`;
-    const blocks = run(notes, sync, "echo $?", `${sync} --keep-local catatan-rapat.md`);
-    await shot("11-keep-local.png", blocks);
-    const [, conflict] = blocks[1];
-    await desktopSync(browser, "12-desktop-sync.png",
-      { host: shown, folder: "/Users/nama/Proyek", mode: "two-way", delete: true, replace: false },
-      { ok: false, out: conflict.split("\n").filter((l) => !l.startsWith("Error:")).join("\n"),
-        err: conflict.split("\n").filter((l) => l.startsWith("Error:")).join("\n"),
-        conflicts: ["catatan-rapat.md"] });
-  }
+  await desktopSync(browser, "11-desktop-sync.png",
+    { host: shown, folder: "/Users/nama/Proyek", mode: "two-way", delete: true, replace: false },
+    { ok: false, out: conflict.split("\n").filter((l) => !l.startsWith("Error:")).join("\n"),
+      err: conflict.split("\n").filter((l) => l.startsWith("Error:")).join("\n"),
+      conflicts: ["catatan-rapat.md"] });
 
   fs.writeFileSync(path.join(out, "two-way-sync-shots.json"), JSON.stringify(shots, null, 2));
   await browser.close();

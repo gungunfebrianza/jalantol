@@ -192,6 +192,7 @@ pub(super) async fn archive(
     if !bool::from(s.token.as_bytes().ct_eq(form.key.as_bytes())) {
         return Err(DENIED);
     }
+    crate::awake::touch();
     let paths: Vec<String> = serde_json::from_str(&form.paths).map_err(|_| INVALID)?;
     if paths.is_empty() {
         return Err(INVALID);

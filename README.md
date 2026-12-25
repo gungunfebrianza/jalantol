@@ -102,7 +102,7 @@ The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuar
 - **One Mac download:** `Jalantol.app` in a universal archive for Apple silicon and Intel, with Touch ID for sensitive Drive actions.
 - **Tidier syncs:** no Jalantol files left in a synced folder, readable summaries, and downloaded files with the usual permissions.
 
-0.8.4 brought checked transfers of many small files at once, `jalantol service install` for Linux, `key save` and `sync --schedule`, the ransomware guard and `--max-change`.
+0.8.5 also brings what was built as 0.8.4, which was never published: checked transfers of many small files at once, `jalantol service install` for Linux, `key save` and `sync --schedule`, the ransomware guard and `--max-change`. The [changelog](CHANGELOG.md) lists both.
 
 0.8.2 made recovery provable: Test restore, keys in the vault, recovery kits kept on Drive and restores without a kit.
 
@@ -146,7 +146,7 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 ### Share from the desktop app
 
-Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it after asking first. The computer stays awake while a folder is shared, also on battery; closing a laptop's lid can still put it to sleep. After 15 minutes without input (or the dashboard's own limit when Drive is set up) Jalantol locks: the share page hides the address and key until you unlock with this computer's sign-in, but **Stop sharing** still works. The key is also hidden again whenever the window loses focus. The app remembers the folder and options, never the key, unless you tick **Keep the same access key next time** (0.8.4): then the folder keeps its key in this computer's credential store, so devices that sync on a schedule keep working after the share restarts; untick it to retire that key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
+Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it after asking first. The computer stays awake while a folder is shared, also on battery; closing a laptop's lid can still put it to sleep. After 15 minutes without input (or the dashboard's own limit when Drive is set up) Jalantol locks: the share page hides the address and key until you unlock with this computer's sign-in, but **Stop sharing** still works. The key is also hidden again whenever the window loses focus. The app remembers the folder and options, never the key, unless you tick **Keep the same access key next time** (0.8.5): then the folder keeps its key in this computer's credential store, so devices that sync on a schedule keep working after the share restarts; untick it to retire that key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
 
 <p align="center">
   <img src="docs/screenshots/desktop-share.png" width="90%" alt="The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button">
@@ -223,9 +223,9 @@ Download the archive for your machine from the [latest release](https://github.c
 | Machine | Release archive | Desktop app and tray |
 | --- | --- | --- |
 | Windows PC | `Jalantol-VERSION-windows-x64.zip` | Yes |
-| Mac, Apple silicon or Intel | `Jalantol-VERSION-macos-universal.tar.gz` from 0.8.5; up to 0.8.4, `Jalantol-VERSION-macos-arm64.tar.gz` (Apple silicon only) | Yes (`Jalantol.app` from 0.8.5) |
+| Mac, Apple silicon or Intel | `Jalantol-VERSION-macos-universal.tar.gz` from 0.8.5; 0.8.1 and 0.8.2, `Jalantol-VERSION-macos-arm64.tar.gz` (Apple silicon only) | Yes (`Jalantol.app` from 0.8.5) |
 | Ubuntu desktop | `Jalantol-VERSION-linux-x64.tar.gz` | Yes |
-| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.4; the CLI also runs headless |
+| DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.5; the CLI also runs headless |
 
 ```sh
 tar -xzf Jalantol-VERSION-linux-arm64.tar.gz
@@ -300,7 +300,7 @@ The server also reads `JALANTOL_TOKEN`. Leave it unset on the host to generate a
 <details>
 <summary><strong>Store a share's key on this computer</strong></summary>
 
-From 0.8.4, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint and where it is stored, `jalantol key list` shows every stored key, and `jalantol key forget HOST` removes one. From 0.8.4, a Linux machine without a keyring (a DGX Spark, a server) keeps the key in `~/.config/jalantol/keys/`, readable by your account only.
+From 0.8.5, `jalantol key save HOST` asks for the key (hidden), checks it against the share and stores it in Windows Credential Manager, the macOS Keychain or the Secret Service keyring. `ls`, `get`, `send` and `sync` then use it whenever `JALANTOL_TOKEN` is not set. `jalantol key status HOST` shows its fingerprint and where it is stored, `jalantol key list` shows every stored key, and `jalantol key forget HOST` removes one. From 0.8.5, a Linux machine without a keyring (a DGX Spark, a server) keeps the key in `~/.config/jalantol/keys/`, readable by your account only.
 
 ```sh
 jalantol key save "$PC"
@@ -316,11 +316,11 @@ A share makes a new key every time it starts, so a client syncing with `--every`
 
 | System | What it sets up | Runs |
 | --- | --- | --- |
-| Linux (0.8.4) | A systemd user service | From boot, also after you log out; restarts after errors and stops cleanly on `systemctl stop` |
+| Linux (0.8.5) | A systemd user service | From boot, also after you log out; restarts after errors and stops cleanly on `systemctl stop` |
 | macOS (0.8.5) | A launchd agent, `org.jalantol.share-NAME` | While you are logged in; restarts after errors |
 | Windows (0.8.5) | A Task Scheduler task, `Jalantol\Share NAME` | While you are signed in; started again within 5 minutes if it stopped |
 
-Each waits for Tailscale when it starts. On macOS, Windows and Linux (with systemd) a share keeps the computer awake while it is plugged in, so other devices can always reach it, and on battery only while someone uses the share and for 5 minutes after (0.8.5; 0.8.4 kept a Mac awake the whole time). Closing the lid of a laptop still puts it to sleep.
+Each waits for Tailscale when it starts. On macOS, Windows and Linux (with systemd) a share keeps the computer awake while it is plugged in, so other devices can always reach it, and on battery only while someone uses the share and for 5 minutes after (0.8.5). Closing the lid of a laptop still puts it to sleep.
 
 ```sh
 jalantol service install ~/hasil-training        # prints the access key once
@@ -328,11 +328,11 @@ jalantol service status                          # running? folder, key fingerpr
 jalantol service status --show-key               # the key itself
 jalantol service install ~/hasil-training --new-key   # replace the key
 jalantol service install ~/datasets --name datasets --port 7434 --write
-jalantol service install ~/datasets --bind 127.0.0.1   # 0.8.4: loopback only, e.g. behind SSH
+jalantol service install ~/datasets --bind 127.0.0.1   # 0.8.5: loopback only, e.g. behind SSH
 jalantol service uninstall
 ```
 
-On Linux the key lives in `~/.config/jalantol/NAME.env`, readable by you only. On macOS and Windows it lives in `services/NAME.key` in Jalantol's data folder (`~/Library/Application Support/jalantol`, `%LOCALAPPDATA%\.jalantol`), never in the agent or the task, which run `jalantol serve … --key-file` with that file; the share's output goes to `logs/share-NAME.log` beside it. A share started with `JALANTOL_TOKEN` or `--key-file` prints only the key's fingerprint, so no log holds the key. The service runs the `jalantol` you ran `service install` with: install it to `/usr/local/bin` first, so deleting a download does not break the share (0.8.4 warns otherwise). From 0.8.4 the unit also refuses privilege gain (`NoNewPrivileges` and related settings); options that need user namespaces are left out, because Ubuntu 24.04 restricts those for user services.
+On Linux the key lives in `~/.config/jalantol/NAME.env`, readable by you only. On macOS and Windows it lives in `services/NAME.key` in Jalantol's data folder (`~/Library/Application Support/jalantol`, `%LOCALAPPDATA%\.jalantol`), never in the agent or the task, which run `jalantol serve … --key-file` with that file; the share's output goes to `logs/share-NAME.log` beside it. A share started with `JALANTOL_TOKEN` or `--key-file` prints only the key's fingerprint, so no log holds the key. The service runs the `jalantol` you ran `service install` with: install it to `/usr/local/bin` first, so deleting a download does not break the share (0.8.5 warns otherwise). From 0.8.5 the unit also refuses privilege gain (`NoNewPrivileges` and related settings); options that need user namespaces are left out, because Ubuntu 24.04 restricts those for user services.
 
 <details>
 <summary>The same by hand, or with 0.8.2 and earlier</summary>
@@ -353,7 +353,7 @@ ExecStart=/usr/local/bin/jalantol serve %h/hasil-training --tailscale
 # Tailscale may still be connecting at boot: try again until it is.
 Restart=on-failure
 RestartSec=10
-# Before 0.8.4, stop like Ctrl+C so open transfers finish first.
+# Before 0.8.5, stop like Ctrl+C so open transfers finish first.
 KillSignal=SIGINT
 
 [Install]
@@ -394,7 +394,7 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 
 `--replace` overwrites differing destination files even if they are newer. With `--every`, each run starts with a timestamp and ends with the time of the next one. A large sync reports progress every few seconds, and every sync ends with how much it transferred, how long it took and the speed. A download that continues from a `.part` file says `RESUME`. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it tries again after 30 seconds and waits twice as long each time, up to 15 minutes or the interval if that is longer. A refused key stops it. Only one sync can use a folder at a time: a second one exits with an error.
 
-For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.4 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`, `5` stopped by `--max-change`, `6` needs attention (`drive status --check`), `7` conflicts to resolve in a two-way sync (0.8.5; `1` before). `--max-change 30` makes a run with `--replace`, `--push` or `--two-way` stop before writing anything if it would overwrite more than 30% of the files on one side: a source hit by ransomware changes them all at once, and the sync would carry the damage to a healthy copy.
+For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.5 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`, `5` stopped by `--max-change`, `6` needs attention (`drive status --check`), `7` conflicts to resolve in a two-way sync (0.8.5; `1` before). `--max-change 30` makes a run with `--replace`, `--push` or `--two-way` stop before writing anything if it would overwrite more than 30% of the files on one side: a source hit by ransomware changes them all at once, and the sync would carry the damage to a healthy copy.
 
 `--schedule 1h` (or `30m`, `1d`) runs this sync on its own, one run at a time, with `--quiet --log --max-time 12h`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result with its cause, read from the log; `--unschedule` removes the job and its log. `jalantol schedules` lists every scheduled sync on this computer. On Linux, `--schedule` also copies the key to `~/.config/jalantol/keys/`, because a desktop keyring is locked while you are logged out.
 
@@ -437,7 +437,7 @@ jalantol trash empty ~/Studio [--older-than 7]      # for good
 <details>
 <summary><strong>Sync history, performance and file limits</strong></summary>
 
-- The client keeps the agreed SHA-256 hashes in Jalantol's data folder (`~/.local/share/jalantol/sync`, `~/Library/Application Support/jalantol/sync`, `%LOCALAPPDATA%\.jalantol\sync`), not in the synced folder, so a cloud drive or backup of that folder does not copy it. History follows the share itself: from 0.8.5, reaching the same share by its name or its address keeps one history, while sharing another folder or moving the local one starts a new comparison. Versions up to 0.8.4 kept `.jalantol-<pair>.json` in the folder; a newer version moves it on its first run. Dry runs leave history untouched.
+- The client keeps the agreed SHA-256 hashes in Jalantol's data folder (`~/.local/share/jalantol/sync`, `~/Library/Application Support/jalantol/sync`, `%LOCALAPPDATA%\.jalantol\sync`), not in the synced folder, so a cloud drive or backup of that folder does not copy it. History follows the share itself: from 0.8.5, reaching the same share by its name or its address keeps one history, while sharing another folder or moving the local one starts a new comparison. Versions before 0.8.5 kept `.jalantol-<pair>.json` in the folder; a newer version moves it on its first run. Dry runs leave history untouched.
 - Both sides remember file hashes by size, modification time and file identity, so unchanged files are not read again: the client beside its sync history, the host in its user cache folder. Folder hashes let a sync skip unchanged subtrees, so an unchanged share costs a single request.
 - Up to four files transfer at once, or 32 when downloading files under 256 KiB. Every transfer is verified with SHA-256 and staged beside the destination. A failed file is reported and the others continue; the run then exits with an error and retries it next time.
 - Interrupted transfers of files from 4 MiB resume from `.jalantol-*.part` files. When a file of 8 MiB or more changes, only the changed content-defined chunks travel. Older hosts fall back to whole-file transfers.
@@ -453,10 +453,10 @@ jalantol trash empty ~/Studio [--older-than 7]      # for good
 Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian):
 
 - [Cara install Jalantol di Windows](docs/blog/2026-12-24-1506-blog-cara-install-jalantol-di-windows.md): download, verify, share a folder, open it on a phone and set up Drive backups.
-- [Cara install Jalantol di Mac](docs/blog/2026-12-25-0751-blog-cara-install-jalantol-di-mac.md): Apple silicon download, `shasum`, Gatekeeper and the quarantine flag, a home in `~/Applications` on the PATH, a first share, Tailscale on a Mac and the desktop app.
+- [Cara install Jalantol di Mac](docs/blog/2026-12-25-0751-blog-cara-install-jalantol-di-mac.md): the universal download for Apple silicon and Intel, `shasum`, Gatekeeper and the quarantine flag, `Jalantol.app` and a home in `~/Applications` on the PATH, a first share, Tailscale on a Mac, the desktop app, scheduled syncs and a share that runs on its own.
 - [Cara install Jalantol di DGX Spark](docs/blog/2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md): the ARM64 download or a source build with the desktop app, a first share, an always-on service and Drive backups.
 - [Sync hasil training dari DGX Spark ke Windows](docs/blog/2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md): install on a Spark, pull checkpoints to a PC, delta updates, hourly sync and sending datasets back.
-- [Sync dua arah Mac dan Windows](docs/blog/2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md): `--two-way` from a MacBook to a PC share, reading `--dry-run`, why deleted files come back, resolving conflicts by keeping both versions or choosing one, `--max-change` and automatic syncs.
+- [Sync dua arah Mac dan Windows](docs/blog/2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md): `--two-way` from a MacBook to a PC share, reading `--dry-run`, why deleted files come back and `--delete` with its trash, resolving conflicts by keeping both versions, `--keep-local` or the desktop app, `--max-change` and automatic syncs.
 - [Backup Google Drive dan restore setelah laptop hilang](docs/blog/2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md): keys, encrypted backups, nightly schedules, test restores, snapshot compare, recovery kits and restoring on a new laptop.
 - [Share DGX Spark yang selalu hidup dengan systemd](docs/blog/2026-12-24-2335-blog-share-dgx-spark-selalu-hidup-dengan-systemd.md): a fixed key, a systemd user service that survives reboots and logouts, and an hourly sync from Windows Task Scheduler with the key encrypted by DPAPI.
 - [Bagikan folder dalam dua klik](docs/blog/2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md): the desktop app for people who avoid terminals, opening a share on a phone, the tray and the lock.

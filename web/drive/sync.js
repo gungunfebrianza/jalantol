@@ -48,7 +48,8 @@ function show(title, result) {
       button.title = side === "local" ? "Use this computer's version on both sides" : "Use the share's version on both sides";
       button.onclick = () => task(`Keeping ${side === "local" ? "this computer's" : "the share's"} version…`, async () => {
         watch();
-        report(await invoke("run_sync", { options: options(), dry: false, keep: side, path }), false);
+        try { report(await invoke("run_sync", { options: options(), dry: false, keep: side, path }), false); }
+        finally { unwatch(); }
       });
       item.append(button);
     }
@@ -70,12 +71,15 @@ function watch() {
     if (!state) return;
     el("progress").textContent = state.progress || "Syncing…";
     if (!state.running) {
-      clearInterval(watching);
-      watching = null;
-      el("working").hidden = true;
+      unwatch();
       if (state.last) report(state.last, !!state.last.dry);
     }
   }, 1000);
+}
+function unwatch() {
+  clearInterval(watching);
+  watching = null;
+  el("working").hidden = true;
 }
 async function keyState() {
   const host = el("host").value.trim();
@@ -129,7 +133,7 @@ el("host").addEventListener("change", () => keyState().catch(() => {}));
 async function sync(dry) {
   watch();
   try { report(await invoke("run_sync", { options: options(), dry }), dry); }
-  finally { shown = true; }
+  finally { shown = true; unwatch(); }
 }
 el("preview").onclick = () => task("Asking the share what would change…", () => sync(true));
 el("run").onclick = () => task("Syncing… Large folders take a while.", () => sync(false));

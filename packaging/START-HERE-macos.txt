@@ -9,7 +9,7 @@ Jalantol {VERSION} for {PLATFORM}
    jalantol file is a link to the agent inside it, for Terminal. To call
    jalantol from anywhere, add the folder to your PATH once:
      echo 'export PATH="$HOME/Applications/Jalantol:$PATH"' >> ~/.zshrc
-   Upgrading from 0.8.4 or earlier? Delete the old jalantol-desktop file in
+   Upgrading from 0.8.2 or earlier? Delete the old jalantol-desktop file in
    that folder, then open Jalantol.app once: "Launch Jalantol when I sign in"
    then starts the new app.
 3. If macOS says "Jalantol" or "jalantol" cannot be opened, this build is not

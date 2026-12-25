@@ -1,20 +1,20 @@
 ---
-title: "Panduan Lengkap Install Jalantol di Mac (Apple Silicon) untuk Pemula"
+title: "Panduan Lengkap Install Jalantol di Mac (Apple Silicon dan Intel) untuk Pemula"
 date: 2026-12-25 07:51
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.2; bagian 🆕 untuk 0.8.4 dan rilis sesudahnya
-tags: [tutorial, macos, mac, apple-silicon, pemula, instalasi, tailscale, google-drive]
+version: Jalantol 0.8.5
+tags: [tutorial, macos, mac, apple-silicon, intel, pemula, instalasi, tailscale, google-drive]
 ---
 
-# Panduan Lengkap Install Jalantol di Mac (Apple Silicon) untuk Pemula
+# Panduan Lengkap Install Jalantol di Mac (Apple Silicon dan Intel) untuk Pemula
 
 Halo teman-teman komunitas! 👋
 
 Setelah [panduan Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md) dan [panduan DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md), pertanyaan berikutnya yang paling sering masuk: *"Kak, kalau di Mac gimana? Kok nggak ada file `.dmg`-nya?"*
 
-Betul, tidak ada `.dmg` dan tidak ada aplikasi yang tinggal diseret ke folder Applications. Untuk Mac, Jalantol dirilis sebagai satu arsip `.tar.gz` berisi dua program. Kamu cukup mengekstraknya, memberi tahu macOS bahwa file itu memang kamu percaya, lalu menjalankannya.
+Betul, tidak ada `.dmg`. Untuk Mac, Jalantol dirilis sebagai satu arsip `.tar.gz` yang berjalan di Mac Apple silicon maupun Intel. Isinya **`Jalantol.app`**, aplikasi desktopnya, dan **`jalantol`** untuk Terminal. Kamu cukup mengekstraknya, memberi tahu macOS bahwa file itu memang kamu percaya, lalu menjalankannya.
 
-Di artikel ini saya ajak kamu dari nol: memeriksa Mac, mengunduh, memastikan unduhannya asli, melewati Gatekeeper dengan aman, menaruh Jalantol di folder yang rapi, sampai membagikan folder ke HP dan membuka aplikasi desktopnya. Semua perintah di screenshot terminal dijalankan sungguhan di Mac Apple silicon dengan arsip rilis 0.8.2.
+Di artikel ini saya ajak kamu dari nol: memeriksa Mac, mengunduh, memastikan unduhannya asli, melewati Gatekeeper dengan aman, menaruh Jalantol di folder yang rapi, sampai membagikan folder ke HP dan membuka aplikasi desktopnya. Semua perintah di screenshot terminal dijalankan sungguhan di Mac Apple silicon dengan arsip rilis 0.8.5.
 
 Siapkan kopi, kita mulai. ☕
 
@@ -25,7 +25,7 @@ Siapkan kopi, kita mulai. ☕
 1. [Sebenarnya Jalantol itu apa?](#1-sebenarnya-jalantol-itu-apa)
 2. [Yang perlu disiapkan](#2-yang-perlu-disiapkan)
 3. [Mengenal Terminal (tenang, tidak seseram kelihatannya)](#3-mengenal-terminal-tenang-tidak-seseram-kelihatannya)
-4. [Langkah 1: Pastikan Mac kamu Apple silicon](#4-langkah-1-pastikan-mac-kamu-apple-silicon)
+4. [Langkah 1: Kenali Mac kamu](#4-langkah-1-kenali-mac-kamu)
 5. [Langkah 2: Unduh Jalantol dari GitHub](#5-langkah-2-unduh-jalantol-dari-github)
 6. [Langkah 3: Pastikan file unduhan asli (cek SHA-256)](#6-langkah-3-pastikan-file-unduhan-asli-cek-sha-256)
 7. [Langkah 4: Ekstrak dan lepaskan tanda karantina Gatekeeper](#7-langkah-4-ekstrak-dan-lepaskan-tanda-karantina-gatekeeper)
@@ -35,7 +35,7 @@ Siapkan kopi, kita mulai. ☕
 11. [Bagian B: Akses dari HP atau laptop lain dengan Tailscale](#11-bagian-b-akses-dari-hp-atau-laptop-lain-dengan-tailscale)
 12. [Bagian C: Aplikasi desktop di Mac](#12-bagian-c-aplikasi-desktop-di-mac)
 13. [Bagian D: Backup Google Drive lewat Terminal](#13-bagian-d-backup-google-drive-lewat-terminal)
-14. [Sync otomatis dengan Keychain dan launchd (mulai 0.8.4)](#14-sync-otomatis-dengan-keychain-dan-launchd-mulai-084)
+14. [Sync otomatis dan share yang selalu menyala](#14-sync-otomatis-dan-share-yang-selalu-menyala)
 15. [Update ke versi baru](#15-update-ke-versi-baru)
 16. [Cara uninstall yang bersih](#16-cara-uninstall-yang-bersih)
 17. [Troubleshooting: masalah yang sering ditanyakan](#17-troubleshooting-masalah-yang-sering-ditanyakan)
@@ -55,24 +55,24 @@ Jalantol adalah **satu program kecil buatan Rust** untuk tiga hal:
 
 Koneksi antar-perangkat lewat **Tailscale**, jaringan privat terenkripsi yang gratis untuk pemakaian pribadi. Folder kamu **tidak** dibuka ke internet publik.
 
-Di dalam arsip Mac ada **dua program**:
+Di dalam arsip Mac ada:
 
-- **`jalantol`**: program utama, dijalankan dari Terminal. Semua fitur ada di sini.
-- **`jalantol-desktop`**: aplikasi berjendela untuk backup Google Drive dan berbagi folder tanpa terminal. Aplikasi ini menjalankan `jalantol` di belakang layar, jadi **kedua file wajib berada di folder yang sama**.
+- **`Jalantol.app`**: aplikasi berjendela untuk backup Google Drive, berbagi folder, dan sync folder tanpa terminal. Program utamanya, `jalantol`, ada **di dalam** app ini, dan aplikasinya menjalankan program itu di belakang layar.
+- **`jalantol`**: *link* ke program di dalam `Jalantol.app`, untuk dipakai dari Terminal. Semua fitur ada di sini.
 
 ---
 
 ## 2. Yang perlu disiapkan
 
-- **Mac dengan chip Apple** (M1, M2, M3, M4, dan seterusnya). Rilis Mac sampai 0.8.4 hanya untuk Apple silicon (`macos-arm64`). Cara memeriksanya ada di Langkah 1. 🆕 Rilis 0.8.5 memakai satu arsip `macos-universal` untuk Apple silicon maupun Intel.
-- **Sekitar 30 MB ruang disk.** Arsipnya 11 MB.
+- **Mac dengan macOS 10.15 (Catalina) atau lebih baru**, baik Apple silicon (M1, M2, M3, M4, dan seterusnya) maupun Intel. Satu arsip `macos-universal` berisi program untuk keduanya.
+- **Sekitar 70 MB ruang disk.** Arsipnya 22 MB.
 - **Koneksi internet** untuk mengunduh.
 - **Untuk akses dari perangkat lain:** akun [Tailscale](https://tailscale.com/) (gratis), di Mac dan di perangkat yang akan mengakses.
 - **Untuk backup Google Drive:** akun Google dan *OAuth client* buatanmu sendiri. Cara membuatnya sama persis dengan di Windows, lihat [panduan Windows bagian 12.2](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md#122-membuat-oauth-client-di-google-cloud-sekali-saja).
 
 Tidak perlu Homebrew, Xcode, atau hak administrator untuk instalasinya. Jalantol berjalan sebagai user biasa.
 
-> 🖥️ **Mac Intel?** Sampai 0.8.4 belum ada build rilis untuk Mac Intel. Kamu masih bisa membangunnya dari source dengan Rust, lihat bagian *Build from source* di [README](../../README.md#get-jalantol). 🆕 Rilis 0.8.5 memakai satu arsip **`macos-universal`** yang berjalan di Mac Intel maupun Apple silicon. Langkahnya sama, ganti saja `macos-arm64` dengan `macos-universal` di nama file.
+> 🖥️ **Mac Intel?** Mulai 0.8.5, arsip yang sama berjalan di Mac Intel. Rilis 0.8.1 dan 0.8.2 hanya punya arsip `macos-arm64` untuk Apple silicon.
 
 ---
 
@@ -98,9 +98,11 @@ Mac modern memakai shell **zsh**. Setiap blok kode bertanda `bash` di artikel in
 
 ---
 
-## 4. Langkah 1: Pastikan Mac kamu Apple silicon
+## 4. Langkah 1: Kenali Mac kamu
 
-Cara klik: menu Apple (logo apel di kiri atas) → **About This Mac**. Kalau di baris **Chip** tertulis *Apple M…*, berarti Apple silicon. Kalau tertulis *Processor … Intel*, lihat catatan Mac Intel di bagian 2.
+Arsipnya sama untuk semua Mac, tapi ada baiknya tahu jenis chip dan versi macOS-mu, misalnya untuk dilampirkan saat bertanya di Issues.
+
+Cara klik: menu Apple (logo apel di kiri atas) → **About This Mac**. Baris **Chip** bertuliskan *Apple M…* untuk Apple silicon, atau *Processor … Intel* untuk Mac Intel.
 
 Cara Terminal:
 
@@ -111,7 +113,7 @@ sw_vers
 
 ![Terminal Mac: uname -m menampilkan arm64, sw_vers menampilkan versi macOS](images/2026-12-25-install-jalantol-di-mac/01-cek-mac.png)
 
-*`arm64` berarti Apple silicon, dan kamu butuh arsip **macos-arm64**. Kalau yang keluar `x86_64`, itu Mac Intel. 🆕 Mulai 0.8.5, arsip `macos-universal` cocok untuk keduanya.*
+*`arm64` berarti Apple silicon, `x86_64` berarti Mac Intel. Arsip `macos-universal` cocok untuk keduanya.*
 
 ---
 
@@ -122,23 +124,23 @@ sw_vers
 1. Buka **<https://github.com/gungunfebrianza/jalantol/releases/latest>** di Safari atau Chrome.
 2. Gulir ke bagian **Assets**.
 3. Unduh dua file:
-   - `Jalantol-0.8.2-macos-arm64.tar.gz`, programnya.
-   - `Jalantol-0.8.2-macos-arm64.tar.gz.sha256`, "sidik jari" untuk memeriksa keaslian arsip.
+   - `Jalantol-0.8.5-macos-universal.tar.gz`, programnya.
+   - `Jalantol-0.8.5-macos-universal.tar.gz.sha256`, "sidik jari" untuk memeriksa keaslian arsip.
 
 Keduanya masuk ke folder **Downloads** (`/Users/nama/Downloads`).
 
-> ⚠️ **Safari kadang membuka arsip secara otomatis.** Kalau di Downloads kamu melihat folder `Jalantol-0.8.2-macos-arm64` dan bukan file `.tar.gz`, berarti pengaturan **Safari → Settings → General → Open "safe" files after downloading** sedang aktif. Matikan pengaturan itu, hapus hasil unduhan tadi, lalu unduh ulang. Pengecekan SHA-256 di langkah berikutnya butuh file `.tar.gz` yang asli.
+> ⚠️ **Safari kadang membuka arsip secara otomatis.** Kalau di Downloads kamu melihat folder `Jalantol-0.8.5-macos-universal` dan bukan file `.tar.gz`, berarti pengaturan **Safari → Settings → General → Open "safe" files after downloading** sedang aktif. Matikan pengaturan itu, hapus hasil unduhan tadi, lalu unduh ulang. Pengecekan SHA-256 di langkah berikutnya butuh file `.tar.gz` yang asli.
 
 **Lebih suka Terminal?** Ini cara yang sama dengan `curl`:
 
 ```bash
 cd ~/Downloads
-U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.2/Jalantol-0.8.2-macos-arm64.tar.gz
+U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.5/Jalantol-0.8.5-macos-universal.tar.gz
 curl -LO "$U"
 curl -LO "$U.sha256"
 ```
 
-> 📝 **Catatan versi:** artikel ini ditulis untuk **Jalantol 0.8.2**. Kalau saat kamu membaca sudah ada versi lebih baru, langkahnya tetap sama. Ganti saja angka `0.8.2` pada nama file. Rilis untuk Mac tersedia mulai 0.8.1.
+> 📝 **Catatan versi:** artikel ini ditulis untuk **Jalantol 0.8.5**. Kalau saat kamu membaca sudah ada versi lebih baru, langkahnya tetap sama. Ganti saja angka `0.8.5` pada nama file.
 
 ---
 
@@ -148,18 +150,18 @@ curl -LO "$U.sha256"
 
 ```bash
 cd ~/Downloads
-ls Jalantol-0.8.2-macos-arm64*
-shasum -a 256 -c Jalantol-0.8.2-macos-arm64.tar.gz.sha256
+ls Jalantol-0.8.5-macos-universal*
+shasum -a 256 -c Jalantol-0.8.5-macos-universal.tar.gz.sha256
 ```
 
 ![Terminal: dua file unduhan di Downloads, lalu shasum menjawab OK](images/2026-12-25-install-jalantol-di-mac/02-cek-sha256.png)
 
 *`OK` berarti arsip kamu identik dengan yang kami terbitkan. Kalau yang muncul `FAILED`, jangan diekstrak.*
 
-Untuk rilis 0.8.2, sidik jari arsip Mac adalah:
+Untuk rilis 0.8.5, sidik jari arsip Mac adalah:
 
 ```text
-56a0d48e858fe67959e50aa5e08957f6b874830766dc888504e0daa40afcc399
+d92156464c4071879753053d11e957e12e21539a56f436bc26d02694e7455276
 ```
 
 **Kalau hasilnya FAILED:** hapus arsipnya dan unduh ulang dari halaman rilis resmi. Biasanya ini karena unduhan terputus, atau Safari sudah membuka arsipnya (lihat catatan di Langkah 2). Kalau tetap gagal, kabari kami lewat Issues di GitHub.
@@ -171,44 +173,42 @@ Untuk rilis 0.8.2, sidik jari arsip Mac adalah:
 ### 7.1 Ekstrak
 
 ```bash
-tar -xzf Jalantol-0.8.2-macos-arm64.tar.gz
-ls Jalantol-0.8.2-macos-arm64
+tar -xzf Jalantol-0.8.5-macos-universal.tar.gz
+ls Jalantol-0.8.5-macos-universal
 ```
 
 Cara klik juga boleh: klik dua kali file `.tar.gz` di Finder, dan Archive Utility akan mengekstraknya.
 
 | Isi | Fungsi |
 | --- | --- |
-| `jalantol` | Program utama untuk Terminal (±14 MB). |
-| `jalantol-desktop` | Aplikasi desktop untuk backup Google Drive dan berbagi folder (±9 MB). |
+| `Jalantol.app` | Aplikasi desktop untuk backup Google Drive, berbagi folder, dan sync folder. Program `jalantol` ada di dalamnya (±48 MB untuk Apple silicon dan Intel sekaligus). |
+| `jalantol` | Link ke program di dalam `Jalantol.app`, untuk Terminal. |
 | `START-HERE.txt` | Petunjuk singkat dalam bahasa Inggris. |
 | `Guide/` | Panduan lengkap Google Drive (`README.md`) beserta gambar-gambarnya. |
 
-Arsip `.tar.gz` menyimpan izin eksekusi, jadi **tidak perlu `chmod +x`**.
-
-> 🆕 **Rilis 0.8.5** berisi `Jalantol.app` (aplikasi desktop, dengan `jalantol` di dalamnya) dan file `jalantol` yang merupakan link ke program di dalam app itu. Semua perintah di artikel ini tetap sama, termasuk `xattr -dr` dan PATH, karena keduanya bekerja untuk seluruh folder.
+Arsip `.tar.gz` menyimpan izin eksekusi dan link-nya, jadi **tidak perlu `chmod +x`**.
 
 ### 7.2 Kenapa macOS menolak menjalankannya?
 
 Ini bagian yang paling sering bikin pengguna Mac bingung, jadi saya jelaskan terus terang.
 
-Setiap file yang diunduh lewat browser diberi **tanda karantina** (`com.apple.quarantine`) oleh macOS. Saat file bertanda itu dijalankan, **Gatekeeper** memeriksa apakah programnya ditandatangani developer terdaftar Apple dan sudah di-*notarize*. Build Mac Jalantol **belum** melalui itu. Tertulis juga di `START-HERE.txt`: *"This build is unsigned."* Programnya hanya bertanda tangan *ad-hoc* dari proses build, bukan sertifikat Apple Developer.
+Setiap file yang diunduh lewat browser diberi **tanda karantina** (`com.apple.quarantine`) oleh macOS. Saat file bertanda itu dijalankan, **Gatekeeper** memeriksa apakah programnya ditandatangani developer terdaftar Apple dan sudah di-*notarize*. Build Mac Jalantol **belum** melalui itu. Tertulis juga di `START-HERE.txt`: *"this build is not notarized by Apple"*. Programnya hanya bertanda tangan *ad-hoc* dari proses build, bukan sertifikat Apple Developer.
 
-Akibatnya, kalau kamu langsung menjalankan `./jalantol`, macOS bisa menampilkan jendela **"jalantol" Not Opened** dengan pesan bahwa Apple tidak bisa memverifikasi program ini bebas malware. Ini **bukan** tanda virus. macOS hanya bilang, *"Saya tidak kenal penerbit program ini."*
+Akibatnya, kalau kamu langsung membuka `Jalantol.app` atau menjalankan `./jalantol`, macOS bisa menampilkan jendela **"Jalantol" Not Opened** dengan pesan bahwa Apple tidak bisa memverifikasi program ini bebas malware. Ini **bukan** tanda virus. macOS hanya bilang, *"Saya tidak kenal penerbit program ini."*
 
 Tanda karantina dari arsip juga ikut menempel ke file hasil ekstrak, baik lewat `tar` maupun Archive Utility. Kamu bisa melihatnya sendiri:
 
 ```bash
-xattr Jalantol-0.8.2-macos-arm64/jalantol
+xattr Jalantol-0.8.5-macos-universal/Jalantol.app
 ```
 
 ### 7.3 Lepaskan tanda karantinanya
 
-Karena SHA-256 sudah cocok di Langkah 3, kamu bisa memberi tahu macOS bahwa folder ini memang kamu percaya. Satu perintah ini menghapus tanda karantina dari **semua** file di folder (`-r` artinya rekursif), termasuk `jalantol-desktop`:
+Karena SHA-256 sudah cocok di Langkah 3, kamu bisa memberi tahu macOS bahwa folder ini memang kamu percaya. Satu perintah ini menghapus tanda karantina dari **semua** file di folder (`-r` artinya rekursif), termasuk isi `Jalantol.app`:
 
 ```bash
-xattr -dr com.apple.quarantine Jalantol-0.8.2-macos-arm64
-xattr Jalantol-0.8.2-macos-arm64/jalantol
+xattr -dr com.apple.quarantine Jalantol-0.8.5-macos-universal
+xattr Jalantol-0.8.5-macos-universal/Jalantol.app
 ```
 
 ![Terminal: tar mengekstrak arsip, xattr menampilkan com.apple.quarantine, lalu setelah xattr -dr hanya tersisa com.apple.provenance](images/2026-12-25-install-jalantol-di-mac/03-ekstrak-dan-karantina.png)
@@ -217,7 +217,7 @@ xattr Jalantol-0.8.2-macos-arm64/jalantol
 
 > 💡 **Diunduh dengan `curl`?** File yang diunduh lewat Terminal biasanya tidak diberi tanda karantina, jadi `xattr` pertama tidak menampilkan `com.apple.quarantine`. Menjalankan `xattr -dr` tetap aman, hanya tidak ada yang dihapus.
 
-**Ada cara klik juga.** Kalau kamu sudah terlanjur melihat jendela "Not Opened", klik **Done**, lalu buka **System Settings → Privacy & Security**. Gulir ke bawah sampai bagian **Security**, ada tulisan bahwa "jalantol" diblokir, lalu klik **Open Anyway** dan masukkan password Mac. Langkah ini harus diulang untuk `jalantol-desktop`, jadi cara `xattr -dr` di atas lebih praktis.
+**Ada cara klik juga.** Kalau kamu sudah terlanjur melihat jendela "Not Opened", klik **Done**, lalu buka **System Settings → Privacy & Security**. Gulir ke bawah sampai bagian **Security**, ada tulisan bahwa "jalantol" diblokir, lalu klik **Open Anyway** dan masukkan password Mac. Langkah ini bisa perlu diulang untuk `Jalantol.app` dan untuk `jalantol` di Terminal, jadi cara `xattr -dr` di atas lebih praktis.
 
 > 🔒 **Aturan emas:** lepaskan tanda karantina **hanya** untuk file yang SHA-256-nya sudah kamu cocokkan dengan halaman rilis resmi. Jangan jadikan `xattr -dr` kebiasaan untuk sembarang program dari internet.
 
@@ -236,16 +236,16 @@ Folder Downloads bukan tempat yang baik untuk program yang dipakai lama. Saya me
 Kenapa di situ?
 
 - `~/Applications` adalah folder aplikasi **khusus user kamu**. Tidak butuh password administrator, berbeda dengan `/Applications`.
-- Kedua program tetap berdampingan, syarat wajib untuk aplikasi desktop.
+- `Jalantol.app` dan link `jalantol` tetap berdampingan. Link-nya menunjuk ke dalam app dengan path relatif, jadi tetap bekerja di mana pun foldernya.
 - Saat update nanti, kamu cukup menimpa isi satu folder.
 
 ```bash
 mkdir -p ~/Applications/Jalantol
-cp -R Jalantol-0.8.2-macos-arm64/ ~/Applications/Jalantol/
+cp -R Jalantol-0.8.5-macos-universal/ ~/Applications/Jalantol/
 ls ~/Applications/Jalantol
 ```
 
-Perhatikan garis miring di akhir `Jalantol-0.8.2-macos-arm64/`: artinya yang disalin adalah **isinya**, bukan foldernya.
+Perhatikan garis miring di akhir `Jalantol-0.8.5-macos-universal/`: artinya yang disalin adalah **isinya**, bukan foldernya.
 
 ### 8.2 Tambahkan ke PATH
 
@@ -259,13 +259,13 @@ which jalantol
 jalantol --version
 ```
 
-![Terminal: membuat folder ~/Applications/Jalantol, menyalin isi arsip, menambah PATH di ~/.zshrc, lalu which jalantol dan jalantol 0.8.2](images/2026-12-25-install-jalantol-di-mac/04-pindahkan-dan-path.png)
+![Terminal: membuat folder ~/Applications/Jalantol, menyalin isi arsip, menambah PATH di ~/.zshrc, lalu which jalantol dan jalantol 0.8.5](images/2026-12-25-install-jalantol-di-mac/04-pindahkan-dan-path.png)
 
 *`which jalantol` menunjukkan program yang dipakai. Kalau yang keluar adalah folder `~/Applications/Jalantol`, PATH sudah benar.*
 
 Perintah `echo ... >> ~/.zshrc` cukup **sekali**. Kalau dijalankan dua kali, barisnya tertulis dua kali. Tidak berbahaya, tapi berantakan. Untuk mengeceknya: `grep Jalantol ~/.zshrc`.
 
-> ℹ️ **Alternatif:** `START-HERE.txt` menyarankan `sudo install ./jalantol /usr/local/bin/jalantol`. Itu juga benar, hanya butuh password administrator dan membuat dua salinan `jalantol` yang harus kamu update bersama. Di Mac yang baru, folder `/usr/local/bin` kadang belum ada. Buat dulu dengan `sudo mkdir -p /usr/local/bin`.
+> ℹ️ `START-HERE.txt` di dalam arsip memakai langkah yang sama: folder `~/Applications/Jalantol` dan satu baris PATH. Jangan memindahkan `Jalantol.app` sendirian ke `/Applications`: link `jalantol` menunjuk ke app yang ada di sebelahnya.
 
 Setelah ini kamu boleh menghapus arsip dan folder hasil ekstrak di Downloads.
 
@@ -277,7 +277,7 @@ Setelah ini kamu boleh menghapus arsip dan folder hasil ekstrak di Downloads.
 jalantol --help
 ```
 
-![Output jalantol --help di Terminal Mac: daftar perintah drive, devices, serve, ls, get, send, sync](images/2026-12-25-install-jalantol-di-mac/05-bantuan.png)
+![Output jalantol --help di Terminal Mac: daftar perintah drive, devices, key, schedules, trash, service, serve, ls, get, send, sync](images/2026-12-25-install-jalantol-di-mac/05-bantuan.png)
 
 *Kalau muncul daftar perintah seperti ini, instalasi kamu berhasil. Selamat! 🎉*
 
@@ -286,7 +286,10 @@ Daftar perintah di `--help` adalah peta seluruh fitur Jalantol:
 - `serve`: membagikan satu folder (Bagian A dan B).
 - `devices`: melihat perangkat di jaringan Tailscale kamu.
 - `ls`, `get`, `send`: melihat isi, mengunduh, dan mengunggah file ke share di komputer lain.
-- `sync`: menyinkronkan seluruh folder.
+- `sync`: menyinkronkan seluruh folder, satu arah atau dua arah.
+- `key` dan `schedules`: menyimpan key share di Keychain dan melihat sync terjadwal ([bagian 14](#14-sync-otomatis-dan-share-yang-selalu-menyala)).
+- `service`: menjalankan share sendiri setiap kamu login, dengan key tetap ([bagian 14](#14-sync-otomatis-dan-share-yang-selalu-menyala)).
+- `trash`: isi trash dari sync dua arah dengan `--delete` ([Sync Dua Arah Mac dan Windows](2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md)).
 - `drive`: semua hal tentang Google Drive (Bagian C dan D).
 
 Setiap perintah punya bantuan sendiri, misalnya `jalantol serve --help`.
@@ -311,7 +314,7 @@ jalantol serve ~/Berbagi --write
 
 ![Output jalantol serve di Terminal Mac: read + write, folder /Users/nama/Berbagi, alamat, dan access key contoh](images/2026-12-25-install-jalantol-di-mac/06-serve.png)
 
-*Kunci pada gambar sengaja dibuat sebagai contoh. Kunci milikmu akan acak dan berbeda setiap kali share dijalankan.*
+*Di gambar, key-nya diberikan lewat `JALANTOL_TOKEN`, jadi yang tampil hanya sidik jarinya. Saat kamu menjalankan perintah di atas, baris `Access key:` menampilkan key acak yang lengkap, dan key itu berbeda setiap kali share dijalankan.*
 
 Arti setiap baris:
 
@@ -344,13 +347,9 @@ Klik folder untuk masuk, klik file untuk mengunduh, centang beberapa item lalu *
 1. Unduh Tailscale untuk Mac dari <https://tailscale.com/download/mac>, install, lalu login.
 2. Pasang juga Tailscale di HP atau laptop yang akan mengakses, lalu **login dengan akun yang sama**.
 
-Jalantol mencari alamat Tailscale Mac kamu dengan menjalankan perintah `tailscale ip -4`. Aplikasi Tailscale di Mac **tidak selalu** memasang perintah `tailscale` di Terminal. Cek dulu:
+Jalantol mencari alamat Tailscale Mac kamu lewat perintah `tailscale ip -4`. Aplikasi Tailscale di Mac **tidak selalu** memasang perintah `tailscale` di Terminal, jadi Jalantol juga mencarinya di dalam `Tailscale.app` dan di folder Homebrew. Biasanya kamu tidak perlu melakukan apa-apa.
 
-```bash
-tailscale ip -4
-```
-
-Kalau keluar alamat yang diawali `100.`, aman. 🆕 Rilis 0.8.5 juga mencari CLI itu di dalam `Tailscale.app` dan di folder Homebrew, jadi langkah berikut biasanya tidak perlu lagi. Di 0.8.2 dan 0.8.4, kalau keluar `command not found`, buka menu Tailscale di menu bar dan cari opsi untuk memasang CLI (di versi standalone ada di pengaturannya, namanya bisa sedikit berbeda antar-versi). Kalau tidak ketemu, lewati saja: kamu tetap bisa memberi alamatnya langsung dengan `--bind`, lihat di bawah.
+Kalau `jalantol serve --tailscale` tetap menulis `install the tailscale CLI or specify --bind`, pasang CLI-nya dari menu Tailscale di menu bar (namanya bisa sedikit berbeda antar-versi), atau beri alamatnya langsung dengan `--bind`, lihat di bawah.
 
 ### 11.2 Jalankan share untuk tailnet
 
@@ -370,11 +369,7 @@ Baris `Open:` sekarang menampilkan alamat Tailscale, misalnya `http://100.64.0.1
 
 ### 11.3 Jangan biarkan Mac tidur
 
-Saat Mac tidur, share ikut berhenti. 🆕 Rilis 0.8.5 menjaga Mac tetap bangun sendiri selama `serve` berjalan: terus-menerus selama Mac tersambung ke charger, dan saat memakai baterai hanya selama share sedang dipakai, ditambah 5 menit. Di 0.8.2 dan 0.8.4, awali perintahnya dengan `caffeinate -i`, alat bawaan macOS yang mencegah Mac tidur **selama perintah itu berjalan**:
-
-```bash
-caffeinate -i jalantol serve ~/Berbagi --tailscale
-```
+Saat Mac tidur, share ikut berhenti. Karena itu `serve` menjaga Mac tetap bangun sendiri: **terus-menerus selama Mac tersambung ke charger**, dan saat memakai baterai **hanya selama share sedang dipakai, ditambah 5 menit**, supaya share yang terlupa tidak menghabiskan baterai.
 
 Layar tetap boleh mati. Tapi **menutup lid MacBook tetap membuatnya tidur** (kecuali tersambung ke monitor eksternal dan charger), jadi biarkan lid terbuka dan colokkan charger untuk transfer yang lama.
 
@@ -398,18 +393,13 @@ Secara default `sync` hanya **menambah** file yang belum ada, tidak menimpa, dan
 
 ### 12.1 Membuka aplikasinya
 
-`jalantol-desktop` bukan aplikasi `.app` biasa, jadi tidak muncul di Launchpad. Ada dua cara membukanya:
+Buka `Jalantol.app` seperti aplikasi Mac lainnya:
 
-- **Dari Finder:** buka `~/Applications/Jalantol` (di Finder tekan **⌘ Shift G**, ketik `~/Applications/Jalantol`, lalu **Return**), lalu klik dua kali `jalantol-desktop`. macOS membuka jendela Terminal kecil yang menjalankannya, lalu jendela Jalantol muncul. **Biarkan jendela Terminal itu terbuka.** Boleh di-minimize. Menutupnya ikut menutup aplikasi.
-- **Dari Terminal, tanpa jendela yang perlu dijaga:**
+- **Dari Finder:** buka `~/Applications/Jalantol` (di Finder tekan **⌘ Shift G**, ketik `~/Applications/Jalantol`, lalu **Return**), lalu klik dua kali `Jalantol`.
+- **Dari Spotlight:** tekan **⌘ Spasi**, ketik `Jalantol`, lalu **Return**.
+- **Dari Terminal:** `open ~/Applications/Jalantol/Jalantol.app`.
 
-  ```bash
-  nohup ~/Applications/Jalantol/jalantol-desktop >/dev/null 2>&1 &
-  ```
-
-  Setelah itu jendela Terminal boleh ditutup.
-
-> 🆕 **Rilis 0.8.5:** buka saja `Jalantol.app` dengan klik dua kali, seperti aplikasi Mac lainnya. Tidak ada jendela Terminal yang perlu dijaga. Kalau kamu menyeretnya ke Dock, ikonnya tetap di sana.
+Tidak ada jendela Terminal yang perlu dijaga. Kalau kamu menyeretnya ke Dock, ikonnya tetap di sana.
 
 Kalau yang muncul justru jendela "Not Opened", berarti tanda karantina belum dilepas. Ulangi [Langkah 4](#7-langkah-4-ekstrak-dan-lepaskan-tanda-karantina-gatekeeper) untuk folder `~/Applications/Jalantol`.
 
@@ -417,9 +407,9 @@ Nanti, setelah percobaan pertama berhasil, centang **Launch Jalantol when I sign
 
 ### 12.2 Tab Drive backup
 
-![Aplikasi desktop Jalantol di Mac, tab Drive backup: langkah hubungkan Google Drive dan pilih folder, nama perangkat mac](images/2026-12-25-install-jalantol-di-mac/09-desktop-setup-awal.png)
+![Aplikasi desktop Jalantol di Mac, tab Drive backup: langkah hubungkan Google Drive dan pilih folder, nama perangkat macbook-air](images/2026-12-25-install-jalantol-di-mac/09-desktop-setup-awal.png)
 
-*Layar setup awal. Nama perangkat otomatis terisi `mac`. Ganti dengan nama yang unik dan **stabil**, misalnya `macbook-budi`.*
+*Layar setup awal. Nama perangkat otomatis terisi dari nama Mac kamu (di gambar `macbook-air`). Pastikan namanya unik di antara komputermu dan **tidak diganti-ganti**, misalnya `macbook-budi`.*
 
 1. Klik **Connect Google Drive** lalu pilih file OAuth JSON (cara membuatnya di [panduan Windows bagian 12.2](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md#122-membuat-oauth-client-di-google-cloud-sekali-saja)), atau seret file JSON ke kotak bergaris. Browser terbuka untuk login Google.
 2. Isi **Device name**, lalu klik **Browse** untuk **Backup source** dan **Restore destination**. Folder restore **tidak boleh berada di dalam** folder sumber.
@@ -434,7 +424,7 @@ Dashboard-nya sama persis dengan di Windows. Lanjutkan dari [panduan Windows bag
 Yang khas Mac:
 
 - **Keychain.** Jalantol menyimpan kunci vault lokalnya di **macOS Keychain**. Saat pertama kali, macOS bisa bertanya apakah `jalantol` boleh memakai Keychain. Masukkan password Mac dan pilih **Always Allow**. Karena build ini belum ditandatangani Apple, pertanyaan itu bisa muncul lagi setelah update.
-- **Izin untuk aksi sensitif.** Membuka kunci dashboard, mengekspor recovery kit, menampilkan recovery code, dan aksi sensitif lainnya meminta jendela izin macOS berjudul **Authorize Jalantol**. Masukkan password akun **administrator** Mac. Kalau dibatalkan, aksinya tidak dijalankan. 🆕 Rilis 0.8.5 memakai **Touch ID** atau password akunmu sendiri, jadi akun Mac biasa (bukan administrator) juga bisa. Jendelanya juga menyebut aksi yang diminta, misalnya *"jalantol" is trying to export the recovery kit*. Sebagian aksi bisa diminta dari perangkat lain lewat dashboard, jadi baca dulu sebelum menyetujui.
+- **Izin untuk aksi sensitif.** Membuka kunci dashboard, mengekspor recovery kit, menampilkan recovery code, dan aksi sensitif lainnya meminta **Touch ID** atau password akun Mac-mu, jadi akun biasa (bukan administrator) juga bisa. Jendelanya menyebut aksi yang diminta, misalnya *"jalantol" is trying to export the recovery kit*. Sebagian aksi bisa diminta dari perangkat lain lewat dashboard, jadi baca dulu sebelum menyetujui. Kalau dibatalkan, aksinya tidak dijalankan.
 - **Menu bar, bukan tray.** Menutup jendela tidak menghentikan backup. Ikon Jalantol ada di **menu bar** di kanan atas layar. Untuk benar-benar berhenti, klik ikon itu → **Quit and stop agent**.
 - **Folder data** ada di `~/Library/Application Support/.jalantol/Drive`. Folder `Library` tersembunyi di Finder. Buka dengan **⌘ Shift G** lalu ketik path-nya.
 
@@ -450,9 +440,13 @@ Tidak mau berurusan dengan Terminal? Tab **Share a folder** melakukan hal yang s
 
 *Setelah **Start sharing →**, alamat dan access key langsung tersedia dengan tombol **Copy**. Alamat di gambar hanya contoh.*
 
-Selama share aktif, aplikasi mencegah Mac tidur (memakai `caffeinate` bawaan macOS), tetapi **menutup lid tetap membuat MacBook tidur**. Ada juga kunci otomatis setelah 15 menit tidak dipakai. Klik **Unlock** dan masukkan password Mac untuk melihat key lagi. Penjelasan lengkapnya ada di [Bagikan Folder dalam Dua Klik](2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md).
+Selama share aktif, aplikasi mencegah Mac tidur (memakai `caffeinate` bawaan macOS), tetapi **menutup lid tetap membuat MacBook tidur**. Ada juga kunci otomatis setelah 15 menit tidak dipakai. Klik **Unlock** lalu Touch ID atau password Mac untuk melihat key lagi. Penjelasan lengkapnya ada di [Bagikan Folder dalam Dua Klik](2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md).
 
-> 💡 **Centang Tailscale tapi muncul error "install the tailscale CLI"?** Aplikasi desktop memakai perintah `tailscale` yang sama dengan Terminal. Pasang CLI-nya seperti di [bagian 11.1](#111-pasang-tailscale-di-mac).
+Untuk share yang dipakai komputer lain secara terjadwal, centang **Keep the same access key next time**. Centang juga **Share this folder again when Jalantol starts**, bersama **Launch Jalantol when I sign in** di tab Drive backup, supaya share-nya menyala lagi setelah Mac restart, dengan key yang sama. Key-nya disembunyikan sampai kamu klik **Unlock**.
+
+### 12.4 Tab Sync a folder
+
+Tab **Sync a folder** menjalankan `jalantol sync` tanpa Terminal: isi alamat share komputer lain, simpan key-nya sekali, pilih folder di Mac, lalu **Two-way**, **Copy from the share**, atau **Send to the share**. **Preview** menunjukkan rencananya dulu. File yang diedit di kedua komputer muncul dengan tombol **Keep mine** dan **Keep theirs**. Contoh lengkapnya ada di [Sync Dua Arah Mac dan Windows](2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md).
 
 ---
 
@@ -481,11 +475,11 @@ python3 scripts/desktop-drive.py ~/Applications/Jalantol/jalantol ~/Documents/Pe
 
 ---
 
-## 14. Sync otomatis dengan Keychain dan launchd (mulai 0.8.4)
+## 14. Sync otomatis dan share yang selalu menyala
 
-> 🆕 Bagian ini butuh **Jalantol 0.8.4** atau lebih baru. Di 0.8.2, `key` dan `--schedule` belum ada.
+### 14.1 Sync terjadwal
 
-Kalau Mac kamu rutin mengambil folder dari komputer lain, simpan key share-nya sekali di **macOS Keychain**, lalu jadwalkan sync-nya. Pakai **alamat `100.x` komputer itu**, bukan namanya:
+Kalau Mac kamu rutin mengambil folder dari komputer lain, simpan key share-nya sekali di **macOS Keychain**, lalu jadwalkan sync-nya. Pakai nama perangkat Tailscale atau alamat `100.x`-nya:
 
 ```bash
 jalantol key save 100.64.0.11
@@ -493,17 +487,26 @@ jalantol sync 100.64.0.11 ~/Salinan --schedule 1h
 jalantol sync 100.64.0.11 ~/Salinan --schedule-status
 ```
 
-> ⚠️ **Kenapa bukan nama seperti `studio-pc`?** Jadwal dijalankan oleh launchd, yang tidak mengenal folder tempat perintah `tailscale` terpasang, padahal nama perangkat dicari lewat perintah itu. Di 0.8.4, sync terjadwal dengan nama perangkat akan gagal setiap kali. 🆕 Rilis 0.8.5 menemukan `tailscale` sendiri, jadi nama perangkat juga bisa dipakai.
-
 - `key save` menanyakan key (tidak tampil saat diketik), mencobanya ke share, lalu menyimpannya di Keychain. `ls`, `get`, `send`, dan `sync` memakainya otomatis.
 - `--schedule 1h` memasang **launchd agent** di `~/Library/LaunchAgents`, yang berjalan selama kamu login ke Mac. Log-nya ada di `~/Library/Application Support/jalantol/logs`.
 - `jalantol schedules` menampilkan semua jadwal, `--unschedule` menghapus jadwal, dan `jalantol key forget 100.64.0.11` menghapus key dari Keychain.
+
+### 14.2 Share yang selalu menyala
+
+Kalau Mac ini yang membagikan folder ke komputer lain yang sync terjadwal, jalankan share-nya sebagai **launchd agent** dengan key tetap:
+
+```bash
+jalantol service install ~/Berbagi --write
+jalantol service status
+```
+
+Share itu menyala setiap kamu login dan dinyalakan lagi kalau berhenti. Key-nya dicetak **sekali**, saat dibuat, lalu disimpan di file yang hanya bisa dibaca akunmu. `service status --show-key` menampilkannya lagi, dan `jalantol service uninstall` menghapus share-nya. Pasang dulu Jalantol di `~/Applications/Jalantol` ([Langkah 5](#8-langkah-5-pindahkan-ke-folder-permanen-dan-tambahkan-ke-path)), karena share-nya menjalankan program dari situ.
 
 ---
 
 ## 15. Update ke versi baru
 
-Karena Jalantol portable, update berarti **mengganti dua file** di `~/Applications/Jalantol`:
+Karena Jalantol portable, update berarti **mengganti isi folder** `~/Applications/Jalantol`:
 
 1. **Kalau memakai Drive:** selesaikan atau pause transfer, lalu **ekspor recovery kit** dengan versi lama dari menu **Recovery**.
 2. **Hentikan Jalantol:** ikon di menu bar → **Quit and stop agent**, dan tekan Control+C di setiap Terminal yang menjalankan `serve`.
@@ -512,13 +515,13 @@ Karena Jalantol portable, update berarti **mengganti dua file** di `~/Applicatio
 5. Timpa isi folder lama:
 
    ```bash
-   cp -R ~/Downloads/Jalantol-X.Y.Z-macos-arm64/ ~/Applications/Jalantol/
+   cp -R ~/Downloads/Jalantol-X.Y.Z-macos-universal/ ~/Applications/Jalantol/
    jalantol --version
    ```
 
 6. Jalankan lagi dengan **nama perangkat, folder sumber, folder restore, akun Google, dan pengaturan enkripsi yang sama**, lalu uji upload dan restore kecil.
 
-> 🆕 **Dari 0.8.4 atau sebelumnya ke rilis sesudahnya:** nama arsipnya menjadi `macos-universal`, dan folder barunya berisi `Jalantol.app`. Setelah langkah 5, **hapus file lama `jalantol-desktop`** dari folder itu, lalu buka `Jalantol.app` sekali. Kalau *Launch Jalantol when I sign in* aktif, sejak itu yang dibuka saat login adalah aplikasi baru, bukan `jalantol-desktop` lama.
+> **Dari 0.8.2 atau sebelumnya:** arsip lama bernama `macos-arm64` dan berisi `jalantol-desktop`. Setelah langkah 5, **hapus file lama `jalantol-desktop`** dari folder itu, lalu buka `Jalantol.app` sekali. Kalau *Launch Jalantol when I sign in* aktif, sejak itu yang dibuka saat login adalah aplikasi baru, bukan `jalantol-desktop` lama.
 >
 > ```bash
 > rm ~/Applications/Jalantol/jalantol-desktop
@@ -532,7 +535,7 @@ PATH tidak perlu diubah. Baca catatan rilis dan bagian *Upgrading* di `Guide/REA
 ## 16. Cara uninstall yang bersih
 
 1. **Hentikan Jalantol:** menu bar → **Quit and stop agent**, dan hentikan semua `serve`.
-2. **Matikan launch at sign-in:** hilangkan centangnya di aplikasi desktop. Kalau memakai `scripts/desktop-drive.py`, jalankan ulang dengan `--uninstall`. Kalau memakai 0.8.4, hapus jadwal sync dengan `--unschedule` dan key dengan `jalantol key forget`.
+2. **Matikan launch at sign-in:** hilangkan centangnya di aplikasi desktop. Kalau memakai `scripts/desktop-drive.py`, jalankan ulang dengan `--uninstall`. Hapus jadwal sync dengan `--unschedule`, share yang selalu menyala dengan `jalantol service uninstall`, dan key dengan `jalantol key forget`.
 3. **(Opsional) Logout Google:** `jalantol drive logout`.
 4. **Hapus folder program:**
 
@@ -554,13 +557,13 @@ File yang sudah ter-upload ke Google Drive **tetap aman** di folder `Jalantol` d
 | --- | --- |
 | Jendela **"jalantol" Not Opened** atau *cannot be opened because Apple cannot check it* | Tanda karantina masih ada. Cek SHA-256, lalu `xattr -dr com.apple.quarantine ~/Applications/Jalantol` ([Langkah 4](#7-langkah-4-ekstrak-dan-lepaskan-tanda-karantina-gatekeeper)). |
 | `zsh: command not found: jalantol` | PATH belum terbaca. Buka jendela Terminal baru, atau jalankan `source ~/.zshrc`. Cek dengan `grep Jalantol ~/.zshrc`. |
-| `zsh: permission denied: ./jalantol` | Izin eksekusi hilang, biasanya karena file disalin lewat aplikasi lain. Jalankan `chmod +x ~/Applications/Jalantol/jalantol ~/Applications/Jalantol/jalantol-desktop`. |
-| `bad CPU type in executable` | Mac kamu Intel, sedangkan rilisnya untuk Apple silicon. Pakai arsip `macos-universal` dari rilis 0.8.5, atau bangun dari source (lihat bagian 2). |
+| `zsh: permission denied: ./jalantol` | Izin eksekusi hilang, biasanya karena file disalin lewat aplikasi lain. Jalankan `chmod +x ~/Applications/Jalantol/Jalantol.app/Contents/MacOS/*`. |
+| `bad CPU type in executable` | Arsip lama `macos-arm64` di Mac Intel. Pakai arsip `macos-universal` (mulai 0.8.5). |
+| `zsh: no such file or directory: jalantol` padahal filenya ada | Link `jalantol` tidak menemukan `Jalantol.app` di sebelahnya, misalnya karena app-nya dipindah. Salin ulang seluruh isi arsip ke satu folder. |
 | `shasum` menjawab `FAILED` atau file `.tar.gz` tidak ada | Unduhan terputus, atau Safari sudah membuka arsipnya. Matikan *Open "safe" files after downloading*, lalu unduh ulang. |
-| Aplikasi desktop menulis *Place the Jalantol agent executable next to the desktop app* | `jalantol` dan `jalantol-desktop` tidak satu folder. Salin keduanya ke `~/Applications/Jalantol`. |
-| Aplikasi desktop ikut tertutup | Jendela Terminal yang menjalankannya ditutup. Buka dengan `nohup` ([bagian 12.1](#121-membuka-aplikasinya)) atau centang *Launch Jalantol when I sign in*. |
-| `install the tailscale CLI or specify --bind` | Perintah `tailscale` belum ada di Terminal. Pasang CLI-nya, atau pakai `--bind 100.x.y.z` ([bagian 11](#11-bagian-b-akses-dari-hp-atau-laptop-lain-dengan-tailscale)). Rilis 0.8.5 juga mencarinya di dalam `Tailscale.app`. |
-| Sync terjadwal gagal, padahal sync biasa jalan | Di 0.8.4, jadwal tidak menemukan `tailscale` untuk mencari nama perangkat. Jadwalkan dengan alamat `100.x` ([bagian 14](#14-sync-otomatis-dengan-keychain-dan-launchd-mulai-084)). |
+| Aplikasi desktop menulis *Place the Jalantol agent executable next to the desktop app* | Isi `Jalantol.app` tidak lengkap. Salin ulang seluruh isi arsip ke `~/Applications/Jalantol`. |
+| `install the tailscale CLI or specify --bind` | Jalantol tidak menemukan perintah `tailscale`, juga tidak di dalam `Tailscale.app`. Pasang CLI-nya, atau pakai `--bind 100.x.y.z` ([bagian 11](#11-bagian-b-akses-dari-hp-atau-laptop-lain-dengan-tailscale)). |
+| Sync terjadwal gagal | `jalantol sync HOST FOLDER --schedule-status` menulis penyebabnya, misalnya key ditolak (simpan lagi dengan `key save`) atau komputer lain sedang mati ([bagian 14](#14-sync-otomatis-dan-share-yang-selalu-menyala)). |
 | HP tidak bisa membuka alamatnya | Pastikan Tailscale aktif di **kedua** perangkat dengan akun yang sama, Mac tidak tidur (lid terbuka), Terminal `serve` masih jalan, dan firewall macOS mengizinkan `jalantol`. |
 | "Invalid key" | Key berganti setiap kali `serve` dijalankan ulang. Salin key terbaru dari Terminal. |
 | macOS terus menanyakan izin Keychain | Normal setelah update, karena build belum ditandatangani Apple. Pilih **Always Allow**. |
@@ -574,12 +577,12 @@ Masih buntu? Buka Issue di GitHub. Sertakan **versi Jalantol** (`jalantol --vers
 
 Selamat! Kalau kamu mengikuti sampai sini, kamu sudah:
 
-- ✅ memastikan Mac kamu Apple silicon dan mengunduh arsip yang tepat,
+- ✅ mengenali Mac kamu dan mengunduh arsip yang tepat,
 - ✅ **memverifikasi keasliannya** dengan `shasum`,
 - ✅ memahami Gatekeeper dan melepaskan tanda karantina dengan aman,
 - ✅ menaruh Jalantol di `~/Applications/Jalantol` dan menambahkannya ke PATH,
 - ✅ membagikan folder ke browser, lokal maupun lewat Tailscale,
-- ✅ membuka aplikasi desktop untuk backup Google Drive dan berbagi folder.
+- ✅ membuka `Jalantol.app` untuk backup Google Drive, berbagi folder, dan sync folder.
 
 Pesan terakhir dari saya sebagai pengembang: **selalu mulai dengan folder kecil, uji restore, dan simpan salinan independen** untuk data yang benar-benar penting. Jangan jadikan satu aplikasi apa pun, termasuk buatan kami, sebagai satu-satunya salinan datamu.
 
@@ -587,4 +590,4 @@ Kalau ada langkah yang membingungkan di Mac kamu, kabari kami lewat Issues supay
 
 ---
 
-*Ditulis untuk Jalantol 0.8.2 di Mac Apple silicon; bagian 🆕 untuk 0.8.4 dan rilis sesudahnya. Screenshot terminal adalah output asli arsip rilis `Jalantol-0.8.2-macos-arm64.tar.gz` dari GitHub, dijalankan di Mac Apple silicon dalam folder rumah sementara, lalu dirender ulang dengan gaya jendela Terminal; nama user dan folder ditampilkan sebagai `nama` dan `/Users/nama`. Tanda karantina pada arsip dipasang oleh script, sama seperti yang dipasang Safari saat mengunduh. Share dan halaman browser berasal dari build rilis yang sama, dengan data contoh di `127.0.0.1`, dan port ditampilkan sebagai 7433. Screenshot aplikasi desktop adalah halaman aplikasi itu sendiri (dari tag v0.8.2) dengan keadaan aplikasi simulasi, dibingkai jendela Mac; alamat Tailscale dan key di dalamnya contoh. Jendela "Not Opened", Privacy & Security, Keychain, dan izin firewall dijelaskan dengan teks dan tidak difoto. Screenshot dibuat dengan `scripts/docs/mac-install-shots.cjs`.*
+*Ditulis untuk Jalantol 0.8.5. Screenshot terminal adalah output asli arsip rilis `Jalantol-0.8.5-macos-universal.tar.gz` dari GitHub, dijalankan di Mac Apple silicon dalam folder rumah sementara, lalu dirender ulang dengan gaya jendela Terminal; nama user dan folder ditampilkan sebagai `nama` dan `/Users/nama`. Tanda karantina pada arsip dipasang oleh script, sama seperti yang dipasang Safari saat mengunduh. Share dan halaman browser berasal dari build rilis yang sama, dengan data contoh di `127.0.0.1`, dan port ditampilkan sebagai 7433. Screenshot aplikasi desktop adalah halaman aplikasi itu sendiri (dari tag v0.8.5) dengan keadaan aplikasi simulasi, dibingkai jendela Mac; alamat Tailscale dan key di dalamnya contoh. Jendela "Not Opened", Privacy & Security, Keychain, dan izin firewall dijelaskan dengan teks dan tidak difoto. Screenshot dibuat dengan `scripts/docs/mac-install-shots.cjs`.*

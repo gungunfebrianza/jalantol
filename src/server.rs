@@ -331,9 +331,10 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Result<Resp
         if !bool::from(s.token.as_bytes().ct_eq(key.as_bytes())) {
             return Err(DENIED);
         }
+        // Someone with the key uses the share: on battery, the computer
+        // stays awake a while. Loading the page alone does not count.
+        crate::awake::touch();
     }
-    // Someone uses the share: on battery, the computer stays awake a while.
-    crate::awake::touch();
     let mut response = next.run(req).await;
     let h = response.headers_mut();
     // Assets set their own revalidation policy; everything else is private.
@@ -449,6 +450,7 @@ async fn browser_download(
     if !bool::from(s.token.as_bytes().ct_eq(body.key.as_bytes())) {
         return Err(DENIED);
     }
+    crate::awake::touch();
     stream(s, body.path, HeaderMap::new()).await
 }
 

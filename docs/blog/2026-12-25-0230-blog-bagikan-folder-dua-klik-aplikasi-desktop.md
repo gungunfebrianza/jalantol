@@ -2,7 +2,7 @@
 title: "Bagikan Folder dalam Dua Klik: Aplikasi Desktop Jalantol untuk yang Tidak Suka Terminal"
 date: 2026-12-25 02:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.2 (satu fitur butuh 0.8.4)
+version: Jalantol 0.8.2 (satu fitur butuh 0.8.5)
 tags: [tutorial, pemula, desktop, berbagi-folder, tailscale]
 ---
 
@@ -23,7 +23,7 @@ Tidak harus. Aplikasi `jalantol-desktop` bisa membagikan folder tanpa satu perin
 3. [Buka dari HP](#3-buka-dari-hp)
 4. [Jendela ditutup, share tetap jalan](#4-jendela-ditutup-share-tetap-jalan)
 5. [Penjaga keamanannya](#5-penjaga-keamanannya)
-6. [Kunci yang tetap (mulai 0.8.4)](#6-kunci-yang-tetap-mulai-084)
+6. [Kunci yang tetap (mulai 0.8.5)](#6-kunci-yang-tetap-mulai-085)
 7. [Troubleshooting](#7-troubleshooting)
 
 ---
@@ -61,7 +61,7 @@ Sebelum klik kedua, perhatikan centangnya:
 | --- | --- |
 | **Reachable from my Tailscale devices** | Perangkat lain di tailnet bisa membuka. Kalau tidak, hanya komputer ini. |
 | **Allow uploads and replacements** | Pemegang key bisa menambah file, dan menimpanya lewat `sync`. |
-| **Keep the same access key next time** | Key tidak berganti setiap kali share dimulai (0.8.4). |
+| **Keep the same access key next time** | Key tidak berganti setiap kali share dimulai (0.8.5). |
 
 > 💡 Mau menerima kiriman saja? Buat folder kosong khusus, misalnya `Kiriman`, lalu bagikan folder itu dengan izin unggah.
 
@@ -124,11 +124,11 @@ Selama berbagi, komputer **tidak tidur**, juga saat memakai baterai. Layar boleh
 
 ---
 
-## 6. Kunci yang tetap (mulai 0.8.4)
+## 6. Kunci yang tetap (mulai 0.8.5)
 
 Kalau ada perangkat yang `sync` terjadwal ke folder ini, key yang berganti akan memutusnya. Centang **Keep the same access key next time**. Key disimpan di penyimpanan kredensial komputer. Hilangkan centangnya untuk memensiunkan key itu.
 
-Saat artikel ini ditulis, 0.8.4 belum ada di halaman rilis (terbaru 0.8.2).
+Fitur ini ada di Jalantol 0.8.5, yang bisa diunduh dari [halaman rilis](https://github.com/gungunfebrianza/jalantol/releases/latest).
 
 ---
 

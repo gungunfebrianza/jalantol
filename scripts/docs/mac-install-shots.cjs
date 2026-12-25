@@ -158,12 +158,15 @@ async function desktop(browser, page, file, state, fill = {}) {
       [dl, `ls ${name}*`],
       [dl, `shasum -a 256 -c ${name}.tar.gz.sha256`],
     ]));
+    // From 0.8.5 the folder holds Jalantol.app, and jalantol is a link into it.
+    const listing = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" });
+    const marked = listing.includes("/Jalantol.app/") ? "Jalantol.app" : "jalantol";
     await terminal(browser, "03-ekstrak-dan-karantina.png", run([
       [dl, `tar -xzf ${name}.tar.gz`],
       [dl, `ls ${name}`],
-      [dl, `xattr ${name}/jalantol`],
+      [dl, `xattr ${name}/${marked}`],
       [dl, `xattr -dr com.apple.quarantine ${name}`],
-      [dl, `xattr ${name}/jalantol`],
+      [dl, `xattr ${name}/${marked}`],
     ]));
     await terminal(browser, "04-pindahkan-dan-path.png", run([
       [dl, `mkdir -p ${app}`],
@@ -216,7 +219,8 @@ async function desktop(browser, page, file, state, fill = {}) {
 
     // The desktop app, with this Mac's defaults.
     const drive = webDrive();
-    const base = { available: true, starting: false, locked: false, notice: "", restarts: 0, busy: false, port: null, startup: false, log: [], config: null, device: "mac" };
+    // From 0.8.5 the suggested device name is the computer's (here "MacBook Air").
+    const base = { available: true, starting: false, locked: false, notice: "", restarts: 0, busy: false, port: null, startup: false, log: [], config: null, device: version >= "0.8.5" ? "macbook-air" : "mac" };
     await desktop(browser, path.join(drive, "setup.html"), "09-desktop-setup-awal.png", { ...base, signedIn: false });
     await desktop(browser, path.join(drive, "setup.html"), "10-desktop-setup-terisi.png", { ...base, signedIn: true },
       { device: "macbook-nama", source: "/Users/nama/Documents/Penting", restore: "/Users/nama/Jalantol-Restores" });

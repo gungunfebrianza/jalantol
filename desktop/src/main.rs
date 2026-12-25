@@ -771,6 +771,9 @@ struct Supervisor {
     /// The running `jalantol sync` of the sync page, its last output line and
     /// its last result. Apart from `helper`, so a long sync never blocks Unlock.
     sync: Option<Child>,
+    /// Set from the check until the process is recorded in `sync`, so two
+    /// syncs started at once cannot both pass the check.
+    sync_starting: bool,
     sync_progress: String,
     sync_last: Option<Value>,
 }
@@ -1896,10 +1899,10 @@ fn sync_status(state: tauri::State<Shared>) -> Value {
         .ok()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok());
-    let running = s
-        .sync
-        .as_mut()
-        .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+    let running = s.sync_starting
+        || s.sync
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
     json!({"saved": if locked { None } else { saved }, "locked": locked,
         "available": executable().is_ok(), "running": running,
         "progress": s.sync_progress, "last": if locked { None } else { s.sync_last.clone() }})
@@ -1922,15 +1925,23 @@ fn run_tracked_sync(shared: &Shared, mut cmd: Command) -> Result<Output> {
         if s.quitting {
             return Err("Jalantol is closing.".into());
         }
-        if s.sync
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        if s.sync_starting
+            || s.sync
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
         {
             return Err("A sync is already running.".into());
         }
+        s.sync_starting = true;
         s.sync_progress.clear();
     }
-    let mut child = cmd.spawn().map_err(error)?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            shared.lock().unwrap().sync_starting = false;
+            return Err(error(e));
+        }
+    };
     job::assign(&child);
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let shared = shared.clone();
@@ -1966,7 +1977,11 @@ fn run_tracked_sync(shared: &Shared, mut cmd: Command) -> Result<Output> {
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
-    shared.lock().unwrap().sync = Some(child);
+    {
+        let mut s = shared.lock().unwrap();
+        s.sync = Some(child);
+        s.sync_starting = false;
+    }
     let status = loop {
         {
             let mut s = shared.lock().unwrap();

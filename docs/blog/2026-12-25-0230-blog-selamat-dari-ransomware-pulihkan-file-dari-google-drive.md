@@ -2,7 +2,7 @@
 title: "Selamat dari Ransomware: Mencegah, Menyadari, dan Memulihkan File dari Backup Google Drive"
 date: 2026-12-25 02:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.4
+version: Jalantol 0.8.5 (ditulis dengan build 0.8.4, yang tidak pernah dirilis)
 tags: [tutorial, ransomware, keamanan, google-drive, backup, restore, windows, pemula]
 ---
 
@@ -64,7 +64,7 @@ Ada tiga hal yang membuat ini bisa diandalkan:
 
 - **Riwayat backup tidak dirapikan tanpa persetujuanmu.** Merapikan riwayat (snapshot dan versi lama) selalu lewat tombol **Review history** di tab **Storage**: Jalantol menunjukkan dulu apa yang akan dihapus, dan baru dikerjakan setelah kamu setuju. Objek di Drive yang sudah tidak dipakai pun baru dipindah ke **Trash** Google Drive (bukan dihapus permanen) setelah kamu meninjaunya lewat **Review Drive Trash**, paling cepat 24 jam kemudian. Hanya ada dua hal yang Jalantol buang sendiri, dan keduanya bukan versi file-mu: salinan yang **rusak saat upload** (dibuang lalu di-upload ulang dari file aslinya), dan **recovery kit lama** di Drive (Jalantol menyimpan dua kit terbaru; setiap kit berisi katalog lengkap dengan **semua** snapshot, jadi kit yang dibuang tidak membawa snapshot apa pun bersamanya).
 - **Ransomware mengacak file di laptop, bukan riwayat di Drive.** Ransomware biasa menyerang file yang bisa ia lihat di disk. Versi lama di Drive tidak ada di disk laptopmu.
-- **Sejak 0.8.4, Jalantol curiga pada perubahan yang terlihat seperti ransomware** dan menahan upload-nya. Ini yang akan kita lihat di [bagian 3](#3-jalantol-menahan-backup-malam-itu).
+- **Sejak 0.8.5, Jalantol curiga pada perubahan yang terlihat seperti ransomware** dan menahan upload-nya. Ini yang akan kita lihat di [bagian 3](#3-jalantol-menahan-backup-malam-itu).
 
 > 💡 Ada pengecualian yang perlu kamu tahu: jenis ransomware tertentu juga mencari akses ke akun cloud. Kita bahas dengan jujur di [bagian 11](#11-jujur-soal-batasnya), termasuk apa yang Jalantol lakukan kalau backup-mu dibuang dari luar.
 
@@ -139,7 +139,7 @@ Melihat kartu **Upload held** dan file-file yang benar-benar tidak bisa dibuka? 
 5. **Jangan memulihkan ke komputer yang masih terinfeksi.** Ransomware yang masih berjalan akan mengacak file pulihanmu juga. Pulihkan dari komputer lain yang bersih, atau setelah komputer ini dibersihkan (lihat [bagian 9](#9-setelah-pulih-bersihkan-dulu-baru-kembalikan)).
 6. **Catat kira-kira kapan serangan terjadi.** Waktu ubah file yang teracak (kolom `LastWriteTime` di screenshot tadi) memberi petunjuk. Kalau nanti perlu, `restore-drive --timeline` di [bagian 7](#7-pulihkan-lewat-terminal) menunjukkannya juga.
 
-> ⚠️ **Hati-hati dengan sinkronisasi antar perangkat.** Kalau kamu memakai `jalantol sync --replace` atau `--two-way` (misalnya dari artikel [DGX Spark ke Windows](2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md)), hentikan jadwalnya dulu dengan `jalantol sync ... --unschedule`, atau `jalantol schedules` untuk melihat daftarnya. Sinkronisasi menyamakan isi kedua sisi; dari perangkat yang terinfeksi, ia bisa menyebarkan file teracak ke perangkat yang sehat. Sejak 0.8.4, `sync --max-change 30` menghentikan sinkronisasi **sebelum menulis apa pun** kalau ia akan menimpa lebih dari 30% file di sisi tujuan (lihat [bagian 10.6](#106-jangan-beri-tulis-kalau-tidak-perlu)). Share Jalantol **read-only** secara default (tanpa `--write`), jadi perangkat lain tidak bisa menulis ke share-mu. Pertahankan begitu kecuali benar-benar perlu.
+> ⚠️ **Hati-hati dengan sinkronisasi antar perangkat.** Kalau kamu memakai `jalantol sync --replace` atau `--two-way` (misalnya dari artikel [DGX Spark ke Windows](2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md)), hentikan jadwalnya dulu dengan `jalantol sync ... --unschedule`, atau `jalantol schedules` untuk melihat daftarnya. Sinkronisasi menyamakan isi kedua sisi; dari perangkat yang terinfeksi, ia bisa menyebarkan file teracak ke perangkat yang sehat. Sejak 0.8.5, `sync --max-change 30` menghentikan sinkronisasi **sebelum menulis apa pun** kalau ia akan menimpa lebih dari 30% file di sisi tujuan (lihat [bagian 10.6](#106-jangan-beri-tulis-kalau-tidak-perlu)). Share Jalantol **read-only** secara default (tanpa `--write`), jadi perangkat lain tidak bisa menulis ke share-mu. Pertahankan begitu kecuali benar-benar perlu.
 
 ---
 
@@ -148,7 +148,7 @@ Melihat kartu **Upload held** dan file-file yang benar-benar tidak bisa dibuka? 
 Penjaga tadi bekerja untuk backup **sesudah** serangan. Tapi ada beberapa cara backup teracak tetap masuk:
 
 - Seseorang menekan **Upload anyway** tanpa membuka filenya.
-- Serangannya terjadi saat kamu memakai versi Jalantol sebelum 0.8.4.
+- Serangannya terjadi saat kamu memakai versi Jalantol sebelum 0.8.5.
 - Ransomware-nya mengacak pelan-pelan, beberapa file setiap malam, sehingga tidak pernah menyentuh separuh folder sekaligus (lihat [bagian 11](#11-jujur-soal-batasnya)).
 
 Upload manual pun mendapat peringatan yang sama, **sebelum** apa pun masuk antrean. Di dialog **New upload**, pratinjaunya diawali dengan **Careful:** dan tombolnya berubah dari **Queue upload** menjadi **Upload anyway**:
@@ -251,7 +251,7 @@ Mau melihat daftar file di suatu titik tanpa mengunduh? Ganti folder tujuan deng
 
 `--before` juga menerima tanggal saja, misalnya `--before 2026-12-25` (tengah malam waktu lokal), atau jam apa pun dalam format RFC 3339 seperti `2026-12-25T01:00:00+07:00` (`+07:00` adalah WIB). Kalau ragu, mundur sedikit lebih jauh. Lebih baik kehilangan beberapa jam pekerjaan daripada memulihkan file teracak.
 
-> 🆕 **Diperbaiki di 0.8.4.** Saat membuat artikel ini, kami menemukan bug: kalau dua upload dimulai bersamaan, agent sebelum 0.8.4 kadang membuat folder yang sama dua kali di Drive, dan `restore-drive` hanya membaca salah satunya. Di simulasi tadi, daftar `--list` awalnya hanya menampilkan sebagian file. Sejak 0.8.4, folder tidak lagi dibuat ganda (juga saat dua komputer membuatnya bersamaan), upload baru selalu masuk ke salinan folder yang paling lama, dan `restore-drive` serta `fetch-kit` membaca **semua** salinan folder, termasuk yang dibuat versi lama. Kalau kamu pernah backup dengan versi lama, pakai `restore-drive` dari 0.8.4 atau lebih baru.
+> 🆕 **Diperbaiki di 0.8.5.** Saat membuat artikel ini, kami menemukan bug: kalau dua upload dimulai bersamaan, agent sebelum 0.8.5 kadang membuat folder yang sama dua kali di Drive, dan `restore-drive` hanya membaca salah satunya. Di simulasi tadi, daftar `--list` awalnya hanya menampilkan sebagian file. Sejak 0.8.5, folder tidak lagi dibuat ganda (juga saat dua komputer membuatnya bersamaan), upload baru selalu masuk ke salinan folder yang paling lama, dan `restore-drive` serta `fetch-kit` membaca **semua** salinan folder, termasuk yang dibuat versi lama. Kalau kamu pernah backup dengan versi lama, pakai `restore-drive` dari 0.8.5 atau lebih baru.
 
 ### 7.4 Punya recovery kit? Lebih baik lagi
 
@@ -386,7 +386,7 @@ Kartu itu hilang setelah folder tersebut berhasil ter-backup tanpa peringatan, a
 Waktunya kurang awal, atau zona waktunya salah. Pakai nilai dari kolom terakhir `--timeline`; nilai itu sudah lengkap dengan zona waktu. Waktu tanpa zona, seperti `--before 2026-12-25T02:25:13`, ditolak dengan pesan `give a date like 2026-12-20, or a time like 2026-12-20T08:00:00+07:00`.
 
 **`--timeline` atau `--list` hanya menampilkan sebagian file.**
-Pastikan memakai Jalantol 0.8.4 atau lebih baru (`.\jalantol.exe --version`). Versi sebelumnya bisa melewatkan file di folder yang terbuat ganda di Drive (lihat catatan di [bagian 7.3](#73-pulihkan-lalu-buktikan)).
+Pastikan memakai Jalantol 0.8.5 atau lebih baru (`.\jalantol.exe --version`). Versi sebelumnya bisa melewatkan file di folder yang terbuat ganda di Drive (lihat catatan di [bagian 7.3](#73-pulihkan-lalu-buktikan)).
 
 **`choose a new output folder, or add --resume to continue an earlier restore into it`.**
 `restore-drive` dan restore dari dashboard selalu menulis ke folder **baru**. Pilih nama folder yang belum ada, misalnya `D:\Pulihan-2`. `--resume` hanya untuk melanjutkan restore yang sama yang tadi terputus.
@@ -451,4 +451,4 @@ Ransomware menakutkan karena membuat kita merasa tidak punya pilihan. Backup ber
 
 ---
 
-*Ditulis untuk Jalantol 0.8.4. "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) dijalankan terhadap server Drive simulasi yang sama. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Jam di screenshot adalah saat simulasi dijalankan, sedikit setelah artikel ini mulai ditulis. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat screenshot ada di `scripts/docs/`.*
+*Ditulis untuk Jalantol 0.8.4. "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) dijalankan terhadap server Drive simulasi yang sama. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Jam di screenshot adalah saat simulasi dijalankan, sedikit setelah artikel ini mulai ditulis. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat screenshot ada di `scripts/docs/`. Versi 0.8.4 tidak pernah dirilis; semua isinya ikut di 0.8.5.*

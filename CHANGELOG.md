@@ -3,6 +3,17 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## Unreleased
+
+- A share on battery stays awake only for requests that carry the access
+  key: loading the share's page without it no longer counts as use.
+- Desktop: two syncs started at the same moment could both start, and the
+  first could then no longer be stopped; the sync page also hides **Stop**
+  as soon as a sync ends.
+- The Mac install and two-way sync guides now follow 0.8.5, with new
+  screenshots; posts no longer point readers at 0.8.4, which was never
+  published.
+
 ## 0.8.5
 
 ### Two-way sync you can steer
@@ -130,8 +141,9 @@ Release notes for each tagged version. Older releases are described on the
 
 ## 0.8.4
 
-0.8.3 was tagged but never released: its build stopped on a test that only
-failed on Linux. Everything it had is in 0.8.4.
+0.8.4 was built but never published: everything below first reached a
+release in 0.8.5. 0.8.3 was tagged but never released either: its build
+stopped on a test that only failed on Linux. Everything it had is in 0.8.4.
 
 ### Faster and safer transfers
 
