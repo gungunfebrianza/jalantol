@@ -73,7 +73,11 @@ try {
   Write-Host 'Windows end-to-end check passed'
 }
 finally {
+  # In case a check failed before the uninstall; with nothing left to
+  # remove it exits 1, which must not become the script's result. A failed
+  # check still fails the script: it threw.
   & $exe service uninstall --name e2e 2>$null | Out-Null
+  $global:LASTEXITCODE = 0
   Remove-Item Env:JALANTOL_TOKEN -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
