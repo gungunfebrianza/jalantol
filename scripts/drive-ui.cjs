@@ -243,7 +243,7 @@ const { createInterface } = require("node:readline");
         case "share_activity": return;
         case "start_share":
           assert(!locked);
-          assert.deepEqual(args.options,{folder:"/shared",write:true,tailscale:false,keep:true});
+          assert.deepEqual(args.options,{folder:"/shared",write:true,tailscale:false,keep:true,resume:false});
           assert(!sharing);
           saved=args.options;
           sharing={...args.options,url:"http://127.0.0.1:7433/",key:"ab".repeat(24)};
@@ -334,7 +334,10 @@ const { createInterface } = require("node:readline");
     await desktop.uncheck("#tailscale");
     await desktop.click("#choose");
     await desktop.check("#write");
+    // Sharing again at startup needs the same key, so it waits for "keep".
+    assert(await desktop.locator("#resume").isDisabled());
     await desktop.check("#keep");
+    assert(await desktop.locator("#resume").isEnabled());
     await desktop.click("#start");
     await desktop.waitForSelector("#running:not([hidden])");
     assert.match(await desktop.textContent("#keyHint"), /keeps its key when it restarts/);
