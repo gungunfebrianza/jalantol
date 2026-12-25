@@ -58,6 +58,11 @@ jobs:
       # key save into the Keychain and a --schedule launchd agent.
       - if: runner.os == 'macOS'
         run: scripts/macos-e2e.sh target/release/jalantol
+      # service install as a Task Scheduler task with a fixed key, a second
+      # install that keeps it, and an uninstall that stops the share.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/windows-e2e.ps1 target/release/jalantol.exe
       - name: Build Jalantol desktop and place it beside the agent
         shell: bash
         run: |

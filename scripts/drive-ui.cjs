@@ -196,10 +196,15 @@ const { createInterface } = require("node:readline");
     desktop.on("pageerror",e=>errors.push(e.message));
     await desktop.route("**/*", async route => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      if (!/^((setup|share)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|storage\.js)$/.test(name)) return route.abort();
+      if (!/^((setup|share|sync)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|storage\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
     let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null;
+    // The sync page: its settings, the running sync and its last result.
+    let syncSaved=null, syncing=false, progress="", lastSync=null, stopSync=null, syncRuns=0, scheduled=false, keySaved=false;
+    const syncOptions={host:"100.64.0.10",folder:"/project",mode:"two-way",delete:true,replace:false};
+    const conflictRun={ok:false,out:"[2026-12-25 10:00:00] Sync started\nCONFLICT  notes.md  (both versions kept)\nSync: 0 sent, 0 received, 1 conflict\n",
+      err:"Error: 1 conflict to resolve: make both versions the same, keep both under different names, or choose one with --keep-local PATH or --keep-remote PATH, then sync again\n",conflicts:["notes.md"],dry:false};
     const paths=["/source","/restore","/shared"];
     await desktop.exposeFunction("invoke",async (cmd,args={})=>{
       switch(cmd) {
@@ -208,6 +213,7 @@ const { createInterface } = require("node:readline");
         case "pick":
           if(args.purpose==="kit")return "/lost-laptop.jtkit";
           if(args.purpose==="kit_out")return "/recovered";
+          if(args.purpose==="sync")return "/project";
           assert.equal(args.purpose,["source","restore","share"][3-paths.length]); return paths.shift();
         case "connect_google": assert.equal(args.path,"/test.json"); signedIn=true; return {first:true};
         case "recovery_code": return "0000aaaa-1111bbbb-2222cccc-3333dddd-4444eeee-5555ffff-66667777-88889999";
@@ -249,6 +255,43 @@ const { createInterface } = require("node:readline");
           sharing={...args.options,url:"http://127.0.0.1:7433/",key:"ab".repeat(24)};
           return sharing;
         case "stop_share": sharing=null; return;
+        case "sync_status": return {saved:locked?null:syncSaved,locked,available:true,running:syncing,progress,last:locked?null:lastSync};
+        case "sync_key_status": return keySaved?"Key for 100.64.0.10:7433 stored in the macOS Keychain (fingerprint 0123456789ab)":"No key stored for 100.64.0.10:7433";
+        case "save_sync_key":
+          assert(!locked);
+          assert.deepEqual(args,{host:"100.64.0.10",key:"cd".repeat(24)});
+          keySaved=true; return "Saved the key for 100.64.0.10:7433 in the macOS Keychain (fingerprint 0123456789ab).";
+        case "sync_schedule":
+          assert(!locked);
+          assert.deepEqual(args.options,syncOptions);
+          if(args.action==="status"){ if(!scheduled)throw Error("No scheduled sync"); return "org.jalantol.sync\nLast sync: ok at 10:00"; }
+          scheduled=args.action==="on";
+          return scheduled?"Scheduled org.jalantol.sync: every 60 min, first run now.\nIt runs while you are logged in.":"Removed.";
+        case "cancel_sync": assert(stopSync); stopSync(); return;
+        case "run_sync": {
+          assert(!locked);
+          assert.deepEqual(args.options,syncOptions);
+          syncSaved=args.options;
+          if(args.dry){
+            lastSync={ok:true,out:"[2026-12-25 10:00:00] Sync started\nGET  big.iso\nPlan: 0 to send, 1 to receive, 0 conflicts\n",err:"",conflicts:[],dry:true};
+            return lastSync;
+          }
+          if(args.keep){
+            assert.deepEqual([args.keep,args.path],["local","notes.md"]);
+            lastSync={ok:true,out:"SEND  notes.md  (conflict: keeping this computer's version)\nSync: 1 sent, 0 received, 0 conflicts\n",err:"",conflicts:[],dry:false};
+            return lastSync;
+          }
+          // The first real run is long and stopped from the page; the next
+          // one stops at a conflict.
+          if(++syncRuns===1){
+            syncing=true; progress="GET  big.iso";
+            await new Promise(r=>{stopSync=r;});
+            syncing=false; progress="";
+            throw Error("Sync stopped. What it finished is kept; the next sync goes on from there.");
+          }
+          lastSync=conflictRun;
+          return lastSync;
+        }
         case "open_share": assert(sharing); opened=true; return;
         case "drive_request":
           if(args.body.op==="login")return {session:"desktop"};
@@ -370,6 +413,54 @@ const { createInterface } = require("node:readline");
     await desktop.waitForSelector("#start:enabled");
     assert.equal(await desktop.inputValue("#folder"), "/shared");
     assert(await desktop.isChecked("#write"));
+    // Sync a folder: save the key, preview, a long sync stopped from the
+    // page, a conflict settled with "Keep mine", the hourly schedule, the lock.
+    await desktop.goto("http://desktop.test/sync.html");
+    await desktop.waitForSelector("#setup:not([hidden])");
+    assert(await desktop.locator("#run").isDisabled());
+    await desktop.fill("#host", "100.64.0.10");
+    await desktop.dispatchEvent("#host", "change");
+    await desktop.getByText(/No key stored/).waitFor();
+    await desktop.fill("#key", "cd".repeat(24));
+    await desktop.click("#saveKey");
+    await desktop.getByText(/Saved the key/).waitFor();
+    assert.equal(await desktop.inputValue("#key"), "");
+    await desktop.click("#choose");
+    assert(await desktop.locator("#replaceRow").isHidden());
+    await desktop.check("#delete");
+    await desktop.click("#preview");
+    await desktop.getByText("What a sync would do").waitFor();
+    assert(await desktop.locator("#working").isHidden());
+    await desktop.click("#run");
+    await desktop.getByText("GET  big.iso").first().waitFor();
+    assert(await desktop.locator("#stop").isEnabled());
+    assert(await desktop.locator("#preview").isDisabled());
+    await desktop.click("#stop");
+    await desktop.getByText(/Sync stopped/).waitFor();
+    await desktop.waitForSelector("#working[hidden]", { state: "attached" });
+    await desktop.click("#run");
+    await desktop.getByText("1 conflict to choose").waitFor();
+    assert.equal(await desktop.locator("#conflicts li").count(), 1);
+    assert(await desktop.locator("#working").isHidden(), "Stop is gone once the sync ends");
+    await desktop.click("#conflicts button:has-text('Keep mine')");
+    await desktop.getByText("Synced", { exact: true }).waitFor();
+    assert.equal(await desktop.locator("#conflicts li").count(), 0);
+    await desktop.check("#hourly");
+    for (let i = 0; i < 50 && !scheduled; i++) await desktop.waitForTimeout(100);
+    assert(scheduled);
+    await desktop.waitForSelector("#hourly:enabled");
+    await desktop.uncheck("#hourly");
+    for (let i = 0; i < 50 && scheduled; i++) await desktop.waitForTimeout(100);
+    assert(!scheduled);
+    // Locked, the page offers only Unlock; after it, the saved sync is back.
+    locked=true;
+    await desktop.reload();
+    await desktop.waitForSelector("#locked:not([hidden])");
+    assert(await desktop.locator("#setup").isHidden());
+    await desktop.click("#unlock");
+    await desktop.waitForSelector("#setup:not([hidden])");
+    assert.equal(await desktop.inputValue("#host"), "100.64.0.10");
+    assert.equal(await desktop.inputValue("#folder"), "/project");
     await desktop.close();
     assert.deepEqual(errors, []);
     console.log("Browser flow passed");
