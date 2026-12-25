@@ -26,6 +26,8 @@
 <label class="check" id="deleteRow"><input type="checkbox" id="delete">Sync deletions (moved to the other side's trash)</label>
 <label class="check" id="replaceRow" hidden><input type="checkbox" id="replace">Replace files that differ</label>
 <div class="actions"><button id="preview">Preview</button><button class="primary" id="run">Sync now</button></div>
+<div id="working" hidden><p id="progress" aria-live="polite"></p><button class="primary danger" id="stop">Stop the sync</button>
+<small>Stopping keeps every file that is done; the next sync goes on from there.</small></div>
 <small id="missing" aria-live="polite"></small>
 <label class="check"><input type="checkbox" id="hourly">Sync every hour in the background</label>
 <small id="scheduleState" aria-live="polite">Runs while you are signed in, even with Jalantol closed. Needs the key saved above.</small>

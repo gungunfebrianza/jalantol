@@ -64,12 +64,19 @@ Release notes for each tagged version. Older releases are described on the
 ### Desktop app
 
 - A **Sync a folder** page: a share's address and key (checked, then kept in
-  the credential store), a folder, and two-way, copy or send. **Preview**,
-  **Sync now**, **Sync deletions**, **Keep mine** / **Keep theirs** for each
-  conflict, and **Sync every hour in the background**.
+  the credential store; the page says whether one is saved), a folder, and
+  two-way, copy or send. **Preview**, **Sync now** with its progress and a
+  **Stop** button, **Sync deletions**, **Keep mine** / **Keep theirs** for
+  each conflict, and **Sync every hour in the background**. A sync runs apart
+  from other tasks, so **Unlock** never waits for it, and its result is still
+  there when you come back to the page.
 - **Share this folder again when Jalantol starts**, with a kept key: with
-  *Launch at sign-in*, a share comes back after a restart. The app then
-  starts locked, so the key stays hidden until someone unlocks it.
+  *Launch at sign-in*, a share comes back after a restart, with its key
+  hidden until someone unlocks with this computer's sign-in.
+- Fixed: starting the Drive agent from the setup page cleared the desktop
+  lock, so after the inactivity lock anyone at the computer could open the
+  dashboard or a share's key without signing in. Only **Unlock** clears it
+  now. Saving a sync key and changing a sync schedule also need it unlocked.
 - A new setup suggests this computer's name as the device name (for example
   `budis-macbook-air`) instead of `mac`, `windows` or `linux`, so two
   computers of the same kind do not start with the same name. Existing
@@ -115,7 +122,8 @@ Release notes for each tagged version. Older releases are described on the
   starts them with only `/usr/bin:/bin:/usr/sbin:/sbin` on PATH. Jalantol now
   also looks in `/usr/local/bin`, `/opt/homebrew/bin` and inside
   `Tailscale.app`.
-- `jalantol serve` keeps the computer awake on macOS and Windows: the whole
+- `jalantol serve` keeps the computer awake on macOS, Windows and Linux
+  laptops (`systemd-inhibit`): the whole
   time while it is plugged in, so other devices can reach it, and on battery
   only while someone uses the share and for 5 minutes after, so a share left
   running does not drain a laptop. The display may still sleep.

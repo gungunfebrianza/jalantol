@@ -1,11 +1,12 @@
 "use strict";
 const el = id => document.getElementById(id);
 const invoke = window.__TAURI__.core.invoke;
-let busy = false;
+let busy = false, watching = null;
 async function task(text, run) {
   if (busy) return;
   busy = true;
-  document.querySelectorAll("button,input").forEach(b => b.disabled = true);
+  // Stop stays usable while a sync runs.
+  document.querySelectorAll("button:not(#stop),input").forEach(b => b.disabled = true);
   el("message").textContent = text;
   try { await run(); el("message").textContent = ""; }
   catch (e) { el("message").textContent = String(e); }
@@ -46,8 +47,8 @@ function show(title, result) {
       button.textContent = label;
       button.title = side === "local" ? "Use this computer's version on both sides" : "Use the share's version on both sides";
       button.onclick = () => task(`Keeping ${side === "local" ? "this computer's" : "the share's"} version…`, async () => {
-        const result = await invoke("run_sync", { options: options(), dry: false, keep: side, path });
-        report(result, false);
+        watch();
+        report(await invoke("run_sync", { options: options(), dry: false, keep: side, path }), false);
       });
       item.append(button);
     }
@@ -60,12 +61,36 @@ function report(result, dry) {
   show(title, result);
   el("status").textContent = dry ? "Preview" : result.ok ? "In sync" : conflicts ? "Needs a choice" : "Sync failed";
 }
+// While a sync runs, its latest output line, and Stop; after, its result.
+function watch() {
+  if (watching) return;
+  el("working").hidden = false;
+  watching = setInterval(async () => {
+    const state = await invoke("sync_status").catch(() => null);
+    if (!state) return;
+    el("progress").textContent = state.progress || "Syncing…";
+    if (!state.running) {
+      clearInterval(watching);
+      watching = null;
+      el("working").hidden = true;
+      if (state.last) report(state.last, !!state.last.dry);
+    }
+  }, 1000);
+}
+async function keyState() {
+  const host = el("host").value.trim();
+  if (!host) { el("keyState").textContent = ""; return; }
+  el("keyState").textContent = await invoke("sync_key_status", { host }).catch(e => String(e));
+}
+let shown = false;
 async function refresh() {
   const state = await invoke("sync_status");
   if (!state.available) throw Error("Place the Jalantol agent executable next to the desktop app.");
   el("locked").hidden = !state.locked;
   el("setup").hidden = el("result").hidden = state.locked;
   if (state.locked) { el("status").textContent = "Locked"; return; }
+  if (state.running) watch();
+  else if (state.last && !shown) { shown = true; report(state.last, !!state.last.dry); }
   if (state.saved && !el("host").value && !el("folder").value) {
     const s = state.saved;
     el("host").value = s.host;
@@ -75,6 +100,7 @@ async function refresh() {
     el("delete").checked = !!s.delete;
     el("replace").checked = !!s.replace;
     await scheduleState();
+    await keyState();
   }
   if (el("status").textContent.startsWith("Checking")) el("status").textContent = "Ready";
 }
@@ -98,12 +124,16 @@ el("saveKey").onclick = () => task("Checking the key with the share…", async (
   el("key").value = "";
   el("keyState").textContent = said;
 });
-el("preview").onclick = () => task("Asking the share what would change…", async () => {
-  report(await invoke("run_sync", { options: options(), dry: true }), true);
-});
-el("run").onclick = () => task("Syncing… Large folders take a while; the page shows the result when it ends.", async () => {
-  report(await invoke("run_sync", { options: options(), dry: false }), false);
-});
+el("host").addEventListener("change", () => keyState().catch(() => {}));
+// The run reports its result through `watch`, also after leaving the page.
+async function sync(dry) {
+  watch();
+  try { report(await invoke("run_sync", { options: options(), dry }), dry); }
+  finally { shown = true; }
+}
+el("preview").onclick = () => task("Asking the share what would change…", () => sync(true));
+el("run").onclick = () => task("Syncing… Large folders take a while.", () => sync(false));
+el("stop").onclick = () => invoke("cancel_sync").catch(e => { el("message").textContent = String(e); });
 el("hourly").onchange = () => task("", async () => {
   const on = el("hourly").checked;
   try {

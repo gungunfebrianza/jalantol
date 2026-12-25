@@ -50,15 +50,14 @@ impl Drop for Awake {
 }
 
 /// Starts keeping the computer awake; starting counts as use, so a share
-/// begun on battery stays reachable for its first minutes too. Nothing on
-/// Linux, where shares run on machines that do not sleep on their own.
+/// begun on battery stays reachable for its first minutes too.
 pub fn start() -> Awake {
     touch();
     let (stop, stopped) = mpsc::channel::<()>();
     let keeper = thread::Builder::new()
         .name("keep-awake".into())
         .spawn(move || {
-            // Holds child processes on macOS; has no fields elsewhere.
+            // Holds child processes on macOS and Linux; nothing on Windows.
             #[allow(clippy::default_constructed_unit_structs)]
             let mut keep = Keeper::default();
             loop {
@@ -159,13 +158,73 @@ impl Keeper {
     }
 }
 
+/// Linux: a short `systemd-inhibit` (idle and sleep) each tick while plugged
+/// in or in use, as the desktop app holds one. Without systemd, nothing. A
+/// machine with no battery (a DGX Spark, a desktop) counts as plugged in.
 #[cfg(not(any(target_os = "macos", windows)))]
 #[derive(Default)]
-struct Keeper;
+struct Keeper(Option<std::process::Child>);
 
 #[cfg(not(any(target_os = "macos", windows)))]
 impl Keeper {
-    fn tick(&mut self, _in_use: bool) {}
+    fn plugged_in() -> bool {
+        let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else {
+            return true;
+        };
+        let read = |dir: &std::path::Path, name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let (mut battery, mut mains) = (false, false);
+        for supply in supplies.flatten() {
+            let dir = supply.path();
+            match read(&dir, "type").as_str() {
+                "Battery" => battery = true,
+                "Mains" | "USB" if read(&dir, "online") == "1" => mains = true,
+                _ => {}
+            }
+        }
+        mains || !battery
+    }
+
+    fn tick(&mut self, in_use: bool) {
+        use std::process::Stdio;
+        let running = self
+            .0
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if running || !(in_use || Self::plugged_in()) {
+            return;
+        }
+        // Longer than a tick, so the next one takes over without a gap.
+        let seconds = (TICK.as_secs() * 2).to_string();
+        self.0 = crate::child::command("systemd-inhibit")
+            .args([
+                "--what=sleep:idle",
+                "--who=Jalantol",
+                "--why=Sharing a folder",
+                "--mode=block",
+                "sleep",
+                &seconds,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 #[cfg(test)]

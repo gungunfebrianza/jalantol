@@ -320,7 +320,7 @@ A share makes a new key every time it starts, so a client syncing with `--every`
 | macOS (0.8.5) | A launchd agent, `org.jalantol.share-NAME` | While you are logged in; restarts after errors |
 | Windows (0.8.5) | A Task Scheduler task, `Jalantol\Share NAME` | While you are signed in; started again within 5 minutes if it stopped |
 
-Each waits for Tailscale when it starts. On macOS and Windows a share keeps the computer awake while it is plugged in, so other devices can always reach it, and on battery only while someone uses the share and for 5 minutes after (0.8.5; 0.8.4 kept a Mac awake the whole time). Closing the lid of a laptop still puts it to sleep.
+Each waits for Tailscale when it starts. On macOS, Windows and Linux (with systemd) a share keeps the computer awake while it is plugged in, so other devices can always reach it, and on battery only while someone uses the share and for 5 minutes after (0.8.5; 0.8.4 kept a Mac awake the whole time). Closing the lid of a laptop still puts it to sleep.
 
 ```sh
 jalantol service install ~/hasil-training        # prints the access key once

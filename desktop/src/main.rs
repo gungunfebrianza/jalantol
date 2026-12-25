@@ -765,6 +765,14 @@ struct Supervisor {
     /// Why the last share stopped on its own, shown until the next start.
     share_notice: String,
     share_starting: bool,
+    /// A share started again at startup keeps its key hidden until someone
+    /// unlocks with this computer's sign-in; the rest of the app stays open.
+    key_hidden: bool,
+    /// The running `jalantol sync` of the sync page, its last output line and
+    /// its last result. Apart from `helper`, so a long sync never blocks Unlock.
+    sync: Option<Child>,
+    sync_progress: String,
+    sync_last: Option<Value>,
 }
 
 impl Supervisor {
@@ -1078,8 +1086,9 @@ fn launch(state: &Shared, config: Config, manual: bool) -> Result<()> {
             s.running = Some(r);
             s.healthy_since = Some(Instant::now());
             s.config = Some(config.clone());
-            if manual {
-                s.locked = false;
+            // Starting the agent never unlocks: only `unlock`, with this
+            // computer's sign-in, does. The setup page starts it by itself.
+            if manual && !s.locked {
                 s.last_input = Some(Instant::now());
                 s.idle_seconds = 900;
             }
@@ -1676,13 +1685,14 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
     let mut s = shared.lock().unwrap();
     s.last_input = Some(Instant::now());
     s.locked = false;
+    s.key_hidden = false;
     Ok(())
 }
 
 /// The running share, after noticing if it stopped on its own.
 fn share_state(s: &mut Supervisor) -> Value {
     s.reap_share();
-    let locked = s.lock_now();
+    let locked = s.lock_now() || s.key_hidden;
     let saved = share_settings()
         .ok()
         .and_then(|p| std::fs::read(p).ok())
@@ -1758,15 +1768,15 @@ fn resumed_share() -> Option<ShareOptions> {
     (options.resume && options.keep).then_some(options)
 }
 
-/// Starts the remembered share in the background. The app starts locked, so
-/// the key stays hidden until someone unlocks it with this computer's sign-in.
+/// Starts the remembered share in the background. Its key stays hidden until
+/// someone unlocks with this computer's sign-in.
 fn resume_share(shared: Shared) {
     let Some(options) = resumed_share() else {
         return;
     };
     let log = {
         let mut s = shared.lock().unwrap();
-        s.locked = true;
+        s.key_hidden = true;
         s.share_starting = true;
         s.log.clone()
     };
@@ -1880,12 +1890,110 @@ fn conflicts(out: &str) -> Vec<String> {
 }
 #[tauri::command]
 fn sync_status(state: tauri::State<Shared>) -> Value {
-    let locked = state.lock().unwrap().lock_now();
+    let mut s = state.lock().unwrap();
+    let locked = s.lock_now();
     let saved: Option<SyncOptions> = sync_settings()
         .ok()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok());
-    json!({"saved": if locked { None } else { saved }, "locked": locked, "available": executable().is_ok()})
+    let running = s
+        .sync
+        .as_mut()
+        .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+    json!({"saved": if locked { None } else { saved }, "locked": locked,
+        "available": executable().is_ok(), "running": running,
+        "progress": s.sync_progress, "last": if locked { None } else { s.sync_last.clone() }})
+}
+fn unlocked(shared: &Shared, what: &str) -> Result<()> {
+    if shared.lock().unwrap().lock_now() {
+        return Err(format!("Jalantol is locked. Unlock it to {what}."));
+    }
+    Ok(())
+}
+/// Runs `cmd` as the sync page's sync: one at a time, apart from the other
+/// helpers, with each output line as progress, stopped by `cancel_sync` or
+/// by quitting. Keeps the first MiB of each stream.
+fn run_tracked_sync(shared: &Shared, mut cmd: Command) -> Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    {
+        let mut s = shared.lock().unwrap();
+        if s.quitting {
+            return Err("Jalantol is closing.".into());
+        }
+        if s.sync
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        {
+            return Err("A sync is already running.".into());
+        }
+        s.sync_progress.clear();
+    }
+    let mut child = cmd.spawn().map_err(error)?;
+    job::assign(&child);
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let shared = shared.clone();
+        thread::spawn(move || {
+            let mut kept = Vec::new();
+            let Some(pipe) = pipe else {
+                return String::new();
+            };
+            let mut lines = std::io::BufReader::new(pipe);
+            let mut line = Vec::new();
+            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).trim().to_owned();
+                if !text.is_empty() {
+                    shared.lock().unwrap().sync_progress = text.chars().take(300).collect();
+                }
+                if kept.len() < 1 << 20 {
+                    kept.extend_from_slice(&line[..line.len().min((1 << 20) - kept.len())]);
+                }
+                line.clear();
+            }
+            String::from_utf8_lossy(&kept).into_owned()
+        })
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    shared.lock().unwrap().sync = Some(child);
+    let status = loop {
+        {
+            let mut s = shared.lock().unwrap();
+            let Some(child) = s.sync.as_mut() else {
+                break None;
+            };
+            if let Some(status) = child.try_wait().map_err(error)? {
+                s.sync = None;
+                break Some(status);
+            }
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    match status {
+        Some(status) => Ok(Output {
+            ok: status.success(),
+            out,
+            err,
+        }),
+        None => {
+            Err("Sync stopped. What it finished is kept; the next sync goes on from there.".into())
+        }
+    }
 }
 /// Runs one sync, or its plan with `dry`. `keep` ("local" or "remote") with
 /// `path` settles that conflict with one side's version.
@@ -1899,9 +2007,7 @@ async fn run_sync(
 ) -> Result<Value> {
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if shared.lock().unwrap().lock_now() {
-            return Err("Jalantol is locked. Unlock it to sync.".into());
-        }
+        unlocked(&shared, "sync")?;
         let mut cmd = executable()?;
         cmd.args(options.args()?);
         if dry {
@@ -1916,15 +2022,54 @@ async fn run_sync(
             }
             _ => return Err("Choose a version to keep.".into()),
         }
-        let _busy = claim(&shared, "sync", false)?;
-        let result = run_capture(&shared, cmd, None, Duration::from_secs(12 * 3600))?;
         if let Ok(path) = sync_settings() {
             let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
         }
-        Ok(
-            json!({"ok": result.ok, "out": result.out, "err": result.err,
-            "conflicts": conflicts(&result.out)}),
-        )
+        let result = run_tracked_sync(&shared, cmd)?;
+        let value = json!({"ok": result.ok, "out": result.out, "err": result.err,
+            "conflicts": conflicts(&result.out), "dry": dry});
+        shared.lock().unwrap().sync_last = Some(value.clone());
+        Ok(value)
+    })
+    .await
+    .map_err(error)?
+}
+/// Stops the running sync. Finished files stay; the next sync continues.
+#[tauri::command]
+fn cancel_sync(state: tauri::State<Shared>) {
+    if let Some(mut child) = state.lock().unwrap().sync.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+/// Whether this computer has a key for the share, as `jalantol key status`
+/// says it (with its fingerprint, never the key).
+#[tauri::command]
+async fn sync_key_status(host: String) -> Result<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = SyncOptions {
+            host,
+            folder: PathBuf::new(),
+            mode: String::new(),
+            delete: false,
+            replace: false,
+        };
+        let host = options.host()?;
+        let out = executable()?
+            .args(["key", "status", &host])
+            .output()
+            .map_err(error)?;
+        let text = String::from_utf8_lossy(if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        });
+        Ok(text
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches("Error: ")
+            .to_owned())
     })
     .await
     .map_err(error)?
@@ -1939,6 +2084,7 @@ async fn save_sync_key(
 ) -> Result<String> {
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "save a key")?;
         let options = SyncOptions {
             host,
             folder: PathBuf::new(),
@@ -1973,6 +2119,7 @@ async fn sync_schedule(
 ) -> Result<String> {
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "change the schedule")?;
         let mut cmd = executable()?;
         // The scheduled run adds its own logging and time limit.
         cmd.args(options.args()?);
@@ -1982,15 +2129,26 @@ async fn sync_schedule(
             "status" => cmd.arg("--schedule-status"),
             _ => return Err("Unknown schedule action.".into()),
         };
-        let _busy = claim(&shared, "schedule", false)?;
-        let result = run_capture(&shared, cmd, None, Duration::from_secs(60))?;
-        if !result.ok {
-            return Err(result.failure("The schedule could not be changed."));
+        let out = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(error)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let line = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("The schedule could not be changed.");
+            return Err(line.trim().trim_start_matches("Error: ").to_owned());
         }
-        if let Ok(path) = sync_settings() {
+        if action != "status"
+            && let Ok(path) = sync_settings()
+        {
             let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
         }
-        Ok(result.out.trim().to_owned())
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     })
     .await
     .map_err(error)?
@@ -2146,11 +2304,16 @@ fn shutdown(state: &Shared) {
     let (running, helper, share) = {
         let mut s = state.lock().unwrap();
         s.quitting = true;
-        (s.running.take(), s.helper.take(), s.share.take())
+        (
+            s.running.take(),
+            [s.helper.take(), s.sync.take()],
+            s.share.take(),
+        )
     };
     // The share and the agent each get their grace period at the same time.
     let share = thread::spawn(move || drop(share));
-    if let Some(mut child) = helper {
+    // A stopped sync keeps what it finished; the rest resumes next time.
+    for mut child in helper.into_iter().flatten() {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -2206,6 +2369,8 @@ fn main() {
             open_share,
             sync_status,
             run_sync,
+            cancel_sync,
+            sync_key_status,
             save_sync_key,
             sync_schedule
         ])
@@ -2429,6 +2594,18 @@ mod tests {
             ..options("h", "get", false, false)
         };
         assert!(relative.args().is_err());
+    }
+    #[test]
+    fn a_share_started_at_startup_hides_only_its_key() {
+        let mut s = Supervisor {
+            key_hidden: true,
+            ..Supervisor::default()
+        };
+        assert_eq!(share_state(&mut s)["locked"], true);
+        // The rest of the app (Drive, sync) is not locked.
+        assert!(!s.lock_now());
+        s.key_hidden = false;
+        assert_eq!(share_state(&mut s)["locked"], false);
     }
     #[test]
     fn conflicts_are_read_from_the_sync_output() {
