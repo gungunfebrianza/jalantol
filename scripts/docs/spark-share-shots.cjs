@@ -8,6 +8,7 @@ const fs = require("node:fs"), os = require("node:os"), path = require("node:pat
 const { chromium } = require(process.env.PLAYWRIGHT_CORE);
 const { spawn, execFileSync } = require("node:child_process");
 const [release, out] = process.argv.slice(2);
+const root = path.resolve(__dirname, "../..");
 // A fresh folder for the demo share and the "PC" side, removed at the end.
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "jalantol-shots-"));
 const exe = path.join(work, "pc", "jalantol.exe");
@@ -60,6 +61,7 @@ function prepare() {
     "$hasil = $LASTEXITCODE",
     "Remove-Item Env:JALANTOL_TOKEN",
     `"[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Selesai, kode $hasil" | Add-Content $Log -Encoding utf8`,
+    "exit $hasil",
     "",
   ].join("\r\n");
   fs.writeFileSync(path.join(pc, "test-sync.ps1"), "\ufeff" + script);
@@ -87,7 +89,7 @@ function serve(key) {
     p.stdout.on("data", (d) => {
       text += d;
       const m = text.match(/Access key: (\w+)/);
-      if (text.includes("Press Ctrl+C")) resolve({ p, key: m[1], banner: text });
+      if (text.includes("Press Ctrl+C")) resolve({ p, key: key || (m ? m[1] : ""), banner: text });
     });
     p.on("exit", (c) => reject(new Error("serve exited " + c + text)));
   });
@@ -144,8 +146,10 @@ async function terminal(browser, name, blocks, width = 1100) {
   const log = {};
   try {
     const cmd = ".\\jalantol.exe sync 100.64.0.10 D:\\Dari-Spark --replace --every 10";
-    // 1. A share with a fresh key per start: the loop stops after a restart.
+    // 1. A share with a fresh key per start: pre-sync first so the picture stays compact,
+    //    then the loop stops after a restart with a new key.
     let a = await serve();
+    execFileSync(exe, ["sync", "127.0.0.1:7533", dest], { env: { ...process.env, JALANTOL_TOKEN: a.key }, stdio: "ignore" });
     let s = every(a.key, 10);
     await s.until((t) => t.includes("Next sync at"));
     await stop(a.p);
@@ -216,9 +220,45 @@ async function terminal(browser, name, blocks, width = 1100) {
       [".\\jalantol.exe sync 100.64.0.10 D:\\Dari-Spark --schedule-status", st],
       [".\\jalantol.exe schedules", show(ps(`${J} schedules`))],
     ]);
-    log.schedule = { saved, status, sched, st, lg };
-    fs.rmSync(logFile, { force: true });
+
+    // 5b. Show what the compact --quiet log and a failed --schedule-status look like.
     await stop(a.p);
+    execFileSync("schtasks.exe", ["/Run", "/TN", task]);
+    for (let i = 0; i < 120 && (fs.readFileSync(logFile, "utf8").split("Finished:").length - 1) < 2; i++) await sleep(500);
+    await sleep(1500);
+    const stFail = show(ps(`${J} sync 127.0.0.1:7533 '${dest}' --schedule-status`));
+    const lgBoth = show(ps(`Get-Content -Encoding utf8 '${logFile}'`));
+    const shownLogPath = show(logFile);
+    await terminal(browser, "08-schedule-log-dan-gagal.png", [
+      [`Get-Content -Encoding utf8 ${shownLogPath}`, lgBoth],
+      [".\\jalantol.exe sync 100.64.0.10 D:\\Dari-Spark --schedule-status", stFail],
+    ]);
+
+    // 5c. Desktop app Sync a folder tab with hourly background sync enabled.
+    const syncApp = await browser.newPage({ viewport: { width: 1130, height: 930 }, colorScheme: "light" });
+    await syncApp.addInitScript(([stText]) => {
+      window.__TAURI__ = {
+        core: {
+          invoke: async (cmd) => {
+            if (cmd === "sync_status") return {
+              available: true, locked: false, running: false,
+              saved: { host: "100.64.0.10", folder: "D:\\Dari-Spark", mode: "get", delete: false, replace: true },
+            };
+            if (cmd === "sync_key_status") return "A key for 100.64.0.10:7433 is stored in Windows Credential Manager (fingerprint 03dcd41308e1).";
+            if (cmd === "sync_schedule") return stText;
+            return null;
+          },
+        },
+      };
+    }, [st]);
+    await syncApp.goto("file:///" + path.join(root, "web", "drive", "sync.html").replace(/\\/g, "/"));
+    await syncApp.waitForTimeout(500);
+    await syncApp.evaluate(() => document.activeElement?.blur());
+    await syncApp.screenshot({ path: path.join(out, "09-desktop-schedule.png") });
+    await syncApp.close();
+
+    log.schedule = { saved, status, sched, st, lg, stFail, lgBoth };
+    fs.rmSync(logFile, { force: true });
 
     // 6. A key that is too short is refused before the share starts.
     log.short = ps(`$env:JALANTOL_TOKEN='rahasia123'; & '${exe}' serve '${share}' --port 7533 2>&1 | ForEach-Object { "$_" }`);

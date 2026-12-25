@@ -171,7 +171,7 @@ Open **Recovery → Test restore** to restore one small file end to end, or **Ve
 
 <p align="center"><em>Screens from the local Drive simulator with made-up data.</em></p>
 
-Read the [upgrade, retention and device security guide](docs/drive/README.md#upgrading-to-060) before switching agents. Export a recovery kit, keep your keys separate and test a small restore first.
+Read the [upgrade, retention and device security guide](docs/drive/README.md#upgrading-to-080) before switching agents. Export a recovery kit, keep your keys separate and test a small restore first.
 
 Keep both executables together. Open **jalantol-desktop**, choose your Google Desktop OAuth JSON or reuse a saved sign-in, then choose separate backup and restore folders. The desktop app opens the dashboard, shows progress in the tray and can launch at sign-in.
 
