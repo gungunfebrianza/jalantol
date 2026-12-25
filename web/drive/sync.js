@@ -87,10 +87,14 @@ function unwatch() {
   watching = null;
   el("working").hidden = true;
 }
+let keySeq = 0, scheduleSeq = 0;
 async function keyState() {
+  const seq = ++keySeq;
   const host = el("host").value.trim();
   if (!host) { el("keyState").textContent = ""; return; }
-  el("keyState").textContent = await invoke("sync_key_status", { host }).catch(e => String(e));
+  const text = await invoke("sync_key_status", { host }).catch(e => String(e));
+  if (seq !== keySeq) return;
+  el("keyState").textContent = text;
 }
 let shown = false;
 async function refresh() {
@@ -118,6 +122,7 @@ async function refresh() {
   if (el("status").textContent.startsWith("Checking")) el("status").textContent = "Ready";
 }
 async function scheduleState() {
+  const seq = ++scheduleSeq;
   el("hourly").checked = false;
   if (el("viewLog")) el("viewLog").hidden = true;
   committed = snapshot();
@@ -128,12 +133,14 @@ async function scheduleState() {
   }
   try {
     const text = await invoke("sync_schedule", { options: options(), action: "status" });
+    if (seq !== scheduleSeq) return;
     el("hourly").checked = true;
     committed = snapshot();
     if (el("viewLog")) el("viewLog").hidden = false;
     const last = text.split("\n").find(l => l.startsWith("Last sync:"));
     el("scheduleState").textContent = "Runs in the background while you are signed in. " + (last || "");
   } catch {
+    if (seq !== scheduleSeq) return;
     el("hourly").checked = false;
     if (el("viewLog")) el("viewLog").hidden = true;
     el("scheduleState").textContent = defaultHint;
@@ -148,6 +155,7 @@ el("choose").onclick = () => task("", async () => {
   }
 });
 el("saveKey").onclick = () => task("Checking the key with the share…", async () => {
+  keySeq++;
   const said = await invoke("save_sync_key", { host: el("host").value.trim(), key: el("key").value });
   el("key").value = "";
   el("keyState").textContent = said;
@@ -166,6 +174,7 @@ el("preview").onclick = () => task("Asking the share what would change…", () =
 el("run").onclick = () => task("Syncing… Large folders take a while.", () => sync(false));
 el("stop").onclick = () => invoke("cancel_sync").catch(e => { el("message").textContent = String(e); });
 el("hourly").onchange = () => task("", async () => {
+  scheduleSeq++;
   const on = el("hourly").checked;
   try {
     const said = await invoke("sync_schedule", { options: options(), action: on ? "on" : "off" });
