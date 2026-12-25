@@ -30,7 +30,7 @@ Tidak harus. Aplikasi `jalantol-desktop` bisa membagikan folder tanpa satu perin
 
 ## 1. Yang perlu disiapkan
 
-- **Jalantol 0.8.0 atau lebih baru** dari [halaman rilis](https://github.com/gungunfebrianza/jalantol/releases/latest), untuk Windows, macOS (Apple silicon), atau Linux x64. Di DGX Spark (ARM64), aplikasi desktop di rilis 0.8.2 belum ada, jadi [bangun dari source](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md#5-jalur-b-bangun-dari-source-lengkap-dengan-aplikasi-desktop).
+- **Jalantol 0.8.0 atau lebih baru** dari [halaman rilis](https://github.com/gungunfebrianza/jalantol/releases/latest), untuk Windows, macOS (Apple silicon), atau Linux x64. Di Mac, ikuti [panduan install Mac](2026-12-25-0751-blog-cara-install-jalantol-di-mac.md) supaya Gatekeeper tidak menolaknya. Di DGX Spark (ARM64), aplikasi desktop di rilis 0.8.2 belum ada, jadi [bangun dari source](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md#5-jalur-b-bangun-dari-source-lengkap-dengan-aplikasi-desktop).
 - File `jalantol` dan `jalantol-desktop` **di folder yang sama**.
 - [Tailscale](https://tailscale.com/) di komputer dan di HP, login dengan akun yang sama. Hanya perlu kalau mau diakses dari perangkat lain.
 

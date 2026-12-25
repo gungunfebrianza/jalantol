@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# End to end on macOS: `key save` into the Keychain and a sync that a
-# `--schedule` launchd agent runs by itself. CI runs it on macOS runners,
-# which have a logged-in desktop session. It adds and then removes a launchd
-# agent and a stored key for 127.0.0.1:7533 in the current account.
+# End to end on macOS: a share that keeps the Mac awake, `key save` into the
+# Keychain and a sync that a `--schedule` launchd agent runs by itself. CI
+# runs it on macOS runners, which have a logged-in desktop session. It adds
+# and then removes a launchd agent and a stored key for 127.0.0.1:7533 in the
+# current account.
 #
 #     scripts/macos-e2e.sh target/release/jalantol
 set -euo pipefail
@@ -29,6 +30,9 @@ for _ in $(seq 30); do
     JALANTOL_TOKEN=$key "$exe" ls "$host" >/dev/null 2>&1 && break
     sleep 1
 done
+
+echo "== serve keeps the Mac awake"
+pgrep -f "caffeinate -i -w $serve" >/dev/null
 
 echo "== key save"
 printf '%s\n' "$key" | "$exe" key save "$host" | tee "$work/saved"

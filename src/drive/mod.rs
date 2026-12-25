@@ -373,7 +373,7 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
             Ok(())
         }
         KeyAction::Forget { key } => {
-            security::verify_user()?;
+            security::verify_user(&format!("remove the stored {}", key.label().to_lowercase()))?;
             if auth::forget_key(base, key.env())? {
                 println!("{} removed from this computer.", key.label());
             } else {
@@ -383,7 +383,7 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
         }
         KeyAction::Set { key, replace } => {
             let new = auth::read_key(key.label(), key.env())?;
-            security::verify_user()?;
+            security::verify_user(&format!("store a {}", key.label().to_lowercase()))?;
             let vault = auth::vault(true)?;
             if let Some(old) = auth::stored_key(base, key.env(), &vault).ok().flatten() {
                 ensure!(
@@ -883,7 +883,11 @@ pub fn run(action: Action) -> Result<()> {
     let base = data_path()?;
     let opts = match action {
         Action::Unlock { show_recovery_code } => {
-            security::verify_user()?;
+            security::verify_user(if show_recovery_code {
+                "show the recovery code"
+            } else {
+                "unlock Jalantol Drive"
+            })?;
             if show_recovery_code {
                 // The code is the vault key itself, grouped for writing down,
                 // so it can be shown again after local sign-in.

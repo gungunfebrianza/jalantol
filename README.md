@@ -224,7 +224,7 @@ Download the archive for your machine from the [latest release](https://github.c
 | Machine | Release archive | Desktop app and tray |
 | --- | --- | --- |
 | Windows PC | `Jalantol-VERSION-windows-x64.zip` | Yes |
-| Mac (Apple silicon) | `Jalantol-VERSION-macos-arm64.tar.gz` | Yes |
+| Mac, Apple silicon or Intel | `Jalantol-VERSION-macos-universal.tar.gz` after 0.8.4; up to 0.8.4, `Jalantol-VERSION-macos-arm64.tar.gz` (Apple silicon only) | Yes (`Jalantol.app` after 0.8.4) |
 | Ubuntu desktop | `Jalantol-VERSION-linux-x64.tar.gz` | Yes |
 | DGX Spark / Ubuntu ARM64 | `Jalantol-VERSION-linux-arm64.tar.gz` | Desktop app from 0.8.4; the CLI also runs headless |
 
@@ -232,6 +232,8 @@ Download the archive for your machine from the [latest release](https://github.c
 tar -xzf Jalantol-VERSION-linux-arm64.tar.gz
 sudo install Jalantol-VERSION-linux-arm64/jalantol /usr/local/bin/jalantol
 ```
+
+On a Mac, after the checksum matched, run `xattr -dr com.apple.quarantine` on the extracted folder if macOS refuses to open an unsigned build; after 0.8.4 the folder holds `Jalantol.app` and a `jalantol` link to the agent inside it. Upgrading an older folder, delete its `jalantol-desktop` and open `Jalantol.app` once. The [Mac guide](docs/blog/2026-12-25-0751-blog-cara-install-jalantol-di-mac.md) goes step by step.
 
 The examples below assume `jalantol` is on your `PATH`. Otherwise, use `./jalantol` from the extracted folder. Releases up to 0.8.0 shipped only the Windows ZIP; for those, take the build artifact of a successful [GitHub Actions](https://github.com/gungunfebrianza/jalantol/actions/workflows/test.yml) run instead (sign in to GitHub, then `chmod +x` the extracted files).
 
@@ -426,6 +428,7 @@ A conflict makes the run fail, and the timer retries later. Names that differ on
 Step-by-step walkthroughs with screenshots, written for newcomers (in Indonesian):
 
 - [Cara install Jalantol di Windows](docs/blog/2026-12-24-1506-blog-cara-install-jalantol-di-windows.md): download, verify, share a folder, open it on a phone and set up Drive backups.
+- [Cara install Jalantol di Mac](docs/blog/2026-12-25-0751-blog-cara-install-jalantol-di-mac.md): Apple silicon download, `shasum`, Gatekeeper and the quarantine flag, a home in `~/Applications` on the PATH, a first share, Tailscale on a Mac and the desktop app.
 - [Cara install Jalantol di DGX Spark](docs/blog/2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md): the ARM64 download or a source build with the desktop app, a first share, an always-on service and Drive backups.
 - [Sync hasil training dari DGX Spark ke Windows](docs/blog/2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md): install on a Spark, pull checkpoints to a PC, delta updates, hourly sync and sending datasets back.
 - [Backup Google Drive dan restore setelah laptop hilang](docs/blog/2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md): keys, encrypted backups, nightly schedules, test restores, snapshot compare, recovery kits and restoring on a new laptop.
@@ -459,7 +462,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Integration tests run real client and server processes against temporary folders on a random loopback port. `node scripts/drive-ui.cjs <test binary>` drives the Drive dashboard and desktop pages in a headless browser and writes the screenshots used in [docs/drive](docs/drive/README.md). The animation and share screenshots on this page come from [`scripts/docs/readme-shots.cjs`](scripts/docs/README.md).
+Integration tests run real client and server processes against temporary folders on a random loopback port. `node scripts/drive-ui.cjs <test binary>` drives the Drive dashboard and desktop pages in a headless browser and writes the screenshots used in [docs/drive](docs/drive/README.md). The animation and share screenshots on this page come from [`scripts/docs/readme-shots.cjs`](scripts/docs/README.md). `node scripts/render-icons.cjs` renders the app icons in `desktop/icons` from `icon.svg`, with the same Playwright Core and Chromium.
 
 Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml): push a `vX.Y.Z` tag that matches `Cargo.toml` and it attaches the four platform archives to a draft release.
 

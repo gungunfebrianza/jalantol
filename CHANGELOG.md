@@ -3,6 +3,58 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## Unreleased
+
+### A better Mac release
+
+- The Mac archive holds **Jalantol.app**, with the agent inside, so the
+  desktop app opens from Finder, Launchpad and Spotlight like any app instead
+  of through a Terminal window that closed it when closed. A `jalantol` link
+  beside it is the agent for Terminal and PATH.
+- One archive for every Mac, `Jalantol-VERSION-macos-universal.tar.gz`:
+  both programs are universal binaries for Apple silicon and Intel. It
+  replaces `macos-arm64`, and Intel Macs no longer build from source.
+- Upgrading from the old folder layout: delete the old `jalantol-desktop`
+  from the folder and open Jalantol.app once. A *Launch Jalantol when I sign
+  in* login item then starts the new app; it kept the old program's path
+  before, so it would have kept starting the old desktop app.
+- The app icon is drawn at every size up to 1024 px (`desktop/icons/icon.svg`,
+  rendered by `scripts/render-icons.cjs`), so it is sharp in the Dock and in
+  Finder. The Windows programs get a 16 to 256 px icon too.
+- With a Developer ID certificate in the repository secrets, the release
+  signs and notarizes the app (`scripts/notarize-macos.sh`), so Gatekeeper
+  opens it and the Keychain stops asking again after each update. Without
+  one, the build ships unsigned as before. A partial set of the six Apple
+  secrets stops the release with the names of the missing ones, and a
+  rejected notarization prints Apple's log.
+- `START-HERE.txt` for the Mac has its own text: it clears the quarantine
+  flag of both programs (`xattr -dr`), not only `jalantol`, and no longer shows
+  the Linux polkit step.
+- Sensitive Drive actions on a Mac ask for **Touch ID or your account
+  password** through LocalAuthentication, which also works for standard
+  accounts. The administrator prompt is left only for where that cannot ask.
+- Every local approval names the action it approves, such as "export the
+  recovery kit" or "revoke a device's access", in the Touch ID dialog,
+  Windows Hello and the administrator prompt. Some of these are requested
+  from another device over the dashboard.
+
+### Fixes on macOS
+
+- A scheduled sync (`--schedule`) to a host given by its Tailscale name, and a
+  desktop app started at login, failed to find the `tailscale` CLI: launchd
+  starts them with only `/usr/bin:/bin:/usr/sbin:/sbin` on PATH. Jalantol now
+  also looks in `/usr/local/bin`, `/opt/homebrew/bin` and inside
+  `Tailscale.app`.
+- `jalantol serve` keeps the Mac awake while it shares (`caffeinate -i`), as
+  the desktop app already did; the display may still sleep.
+
+### Desktop app
+
+- A new setup suggests this computer's name as the device name (for example
+  `budis-macbook-air`) instead of `mac`, `windows` or `linux`, so two
+  computers of the same kind do not start with the same name. Existing
+  setups keep theirs.
+
 ## 0.8.4
 
 0.8.3 was tagged but never released: its build stopped on a test that only

@@ -201,13 +201,43 @@ fn check_ip(ip: Ipv4Addr) -> Result<()> {
     Ok(())
 }
 
+/// Keeps a Mac awake while it shares a folder; the display may still sleep.
+/// `caffeinate -w` watches this process, so it also ends when the process
+/// exits without dropping this (`std::process::exit`, a crash).
+#[cfg(target_os = "macos")]
+struct KeepAwake(Option<std::process::Child>);
+#[cfg(target_os = "macos")]
+impl KeepAwake {
+    fn start() -> Self {
+        use std::process::Stdio;
+        let pid = std::process::id().to_string();
+        let child = child::command("/usr/bin/caffeinate")
+            .args(["-i", "-w", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+        Self(child)
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// How long a share started without a terminal (a service at boot) waits
 /// for Tailscale to connect before giving up.
 const TAILSCALE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn tailscale_ip() -> Result<Ipv4Addr> {
     let ask = || -> Result<Option<Ipv4Addr>> {
-        let out = child::command("tailscale")
+        let out = devices::tailscale()
             .args(["ip", "-4"])
             .output()
             .context("install the tailscale CLI or specify --bind YOUR_TAILSCALE_IP")?;
@@ -382,6 +412,9 @@ fn run(action: Action) -> Result<()> {
             let listener = runtime.block_on(tokio::net::TcpListener::bind((ip, port)))?;
             let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (token, fixed) = server_key()?;
+            // A sleeping Mac drops the share. The desktop app holds its own.
+            #[cfg(target_os = "macos")]
+            let _awake = (!desktop_child).then(KeepAwake::start);
             #[cfg(feature = "tray")]
             if tray {
                 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};

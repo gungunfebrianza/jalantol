@@ -37,7 +37,7 @@ This is an early implementation. The automated integration tests use a loopback 
 
 ### Device and session security
 
-The browser session has an eight-hour maximum. Desktop and browser dashboards lock after 15 minutes of inactivity by default. Background refresh does not reset the timer. Desktop unlock, kit export, credential reconnection, permission changes, manual repairs, archiving and cleanup require local OS authorization. Increasing the idle limit or enabling automatic repair or content reuse also requests authorization. Use Windows Hello on Windows, an administrator prompt on macOS or an active polkit session on Linux. If authorization is unavailable, the action fails closed.
+The browser session has an eight-hour maximum. Desktop and browser dashboards lock after 15 minutes of inactivity by default. Background refresh does not reset the timer. Desktop unlock, kit export, credential reconnection, permission changes, manual repairs, archiving and cleanup require local OS authorization. Increasing the idle limit or enabling automatic repair or content reuse also requests authorization. Use Windows Hello on Windows, Touch ID or your account password on macOS (an administrator's password only where neither can be asked, such as without a login session) or an active polkit session on Linux. If authorization is unavailable, the action fails closed.
 
 On a Linux coordinator install the included policy once with `sudo install -m 0644 org.jalantol.policy /usr/share/polkit-1/actions/org.jalantol.policy`. The repository copy is in `desktop/`. A headless satellite can use the coordinator for approval.
 
@@ -262,7 +262,7 @@ python3 scripts/desktop-drive.py ./jalantol ~/Studio --restore ~/Restores --star
 python3 scripts/desktop-drive.py ./jalantol ~/datasets --restore ~/Restores --startup
 ```
 
-The first Python example is for Finder on macOS. The second uses Linux desktop autostart. Windows Explorer and Finder select a folder under the configured root for a manual preview. Sign a release with your own certificate using `scripts/sign-windows.ps1` or with a configured Apple or GPG identity using `JALANTOL_SIGN_ID` and `scripts/sign-unix.sh`. These helpers do not notarize or publish the build.
+The first Python example is for Finder on macOS. The second uses Linux desktop autostart. Windows Explorer and Finder select a folder under the configured root for a manual preview. Sign a release with your own certificate using `scripts/sign-windows.ps1` or with a configured Apple or GPG identity using `JALANTOL_SIGN_ID` and `scripts/sign-unix.sh`. These helpers do not notarize or publish the build. For a Mac release folder from `scripts/package-macos.sh`, `scripts/notarize-macos.sh` signs Jalantol.app with the same identity and notarizes it with Apple.
 
 ## Local state and development
 

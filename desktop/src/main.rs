@@ -1133,6 +1133,53 @@ fn request(port: u16, key: &str, body: &Value, timeout: Duration) -> Result<Valu
     }
     response.json().map_err(describe)
 }
+/// The device name a new setup starts with: this computer's name, so two Macs
+/// (or PCs) on one Drive do not both start as "mac". The OS name otherwise.
+fn default_device() -> String {
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
+    };
+    let name = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else if cfg!(target_os = "macos") {
+        // The Bonjour name, e.g. "Budis-MacBook-Air", not the hostname DHCP may set.
+        std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+    };
+    device_name(name.as_deref().unwrap_or(""), os)
+}
+/// `raw` as a device name the agent accepts: lowercase letters, digits, - and
+/// _, at most 50 characters.
+fn device_name(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for c in raw.trim().trim_end_matches(".local").chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(50);
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        fallback.into()
+    } else {
+        out.into()
+    }
+}
 #[tauri::command]
 fn diagnostics(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<Value> {
     let s = state.lock().unwrap();
@@ -1140,13 +1187,7 @@ fn diagnostics(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<Val
     let config = std::fs::read(configured)
         .ok()
         .and_then(|v| serde_json::from_slice::<Config>(&v).ok());
-    let fallback = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "mac"
-    } else {
-        "linux"
-    };
+    let fallback = default_device();
     let log: Vec<String> = s.log.lock().unwrap().iter().cloned().collect();
     Ok(
         json!({"config":config,"device":fallback,"signedIn":base()?.join("oauth.bin").is_file(),
@@ -1915,6 +1956,13 @@ fn main() {
             open_share
         ])
         .setup(move |app| {
+            // A login item keeps the path the app had when it was turned on,
+            // so after an update moved the app (0.8.4 and earlier ran from
+            // the folder, later ones from Jalantol.app) it would keep starting
+            // the old copy. Point it at this one. Not for development builds.
+            if cfg!(not(debug_assertions)) && app.autolaunch().is_enabled().unwrap_or(false) {
+                let _ = app.autolaunch().enable();
+            }
             let show_item = MenuItem::with_id(app, "show", "Open Jalantol", true, None::<&str>)?;
             let progress =
                 MenuItem::with_id(app, "progress", "Checking connection…", false, None::<&str>)?;
@@ -1994,6 +2042,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_names_come_from_the_computer_name() {
+        assert_eq!(device_name("Budis-MacBook-Air", "mac"), "budis-macbook-air");
+        assert_eq!(
+            device_name("DESKTOP-4F2K9QH\n", "windows"),
+            "desktop-4f2k9qh"
+        );
+        assert_eq!(device_name("studio mac.local", "mac"), "studio-mac");
+        assert_eq!(device_name("--", "linux"), "linux");
+        assert_eq!(device_name("", "mac"), "mac");
+        assert_eq!(device_name(&"a".repeat(80), "mac").len(), 50);
+    }
     #[test]
     fn rejects_nested_folders_and_bad_device_names() {
         let base = std::env::current_dir().unwrap();

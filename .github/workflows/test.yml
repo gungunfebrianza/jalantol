@@ -68,6 +68,13 @@ jobs:
           ext=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
           cp "desktop/target/release/jalantol-desktop$ext" target/release/
+      # The release's Mac folder: Jalantol.app with the agent inside, and a link to it.
+      - if: runner.os == 'macOS'
+        run: |
+          scripts/package-macos.sh target/release/jalantol target/release/jalantol-desktop 0.0.0 "macOS test" "$RUNNER_TEMP/mac"
+          test -L "$RUNNER_TEMP/mac/jalantol"
+          "$RUNNER_TEMP/mac/jalantol" --version
+          test -x "$RUNNER_TEMP/mac/Jalantol.app/Contents/MacOS/jalantol-desktop"
       - if: runner.os == 'Linux'
         run: cp desktop/org.jalantol.policy target/release/
       - uses: actions/upload-artifact@v4

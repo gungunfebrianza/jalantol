@@ -1,0 +1,33 @@
+Jalantol {VERSION} for {PLATFORM}
+
+1. Check the archive against its .sha256 file first:
+     shasum -a 256 -c Jalantol-{VERSION}-*.tar.gz.sha256
+2. Keep the files of this folder together, for example in ~/Applications/Jalantol:
+     mkdir -p ~/Applications/Jalantol
+     cp -R ./ ~/Applications/Jalantol/
+   Jalantol.app is the desktop app (Drive backup and Share a folder). The
+   jalantol file is a link to the agent inside it, for Terminal. To call
+   jalantol from anywhere, add the folder to your PATH once:
+     echo 'export PATH="$HOME/Applications/Jalantol:$PATH"' >> ~/.zshrc
+   Upgrading from 0.8.4 or earlier? Delete the old jalantol-desktop file in
+   that folder, then open Jalantol.app once: "Launch Jalantol when I sign in"
+   then starts the new app.
+3. If macOS says "Jalantol" or "jalantol" cannot be opened, this build is not
+   notarized by Apple. After the checksum matched, remove the quarantine flag
+   from the whole folder (both programs):
+     xattr -dr com.apple.quarantine ~/Applications/Jalantol
+4. Share a folder with your Tailscale devices (the Mac stays awake meanwhile):
+     jalantol serve ~/Folder --tailscale
+   Keep the terminal open and copy the access key. If jalantol cannot find
+   the tailscale CLI, use --bind with the 100.x address the Tailscale menu shows.
+5. Copy a share from another machine into a local folder:
+     jalantol sync HOST ~/Copy --dry-run
+     jalantol sync HOST ~/Copy
+   HOST is the Tailscale name or 100.x address the other machine printed.
+6. Upgrading Drive? First export a recovery kit, stop the old agent and back
+   up ~/Library/Application Support/.jalantol/Drive. Read the "Upgrading"
+   sections in Guide/README.md before opening an existing catalog with this
+   version.
+
+Step-by-step guide (Indonesian): docs/blog in the repository.
+https://github.com/gungunfebrianza/jalantol/releases/tag/v{VERSION}

@@ -26,15 +26,23 @@ jobs:
             platform: linux-arm64
             label: Linux ARM64 (DGX Spark)
             flags: ''
+          # One download for every Mac: each program is built for Apple
+          # silicon and for Intel, then joined into a universal binary.
           - os: macos-latest
-            platform: macos-arm64
-            label: macOS (Apple silicon)
+            platform: macos-universal
+            label: macOS (Apple silicon and Intel)
             flags: --features tray
+            targets: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # A step's `if` cannot read secrets, only whether one is set.
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
+      - if: matrix.targets
+        run: rustup target add --toolchain stable ${{ matrix.targets }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev librsvg2-dev
       - if: runner.os == 'Windows'
@@ -52,18 +60,89 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
             exit 1
           fi
-      - run: cargo +stable build --locked --release ${{ matrix.flags }}
-      - run: cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
+      - if: '!matrix.targets'
+        run: cargo +stable build --locked --release ${{ matrix.flags }}
+      - if: '!matrix.targets'
+        run: cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
+      - name: Build universal binaries
+        if: matrix.targets
+        run: |
+          for target in ${{ matrix.targets }}; do
+            cargo +stable build --locked --release ${{ matrix.flags }} --target "$target"
+            cargo +stable build --locked --release --manifest-path desktop/Cargo.toml --target "$target"
+          done
+          mkdir -p target/universal/release desktop/target/universal/release
+          lipo -create -output target/universal/release/jalantol \
+            target/aarch64-apple-darwin/release/jalantol target/x86_64-apple-darwin/release/jalantol
+          lipo -create -output desktop/target/universal/release/jalantol-desktop \
+            desktop/target/aarch64-apple-darwin/release/jalantol-desktop desktop/target/x86_64-apple-darwin/release/jalantol-desktop
+          lipo -info target/universal/release/jalantol desktop/target/universal/release/jalantol-desktop
+      # Signing needs all six secrets; a partial set would fail late with an
+      # unclear codesign or notarytool error.
+      - name: Check the Apple signing secrets
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID != '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD != '' }}
+        run: |
+          set=() missing=()
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGN_ID APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [[ "${!name}" == true ]]; then set+=("$name"); else missing+=("$name"); fi
+          done
+          if (( ${#set[@]} == 0 )); then
+            echo "No Apple signing secrets: the Mac app ships unsigned."
+          elif (( ${#missing[@]} > 0 )); then
+            echo "::error::Signing needs every Apple secret. Missing: ${missing[*]}"
+            exit 1
+          fi
+      # With a Developer ID certificate in the repository secrets, the Mac app
+      # is signed and notarized; without one it ships unsigned, as before.
+      - name: Import the Developer ID certificate
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERTIFICATE == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          password=$(openssl rand -hex 16)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
       - name: Package
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
           LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.targets && 'universal' || '' }}
+          JALANTOL_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           name="Jalantol-$VERSION-$PLATFORM"
           dir="dist/$name"
-          mkdir -p "$dir/Guide"
-          cp docs/drive/* "$dir/Guide/"
+          bin="target/${TARGET:+$TARGET/}release"
+          desktop="desktop/target/${TARGET:+$TARGET/}release"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Jalantol.app with the agent inside, and a jalantol link to it.
+            scripts/package-macos.sh "$bin/jalantol" "$desktop/jalantol-desktop" "$VERSION" "$LABEL" "$dir"
+            if [[ -n "$JALANTOL_SIGN_ID" ]]; then
+              scripts/notarize-macos.sh "$dir"
+            fi
+          else
+            mkdir -p "$dir/Guide"
+            cp docs/drive/* "$dir/Guide/"
+          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp target/release/jalantol.exe desktop/target/release/jalantol-desktop.exe "$dir/"
             # Notepad-friendly CRLF, whatever line endings the checkout used.
@@ -71,18 +150,14 @@ jobs:
             archive="$name.zip"
             (cd dist && 7z a -tzip "$archive" "$name" > /dev/null)
           else
-            cp target/release/jalantol desktop/target/release/jalantol-desktop "$dir/"
-            line="Open ./jalantol-desktop for the desktop app (Drive backup and Share a folder)."
-            if [[ "$PLATFORM" == linux-* ]]; then
-              line="$line It needs a desktop with WebKitGTK 4.1."
-            fi
             if [[ "$RUNNER_OS" == Linux ]]; then
-              cp desktop/org.jalantol.policy "$dir/"
+              cp "$bin/jalantol" "$desktop/jalantol-desktop" desktop/org.jalantol.policy "$dir/"
+              line="Open ./jalantol-desktop for the desktop app (Drive backup and Share a folder). It needs a desktop with WebKitGTK 4.1."
+              sed -e 's/\r$//' -e "s/{VERSION}/$VERSION/g" -e "s/{PLATFORM}/$LABEL/g" -e "s|{DESKTOP}|$line|" \
+                packaging/START-HERE-unix.txt > "$dir/START-HERE.txt"
             fi
-            sed -e 's/\r$//' -e "s/{VERSION}/$VERSION/g" -e "s/{PLATFORM}/$LABEL/g" -e "s|{DESKTOP}|$line|" \
-              packaging/START-HERE-unix.txt > "$dir/START-HERE.txt"
             archive="$name.tar.gz"
-            # tar keeps the executable bit, so nothing needs chmod after extraction.
+            # tar keeps the executable bit and the jalantol link of the Mac folder.
             tar -C dist -czf "dist/$archive" "$name"
           fi
           cd dist

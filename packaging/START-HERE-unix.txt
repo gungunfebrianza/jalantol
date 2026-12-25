@@ -16,6 +16,4 @@ Jalantol {VERSION} for {PLATFORM}
 5. On a Linux Drive coordinator, install the polkit policy once:
      sudo install -m 0644 org.jalantol.policy /usr/share/polkit-1/actions/org.jalantol.policy
 
-This build is unsigned. On macOS, if Gatekeeper refuses it, run
-  xattr -d com.apple.quarantine ./jalantol
 https://github.com/gungunfebrianza/jalantol/releases/tag/v{VERSION}

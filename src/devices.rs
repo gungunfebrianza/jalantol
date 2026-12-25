@@ -5,6 +5,42 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddrV4},
 };
 
+/// Where the Mac app and Homebrew put the Tailscale CLI. launchd starts
+/// scheduled syncs and login items with only /usr/bin:/bin:/usr/sbin:/sbin on
+/// PATH, and the Mac app does not always link the CLI into a PATH folder.
+#[cfg(target_os = "macos")]
+const MAC_TAILSCALE: &[&str] = &[
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+];
+
+/// The Tailscale CLI: the first `tailscale` on PATH, then, on a Mac, the
+/// places Tailscale installs it.
+pub fn tailscale() -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    let program = find_tailscale(std::env::var_os("PATH"), MAC_TAILSCALE, |p| p.is_file());
+    #[cfg(not(target_os = "macos"))]
+    let program = std::path::PathBuf::from("tailscale");
+    crate::child::command(program)
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn find_tailscale(
+    path: Option<std::ffi::OsString>,
+    known: &[&str],
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
+    let on_path = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join("tailscale"));
+    on_path
+        .chain(known.iter().map(std::path::PathBuf::from))
+        .find(|p| exists(p))
+        .unwrap_or_else(|| "tailscale".into())
+}
+
 #[derive(Deserialize)]
 struct Status {
     #[serde(rename = "Peer")]
@@ -40,7 +76,7 @@ impl Device {
 }
 
 fn discover() -> Result<Vec<Device>> {
-    let output = crate::child::command("tailscale")
+    let output = tailscale()
         .args(["status", "--json"])
         .output()
         .context("install the tailscale CLI for device names, or use an IPv4 address")?;
@@ -128,5 +164,31 @@ mod tests {
         }
         assert!(lookup("lab", &[peer(), peer()]).is_err());
         assert!(resolve("192.168.1.1").is_err());
+    }
+
+    /// PATH wins; without one (launchd), the known places are tried in order.
+    #[test]
+    fn finds_the_tailscale_cli() {
+        use std::path::{Path, PathBuf};
+        let known = [
+            "/usr/local/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ];
+        let path = std::env::join_paths(["/usr/bin", "/opt/tools"]).ok();
+        let only = |p: &'static str| move |c: &Path| c == Path::new(p);
+        assert_eq!(
+            find_tailscale(path.clone(), &known, |c| c
+                == Path::new("/opt/tools/tailscale")
+                || c == Path::new(known[0])),
+            PathBuf::from("/opt/tools/tailscale")
+        );
+        assert_eq!(
+            find_tailscale(None, &known, only(known[1])),
+            PathBuf::from(known[1])
+        );
+        assert_eq!(
+            find_tailscale(path, &known, |_| false),
+            PathBuf::from("tailscale")
+        );
     }
 }

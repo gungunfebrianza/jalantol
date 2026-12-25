@@ -2,13 +2,15 @@
 
 These scripts take the screenshots in [docs/blog](../../docs/blog). Each
 one runs the real Jalantol code against demo data and draws terminal
-output as a PowerShell window, so a post can be re-shot after the UI or the
-CLI output changes. The three blog scripts are Windows scripts.
+output as a terminal window, so a post can be re-shot after the UI or the
+CLI output changes. The Drive and Spark scripts are Windows scripts; the Mac
+install script runs on a Mac.
 
 | Script | Post | What it runs |
 |---|---|---|
 | `drive-backup-shots.cjs` | Google Drive backup and restore after a lost laptop | Dashboard fixture, then the release CLI for keys, kits and `restore-kit` |
 | `spark-share-shots.cjs` | Always-on DGX Spark share | A release build serving a demo share on `127.0.0.1:7533`, `sync --every`, the scheduled-sync script, `key save` and `--schedule` |
+| `mac-install-shots.cjs` | Installing Jalantol on a Mac | The macOS release archive in a throwaway home folder (`shasum`, `xattr`, PATH, `--help`), a demo share on `127.0.0.1:7533` with its browser page, and the desktop pages of a git tag with a stubbed app |
 | `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, then `restore-drive --timeline`, `--compare` and a restore |
 
 ## The main README
@@ -46,6 +48,17 @@ node scripts/docs/drive-backup-shots.cjs <test binary> <jalantol.exe> . <out dir
 node scripts/docs/ransomware-shots.cjs <test binary> target\debug\jalantol.exe <out dir>
 node scripts/docs/spark-share-shots.cjs <release jalantol.exe> <out dir>
 ```
+
+On a Mac, with the archive and its `.sha256` file side by side:
+
+```sh
+node scripts/docs/mac-install-shots.cjs Jalantol-0.8.2-macos-arm64.tar.gz <out dir> v0.8.2
+```
+
+It copies the archive into a throwaway `~/Downloads`, marks it as quarantined
+the way Safari does, and removes the whole folder at the end; your own home
+folder, `~/.zshrc` and Keychain are left alone. It refuses to draw a picture
+that shows your user name, host name or a temp folder.
 
 Each script writes PNG files and a JSON file with the raw output to the out
 dir. Demo data lives in a new folder under `%TEMP%` that the script removes
