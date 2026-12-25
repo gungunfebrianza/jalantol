@@ -1,7 +1,7 @@
 "use strict";
 const el = id => document.getElementById(id);
 const invoke = window.__TAURI__.core.invoke;
-let busy = false, watching = null;
+let busy = false, watching = null, hasResult = false;
 async function task(text, run) {
   if (busy) return;
   busy = true;
@@ -37,6 +37,7 @@ function ready() {
   el("saveKey").disabled = busy || !el("host").value.trim() || !el("key").value;
 }
 function show(title, result) {
+  hasResult = true;
   el("result").hidden = false;
   el("resultTitle").textContent = title;
   el("output").textContent = [result.out, result.err].filter(t => t && t.trim()).join("\n").trim() || "Nothing to report.";
@@ -96,7 +97,8 @@ async function refresh() {
   const state = await invoke("sync_status");
   if (!state.available) throw Error("Place the Jalantol agent executable next to the desktop app.");
   el("locked").hidden = !state.locked;
-  el("setup").hidden = el("result").hidden = state.locked;
+  el("setup").hidden = state.locked;
+  el("result").hidden = state.locked || !hasResult;
   if (state.locked) { el("status").textContent = "Locked"; return; }
   if (state.running) watch();
   else if (state.last && !shown) { shown = true; report(state.last, !!state.last.dry); }
@@ -116,7 +118,14 @@ async function refresh() {
   if (el("status").textContent.startsWith("Checking")) el("status").textContent = "Ready";
 }
 async function scheduleState() {
-  if (!el("host").value.trim() || !el("folder").value) return;
+  el("hourly").checked = false;
+  if (el("viewLog")) el("viewLog").hidden = true;
+  committed = snapshot();
+  const defaultHint = "Runs while you are signed in, even with Jalantol closed. Needs the key saved above.";
+  if (!el("host").value.trim() || !el("folder").value) {
+    el("scheduleState").textContent = defaultHint;
+    return;
+  }
   try {
     const text = await invoke("sync_schedule", { options: options(), action: "status" });
     el("hourly").checked = true;
@@ -127,6 +136,7 @@ async function scheduleState() {
   } catch {
     el("hourly").checked = false;
     if (el("viewLog")) el("viewLog").hidden = true;
+    el("scheduleState").textContent = defaultHint;
   }
 }
 el("choose").onclick = () => task("", async () => {
@@ -134,6 +144,7 @@ el("choose").onclick = () => task("", async () => {
   if (path) {
     el("folder").value = path;
     if (el("trashList")) el("trashList").replaceChildren();
+    await scheduleState();
   }
 });
 el("saveKey").onclick = () => task("Checking the key with the share…", async () => {
@@ -141,7 +152,10 @@ el("saveKey").onclick = () => task("Checking the key with the share…", async (
   el("key").value = "";
   el("keyState").textContent = said;
 });
-el("host").addEventListener("change", () => keyState().catch(() => {}));
+el("host").addEventListener("change", () => {
+  keyState().catch(() => {});
+  scheduleState().catch(() => {});
+});
 // The run reports its result through `watch`, also after leaving the page.
 async function sync(dry) {
   watch();

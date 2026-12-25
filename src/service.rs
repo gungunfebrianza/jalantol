@@ -144,21 +144,55 @@ pub(crate) fn fragile_warning(exe: &Path, what: &str) -> String {
     )
 }
 
+/// Reads one systemd `ExecStart=` word (quoted or unquoted), unescaping
+/// `\`, `"`, `%%`, and `$$`, and returns `(word, remainder)`.
+fn next_systemd_word(text: &str) -> Option<(String, &str)> {
+    let s = text.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = s.chars();
+    let quoted = s.starts_with('"');
+    if quoted {
+        chars.next();
+    }
+    let mut escaped = false;
+    for c in chars.by_ref() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if (quoted && c == '"') || (!quoted && c.is_ascii_whitespace()) {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    if escaped {
+        out.push('\\');
+    }
+    Some((out.replace("%%", "%").replace("$$", "$"), chars.as_str()))
+}
+
+/// Parses a Linux share unit's `ExecStart=<exe> serve <folder> <flags...>` line.
+/// Returns `None` for non-share units (such as scheduled `jalantol sync` units),
+/// even if a synced folder path contains `" serve "`.
+fn parse_serve_unit(unit: &str) -> Option<(String, Vec<&str>)> {
+    let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+    let (_, rest) = next_systemd_word(line)?;
+    let (cmd, rest) = next_systemd_word(rest)?;
+    if cmd != "serve" {
+        return None;
+    }
+    let (folder, tail) = next_systemd_word(rest)?;
+    Some((folder, tail.split_whitespace().collect()))
+}
+
 /// The folder shared by an installed unit, read back from its `ExecStart=`.
 fn shared_folder(unit: &str) -> Option<String> {
-    let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
-    let rest = line.split_once(" serve ")?.1;
-    let folder = match rest.strip_prefix('"') {
-        Some(quoted) => quoted.split_once("\" ")?.0.to_owned(),
-        None => rest.split(' ').next()?.to_owned(),
-    };
-    Some(
-        folder
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .replace("%%", "%")
-            .replace("$$", "$"),
-    )
+    parse_serve_unit(unit).map(|(folder, _)| folder)
 }
 
 fn new_key() -> Result<String> {
@@ -339,19 +373,25 @@ impl Drop for WindowsStopEvent {
     }
 }
 
+fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
+    let out = crate::devices::tailscale()
+        .args(["ip", "-4"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).ok()?.trim().parse().ok())
+        .flatten()
+}
+
 /// Probes whether the share is actually accepting TCP connections right now.
 /// Returns `None` when the share uses `--tailscale` and no Tailscale IPv4 is available.
 fn probe_listening(bind: Option<std::net::Ipv4Addr>, port: u16) -> Option<(String, bool)> {
-    let ip = bind.or_else(|| {
-        let out = crate::devices::tailscale()
-            .args(["ip", "-4"])
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8(out.stdout).ok()?.trim().parse().ok())
-            .flatten()
-    })?;
+    let ip = bind.or_else(tailscale_ipv4)?;
+    probe_addr(ip, port)
+}
+
+fn probe_addr(ip: std::net::Ipv4Addr, port: u16) -> Option<(String, bool)> {
     let addr = std::net::SocketAddrV4::new(ip, port);
     let ok = std::net::TcpStream::connect_timeout(
         &std::net::SocketAddr::V4(addr),
@@ -371,37 +411,8 @@ fn last_log_error(log: &Path) -> Option<String> {
         .map(|l| l.chars().take(200).collect())
 }
 
-/// Extracts the arguments after the (possibly quoted) folder path in `ExecStart=`.
-fn unit_flags(unit: &str) -> Vec<&str> {
-    let Some(line) = unit.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
-        return vec![];
-    };
-    let Some((_, rest)) = line.split_once(" serve ") else {
-        return vec![];
-    };
-    let tail = if let Some(quoted) = rest.strip_prefix('"') {
-        let mut chars = quoted.chars();
-        let mut escaped = false;
-        for c in chars.by_ref() {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                break;
-            }
-        }
-        chars.as_str()
-    } else {
-        rest.split_once(' ').map_or("", |(_, after)| after)
-    };
-    tail.split_whitespace().collect()
-}
-
-/// Parses `--port` and `--bind` from a Linux systemd unit's `ExecStart=` line,
-/// skipping past the (possibly quoted) shared folder path first.
-fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
-    let words = unit_flags(unit);
+/// Parses `--port` and `--bind` from a Linux systemd share unit's `ExecStart=` flags.
+fn flags_endpoint(words: &[&str]) -> (Option<std::net::Ipv4Addr>, u16) {
     let bind = words
         .windows(2)
         .find_map(|w| (w[0] == "--bind").then(|| w[1].parse().ok()).flatten());
@@ -410,6 +421,15 @@ fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
         .find_map(|w| (w[0] == "--port").then(|| w[1].parse().ok()).flatten())
         .unwrap_or(7433);
     (bind, port)
+}
+
+/// Parses `--port` and `--bind` from a Linux systemd unit's `ExecStart=` line,
+/// skipping past the (possibly quoted) shared folder path first.
+fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+    match parse_serve_unit(unit) {
+        Some((_, words)) => flags_endpoint(&words),
+        None => (None, 7433),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -425,6 +445,16 @@ struct ServiceEntry {
 pub fn list(json_out: bool) -> Result<()> {
     supported()?;
     let mut entries = Vec::new();
+    // Resolve local Tailscale IPv4 at most once across all installed services.
+    let mut cached_ts: Option<Option<std::net::Ipv4Addr>> = None;
+    let mut is_listening = |bind: Option<std::net::Ipv4Addr>, port: u16| -> bool {
+        let ip = match bind {
+            Some(ip) => Some(ip),
+            None => *cached_ts.get_or_insert_with(tailscale_ipv4),
+        };
+        ip.and_then(|ip| probe_addr(ip, port))
+            .is_some_and(|(_, ok)| ok)
+    };
     if cfg!(target_os = "linux") {
         if let Some(dir) = dirs::config_dir().map(|d| d.join("systemd/user"))
             && let Ok(read) = fs::read_dir(dir)
@@ -440,15 +470,12 @@ pub fn list(json_out: bool) -> Result<()> {
                 let Ok(unit) = fs::read_to_string(entry.path()) else {
                     continue;
                 };
-                if !unit.contains(" serve ") {
-                    continue;
-                }
-                let Some(folder) = shared_folder(&unit) else {
+                let Some((folder, words)) = parse_serve_unit(&unit) else {
                     continue;
                 };
-                let (bind, port) = unit_endpoint(&unit);
-                let write = unit_flags(&unit).contains(&"--write");
-                let listening = probe_listening(bind, port).is_some_and(|(_, ok)| ok);
+                let (bind, port) = flags_endpoint(&words);
+                let write = words.contains(&"--write");
+                let listening = is_listening(bind, port);
                 entries.push(ServiceEntry {
                     name: name.to_owned(),
                     folder,
@@ -475,7 +502,7 @@ pub fn list(json_out: bool) -> Result<()> {
             let Ok(about) = serde_json::from_slice::<About>(&bytes) else {
                 continue;
             };
-            let listening = probe_listening(about.bind, about.port).is_some_and(|(_, ok)| ok);
+            let listening = is_listening(about.bind, about.port);
             entries.push(ServiceEntry {
                 name: name.to_owned(),
                 folder: about.folder.display().to_string(),
@@ -1200,5 +1227,19 @@ mod tests {
             unit_endpoint("ExecStart=/usr/local/bin/jalantol serve /a --tailscale"),
             (None, 7433)
         );
+        // A scheduled sync unit whose folder contains " serve " is NOT a share service.
+        assert!(
+            parse_serve_unit(
+                "ExecStart=/usr/local/bin/jalantol sync spark \"/home/me/my serve folder\" --quiet"
+            )
+            .is_none()
+        );
+        // Escaped quotes inside a quoted share folder path survive intact.
+        let (folder, flags) = parse_serve_unit(
+            "ExecStart=\"/opt/my tools/jalantol\" serve \"/home/me/a \\\"quoted\\\" dir\" --port 7435 --write",
+        )
+        .unwrap();
+        assert_eq!(folder, "/home/me/a \"quoted\" dir");
+        assert_eq!(flags, ["--port", "7435", "--write"]);
     }
 }

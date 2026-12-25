@@ -265,8 +265,11 @@ const { createInterface } = require("node:readline");
           keySaved=true; return "Saved the key for 100.64.0.10:7433 in the macOS Keychain (fingerprint 0123456789ab).";
         case "sync_schedule":
           assert(!locked);
+          if(args.action==="status"){
+            if(!scheduled||args.options.host!==syncOptions.host||args.options.folder!==syncOptions.folder)throw Error("No scheduled sync");
+            return "org.jalantol.sync\nLast sync: ok at 10:00";
+          }
           assert.deepEqual(args.options,syncOptions);
-          if(args.action==="status"){ if(!scheduled)throw Error("No scheduled sync"); return "org.jalantol.sync\nLast sync: ok at 10:00"; }
           scheduled=args.action==="on";
           return scheduled?"Scheduled org.jalantol.sync: every 60 min, first run now.\nIt runs while you are logged in.":"Removed.";
         case "sync_log":
@@ -445,6 +448,7 @@ const { createInterface } = require("node:readline");
     // page, a conflict settled with "Keep mine", the hourly schedule, the lock.
     await desktop.goto("http://desktop.test/sync.html");
     await desktop.waitForSelector("#setup:not([hidden])");
+    assert(await desktop.locator("#result").isHidden());
     assert(await desktop.locator("#run").isDisabled());
     await desktop.fill("#host", "100.64.0.10");
     await desktop.dispatchEvent("#host", "change");
@@ -484,6 +488,15 @@ const { createInterface } = require("node:readline");
     await desktop.waitForSelector("#trashList li button");
     await desktop.click("#trashList li button");
     await desktop.getByText(/Restored Desain\/logo-lama\.png/).waitFor();
+    // Switching to another host clears the previous target's schedule state.
+    await desktop.fill("#host", "other-host");
+    await desktop.dispatchEvent("#host", "change");
+    await desktop.waitForSelector("#viewLog[hidden]", { state: "attached" });
+    assert(!(await desktop.isChecked("#hourly")));
+    await desktop.fill("#host", "100.64.0.10");
+    await desktop.dispatchEvent("#host", "change");
+    await desktop.waitForSelector("#viewLog:not([hidden])");
+    assert(await desktop.isChecked("#hourly"));
     await desktop.uncheck("#hourly");
     for (let i = 0; i < 50 && scheduled; i++) await desktop.waitForTimeout(100);
     assert(!scheduled);

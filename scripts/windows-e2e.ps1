@@ -47,6 +47,10 @@ try {
   $status = (Jalantol service status --name e2e) | Out-String
   Write-Host $status
   if ($status -notmatch 'State: Running') { throw 'service status does not say Running' }
+  if ($status -notmatch 'Listening: yes \(http://127\.0\.0\.1:7534/\)') { throw 'service status does not confirm Listening: yes' }
+  $listed = (Jalantol service list --json) | ConvertFrom-Json
+  $entry = @($listed) | Where-Object { $_.name -eq 'e2e' } | Select-Object -First 1
+  if (-not $entry -or $entry.port -ne 7534 -or -not $entry.listening) { throw 'service list --json did not report listening e2e service' }
   # The key lives in a private file, never in the task.
   $xml = (schtasks /Query /TN $task /XML) | Out-String
   if ($xml.Contains($key)) { throw 'the access key is in the task' }
@@ -70,6 +74,8 @@ try {
     if (Answers) { Start-Sleep -Seconds 1 } else { $down = $true }
   }
   if (-not $down) { throw 'the share still answers after uninstall' }
+  $after = @((Jalantol service list --json) | ConvertFrom-Json) | Where-Object { $_.name -eq 'e2e' }
+  if ($after) { throw 'service list --json still contains e2e after uninstall' }
   Write-Host 'Windows end-to-end check passed'
 }
 finally {
