@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jalantol · Sync a folder</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="components.css"><link rel="stylesheet" href="setup.css"><link rel="stylesheet" href="share.css"><link rel="stylesheet" href="sync.css"></head>
+<body>
+<header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#096848"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span>
+<nav aria-label="Desktop sections"><a href="setup.html">Drive backup</a><a href="share.html">Share a folder</a><a href="sync.html" aria-current="page">Sync a folder</a></nav>
+<span id="status" role="status">Checking this computer…</span></header>
+<main>
+<aside><span class="eyebrow">FOLDER SYNC</span><h1>One folder,<br>two computers.</h1>
+<p>Keep a folder here the same as a folder another computer shares. Each file is checked with SHA-256 on the way.</p>
+<details open><summary>What two-way sync does</summary><p>An edit on one side replaces the copy the other side did not change. A file on only one side is copied over. A deleted file comes back unless <strong>Sync deletions</strong> is on; then the other side's copy goes to its <code>.jalantol-trash</code> folder for 30 days. When both sides changed a file, both versions stay until you choose one below.</p></details>
+<details><summary>Before the first sync</summary><p>Back up both folders. Run the sync from this computer only, every time: it remembers which versions both sides agreed on. Preview first to see what would happen.</p></details></aside>
+<section>
+<div id="setup">
+<h2><b>1</b> Choose the share</h2>
+<label for="host">Share address</label><input id="host" placeholder="100.64.0.10, or the computer's Tailscale name" autocomplete="off" spellcheck="false">
+<small>The other computer shares its folder with <strong>Share a folder</strong> (allow uploads for two-way sync) or <code>jalantol serve</code>. Add <code>:port</code> if it is not 7433.</small>
+<label for="key">Access key</label><div class="path"><input id="key" type="password" autocomplete="off" placeholder="Only once: it is kept in this computer's credential store"><button id="saveKey">Save key</button></div>
+<small id="keyState" aria-live="polite"></small>
+<h2><b>2</b> Choose a folder here</h2>
+<label for="folder">Folder on this computer</label><div class="path"><input id="folder" readonly placeholder="Choose the folder to sync"><button id="choose">Browse</button></div>
+<h2><b>3</b> Choose how</h2>
+<label class="check"><input type="radio" name="mode" value="two-way" checked>Two-way: both computers edit this folder</label>
+<label class="check"><input type="radio" name="mode" value="get">Copy from the share to here</label>
+<label class="check"><input type="radio" name="mode" value="push">Send from here to the share</label>
+<label class="check" id="deleteRow"><input type="checkbox" id="delete">Sync deletions (moved to the other side's trash)</label>
+<label class="check" id="replaceRow" hidden><input type="checkbox" id="replace">Replace files that differ</label>
+<div class="actions"><button id="preview">Preview</button><button class="primary" id="run">Sync now</button></div>
+<small id="missing" aria-live="polite"></small>
+<label class="check"><input type="checkbox" id="hourly">Sync every hour in the background</label>
+<small id="scheduleState" aria-live="polite">Runs while you are signed in, even with Jalantol closed. Needs the key saved above.</small>
+</div>
+<div id="result" hidden>
+<h2 id="resultTitle"></h2>
+<ul id="conflicts" aria-label="Conflicts"></ul>
+<pre id="output" tabindex="0"></pre>
+</div>
+<div id="locked" hidden>
+<h2>Jalantol is locked</h2>
+<p>Unlock with this computer's sign-in to sync a folder.</p>
+<button class="primary" id="unlock">Unlock</button>
+</div>
+<p id="message" role="alert"></p></section></main>
+<script src="sync.js"></script></body></html>

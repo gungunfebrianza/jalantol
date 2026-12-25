@@ -33,8 +33,8 @@ for _ in $(seq 30); do
     sleep 1
 done
 
-echo "== serve keeps the Mac awake"
-pgrep -f "caffeinate -i -w $serve" >/dev/null
+echo "== serve keeps the Mac awake (always on AC power, while in use on battery)"
+pgrep -f "caffeinate -s -w $serve" >/dev/null
 
 echo "== key save"
 printf '%s\n' "$key" | "$exe" key save "$host" | tee "$work/saved"

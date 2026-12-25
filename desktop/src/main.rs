@@ -453,6 +453,10 @@ struct ShareOptions {
     /// Keep the same access key across restarts, for scheduled syncs.
     #[serde(default)]
     keep: bool,
+    /// Share the folder again when the app starts (with a kept key only):
+    /// with "Launch at sign-in", the desktop's way to keep a share running.
+    #[serde(default)]
+    resume: bool,
 }
 /// The credential-store entry for a folder's kept share key.
 fn kept_entry(folder: &Path) -> Result<keyring::Entry> {
@@ -1210,6 +1214,7 @@ async fn pick(app: tauri::AppHandle, client: bool, purpose: Option<String>) -> O
     let mut dialog = app.dialog().file();
     if let Some(title) = match purpose.as_deref() {
         Some("share") => Some("Choose the folder to share"),
+        Some("sync") => Some("Choose the folder to sync"),
         Some("source") => Some("Choose the folder to back up"),
         Some("restore") => Some("Choose where restored files go"),
         Some("kit") => Some("Choose a recovery kit (.jtkit)"),
@@ -1746,6 +1751,251 @@ async fn stop_share(state: tauri::State<'_, Shared>) -> Result<()> {
         .await
         .map_err(error)
 }
+/// The share to start again when the app starts, if the person asked for it.
+fn resumed_share() -> Option<ShareOptions> {
+    let options: ShareOptions =
+        serde_json::from_slice(&std::fs::read(share_settings().ok()?).ok()?).ok()?;
+    (options.resume && options.keep).then_some(options)
+}
+
+/// Starts the remembered share in the background. The app starts locked, so
+/// the key stays hidden until someone unlocks it with this computer's sign-in.
+fn resume_share(shared: Shared) {
+    let Some(options) = resumed_share() else {
+        return;
+    };
+    let log = {
+        let mut s = shared.lock().unwrap();
+        s.locked = true;
+        s.share_starting = true;
+        s.log.clone()
+    };
+    thread::spawn(move || {
+        let folder = options.folder.display().to_string();
+        let result = start_sharing(options, &log);
+        let mut s = shared.lock().unwrap();
+        s.share_starting = false;
+        match result {
+            Ok(sharing) if !s.quitting => {
+                s.share = Some(sharing);
+                if s.idle_seconds == 0 {
+                    s.idle_seconds = SHARE_IDLE_SECONDS;
+                }
+                record(&log, &format!("share: shared {folder} again at startup"));
+            }
+            Ok(_) => {}
+            Err(e) => s.share_notice = format!("Could not share {folder} again: {e}"),
+        }
+    });
+}
+
+/// A sync the sync page runs: `jalantol sync HOST FOLDER …`, remembered for
+/// next time.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+struct SyncOptions {
+    host: String,
+    folder: PathBuf,
+    /// "two-way", "get" (copy from the share) or "push" (send to it).
+    mode: String,
+    /// Two-way: deletions go to the other side's trash.
+    #[serde(default)]
+    delete: bool,
+    /// One-way: replace files that differ.
+    #[serde(default)]
+    replace: bool,
+}
+impl SyncOptions {
+    /// The share as `jalantol` takes it: a Tailscale name or address, and an
+    /// optional port. Nothing that could read as an option or a path.
+    fn host(&self) -> Result<String> {
+        let host = self.host.trim();
+        let (name, port) = match host.rsplit_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        };
+        let name_ok = !name.is_empty()
+            && name.len() <= 253
+            && name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
+        let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0));
+        if !(name_ok && port_ok) {
+            return Err(
+                "Enter the share's Tailscale name or 100.x address, with :port if it is not 7433."
+                    .into(),
+            );
+        }
+        Ok(host.to_owned())
+    }
+    fn args(&self) -> Result<Vec<std::ffi::OsString>> {
+        if !self.folder.is_absolute() {
+            return Err("Choose a local folder.".into());
+        }
+        if self.mode == "push" && !self.folder.is_dir() {
+            return Err("Choose an existing folder to send.".into());
+        }
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "sync".into(),
+            self.host()?.into(),
+            self.folder.clone().into(),
+        ];
+        match self.mode.as_str() {
+            "two-way" => {
+                args.push("--two-way".into());
+                if self.delete {
+                    args.push("--delete".into());
+                }
+            }
+            "get" | "push" => {
+                if self.mode == "push" {
+                    args.push("--push".into());
+                }
+                if self.replace {
+                    args.push("--replace".into());
+                }
+            }
+            _ => return Err("Choose how to sync.".into()),
+        }
+        // A changed folder that looks like ransomware is not spread.
+        if self.mode == "two-way" || self.replace {
+            args.push("--max-change=30".into());
+        }
+        Ok(args)
+    }
+}
+fn sync_settings() -> Result<PathBuf> {
+    Ok(base()?.join("sync.json"))
+}
+/// The paths a two-way run left in conflict, from its `CONFLICT  path  (…)` lines.
+fn conflicts(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("CONFLICT  "))
+        .filter(|rest| rest.ends_with("(both versions kept)"))
+        .filter_map(|rest| rest.rsplit_once("  (").map(|(path, _)| path.to_owned()))
+        .collect()
+}
+#[tauri::command]
+fn sync_status(state: tauri::State<Shared>) -> Value {
+    let locked = state.lock().unwrap().lock_now();
+    let saved: Option<SyncOptions> = sync_settings()
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    json!({"saved": if locked { None } else { saved }, "locked": locked, "available": executable().is_ok()})
+}
+/// Runs one sync, or its plan with `dry`. `keep` ("local" or "remote") with
+/// `path` settles that conflict with one side's version.
+#[tauri::command]
+async fn run_sync(
+    state: tauri::State<'_, Shared>,
+    options: SyncOptions,
+    dry: bool,
+    keep: Option<String>,
+    path: Option<String>,
+) -> Result<Value> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if shared.lock().unwrap().lock_now() {
+            return Err("Jalantol is locked. Unlock it to sync.".into());
+        }
+        let mut cmd = executable()?;
+        cmd.args(options.args()?);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        match (keep.as_deref(), path) {
+            (None, None) => {}
+            (Some(side @ ("local" | "remote")), Some(path))
+                if options.mode == "two-way" && !path.is_empty() && !path.starts_with('-') =>
+            {
+                cmd.arg(format!("--keep-{side}")).arg(path);
+            }
+            _ => return Err("Choose a version to keep.".into()),
+        }
+        let _busy = claim(&shared, "sync", false)?;
+        let result = run_capture(&shared, cmd, None, Duration::from_secs(12 * 3600))?;
+        if let Ok(path) = sync_settings() {
+            let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
+        }
+        Ok(
+            json!({"ok": result.ok, "out": result.out, "err": result.err,
+            "conflicts": conflicts(&result.out)}),
+        )
+    })
+    .await
+    .map_err(error)?
+}
+/// Checks a share's key against it and keeps it in this computer's
+/// credential store, for this page and for scheduled syncs.
+#[tauri::command]
+async fn save_sync_key(
+    state: tauri::State<'_, Shared>,
+    host: String,
+    key: String,
+) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = SyncOptions {
+            host,
+            folder: PathBuf::new(),
+            mode: String::new(),
+            delete: false,
+            replace: false,
+        };
+        let host = options.host()?;
+        let key = key.trim().to_owned();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return Err("Paste the access key the share shows.".into());
+        }
+        let mut cmd = executable()?;
+        cmd.args(["key", "save", &host]);
+        let _busy = claim(&shared, "key check", false)?;
+        let result = run_capture(&shared, cmd, Some(key), Duration::from_secs(60))?;
+        if !result.ok {
+            return Err(result.failure("The key could not be checked or saved."));
+        }
+        Ok(result.out.lines().next().unwrap_or("Key saved.").to_owned())
+    })
+    .await
+    .map_err(error)?
+}
+/// Turns the hourly background sync of these options on or off, or reads
+/// its state (`action` "on", "off" or "status").
+#[tauri::command]
+async fn sync_schedule(
+    state: tauri::State<'_, Shared>,
+    options: SyncOptions,
+    action: String,
+) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = executable()?;
+        // The scheduled run adds its own logging and time limit.
+        cmd.args(options.args()?);
+        match action.as_str() {
+            "on" => cmd.args(["--schedule", "1h"]),
+            "off" => cmd.arg("--unschedule"),
+            "status" => cmd.arg("--schedule-status"),
+            _ => return Err("Unknown schedule action.".into()),
+        };
+        let _busy = claim(&shared, "schedule", false)?;
+        let result = run_capture(&shared, cmd, None, Duration::from_secs(60))?;
+        if !result.ok {
+            return Err(result.failure("The schedule could not be changed."));
+        }
+        if let Ok(path) = sync_settings() {
+            let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
+        }
+        Ok(result.out.trim().to_owned())
+    })
+    .await
+    .map_err(error)?
+}
+
 /// Opens the running share in the default browser. Only that address, never
 /// one from the page.
 #[tauri::command]
@@ -1953,7 +2203,11 @@ fn main() {
             share_status,
             start_share,
             stop_share,
-            open_share
+            open_share,
+            sync_status,
+            run_sync,
+            save_sync_key,
+            sync_schedule
         ])
         .setup(move |app| {
             // A login item keeps the path the app had when it was turned on,
@@ -1963,6 +2217,8 @@ fn main() {
             if cfg!(not(debug_assertions)) && app.autolaunch().is_enabled().unwrap_or(false) {
                 let _ = app.autolaunch().enable();
             }
+            // "Share this folder again when Jalantol starts".
+            resume_share(app.state::<Shared>().inner().clone());
             let show_item = MenuItem::with_id(app, "show", "Open Jalantol", true, None::<&str>)?;
             let progress =
                 MenuItem::with_id(app, "progress", "Checking connection…", false, None::<&str>)?;
@@ -2118,6 +2374,68 @@ mod tests {
         assert_eq!(lines[4], "last");
     }
     #[test]
+    fn sync_options_become_safe_arguments() {
+        // Any existing absolute folder.
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        let options = |host: &str, mode: &str, delete: bool, replace: bool| SyncOptions {
+            host: host.into(),
+            folder: folder.clone(),
+            mode: mode.into(),
+            delete,
+            replace,
+        };
+        let words = |o: SyncOptions| -> Vec<String> {
+            o.args()
+                .unwrap()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let path = folder.to_string_lossy().into_owned();
+        assert_eq!(
+            words(options("100.64.0.10", "two-way", true, true)),
+            [
+                "sync",
+                "100.64.0.10",
+                &path,
+                "--two-way",
+                "--delete",
+                "--max-change=30"
+            ]
+        );
+        assert_eq!(
+            words(options("kantor-pc:7434", "push", true, false)),
+            ["sync", "kantor-pc:7434", &path, "--push"]
+        );
+        assert_eq!(
+            words(options(" studio ", "get", false, true)),
+            ["sync", "studio", &path, "--replace", "--max-change=30"]
+        );
+        for bad in [
+            "",
+            "-x",
+            "--help",
+            "a b",
+            "host:0",
+            "host:99999",
+            "../etc",
+            "h;rm",
+        ] {
+            assert!(options(bad, "get", false, false).args().is_err(), "{bad}");
+        }
+        assert!(options("h", "mirror", false, false).args().is_err());
+        let relative = SyncOptions {
+            folder: "rel".into(),
+            ..options("h", "get", false, false)
+        };
+        assert!(relative.args().is_err());
+    }
+    #[test]
+    fn conflicts_are_read_from_the_sync_output() {
+        let out = "[2026-12-25 10:00:00] Sync started\nGET  a.txt\nCONFLICT  notes/plan  (2).md  (both versions kept)\nCONFLICT  Foto.jpg  (name differs only by case or Unicode form)\nSync: 0 sent, 1 received, 2 conflicts\n";
+        assert_eq!(conflicts(out), ["notes/plan  (2).md"]);
+    }
+    #[test]
     fn reads_the_share_banner() {
         let mut banner = Banner::default();
         for line in [
@@ -2150,6 +2468,7 @@ mod tests {
             write: false,
             tailscale: false,
             keep: false,
+            resume: false,
         };
         assert!(share(base.join("src")).check().is_ok());
         assert!(share(PathBuf::from("src")).check().is_err(), "relative");
@@ -2205,6 +2524,7 @@ mod tests {
             write: false,
             tailscale: false,
             keep: true,
+            resume: false,
         };
         let started = start_sharing_with(
             || panic!("a kept share must not start on another port"),
@@ -2234,6 +2554,7 @@ mod tests {
             write: false,
             tailscale: false,
             keep: false,
+            resume: false,
         };
         let sharing = start_sharing_with(|| Ok(Command::new(&agent)), options, &log)
             .unwrap_or_else(|e| panic!("{e}: {:?}", log.lock().unwrap()));

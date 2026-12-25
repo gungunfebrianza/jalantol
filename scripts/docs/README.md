@@ -11,7 +11,7 @@ install and two-way sync scripts run on a Mac.
 | `drive-backup-shots.cjs` | Google Drive backup and restore after a lost laptop | Dashboard fixture, then the release CLI for keys, kits and `restore-kit` |
 | `spark-share-shots.cjs` | Always-on DGX Spark share | A release build serving a demo share on `127.0.0.1:7533`, `sync --every`, the scheduled-sync script, `key save` and `--schedule` |
 | `mac-install-shots.cjs` | Installing Jalantol on a Mac | The macOS release archive in a throwaway home folder (`shasum`, `xattr`, PATH, `--help`), a demo share on `127.0.0.1:7533` with its browser page, and the desktop pages of a git tag with a stubbed app |
-| `two-way-sync-shots.cjs` | Two-way sync between a Mac and Windows | The macOS release binary serving a demo share on `127.0.0.1:7533` with `--write`, then `sync --two-way` from a throwaway home: dry run, edits on both sides, a deleted file coming back, a conflict and both ways to resolve it, `--max-change` and `--every` |
+| `two-way-sync-shots.cjs` | Two-way sync between a Mac and Windows | The macOS release binary serving a demo share on `127.0.0.1:7533` with `--write`, then `sync --two-way` from a throwaway home: dry run, edits on both sides, a deleted file coming back, a conflict and both ways to resolve it, `--max-change` and `--every`; with a newer `jalantol` as a third argument, also `--delete` with `jalantol trash`, `--keep-local`, and the desktop **Sync a folder** page with a stubbed app |
 | `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, then `restore-drive --timeline`, `--compare` and a restore |
 
 ## The main README
@@ -59,7 +59,7 @@ node scripts/docs/mac-install-shots.cjs Jalantol-0.8.2-macos-arm64.tar.gz <out d
 The two-way sync post, with the 0.8.4 archive:
 
 ```sh
-node scripts/docs/two-way-sync-shots.cjs Jalantol-0.8.4-macos-arm64.tar.gz <out dir>
+node scripts/docs/two-way-sync-shots.cjs Jalantol-0.8.4-macos-arm64.tar.gz <out dir> [target/release/jalantol]
 ```
 
 It keys the client with `JALANTOL_TOKEN` instead of `key save` and schedules

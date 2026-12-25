@@ -3,7 +3,7 @@
 <title>Jalantol · Share a folder</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="components.css"><link rel="stylesheet" href="setup.css"><link rel="stylesheet" href="share.css"></head>
 <body>
 <header><span class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#096848"/><path d="M9 31L16 9M31 31L24 9" stroke="white" stroke-width="3"/><path d="M20 10V31" stroke="#ffcb6c" stroke-width="2.5" stroke-dasharray="5 4"/></svg>Jalantol</span>
-<nav aria-label="Desktop sections"><a href="setup.html">Drive backup</a><a href="share.html" aria-current="page">Share a folder</a></nav>
+<nav aria-label="Desktop sections"><a href="setup.html">Drive backup</a><a href="share.html" aria-current="page">Share a folder</a><a href="sync.html">Sync a folder</a></nav>
 <span id="status" role="status">Checking this computer…</span></header>
 <main>
 <aside><span class="eyebrow">FOLDER SHARING</span><h1>Open it<br>anywhere.</h1>
@@ -22,6 +22,8 @@
 <small id="writeHint">Anyone with the key can add files, and replace files through sync, anywhere in this folder. To only receive files, share a dedicated inbox.</small>
 <label class="check"><input type="checkbox" id="keep">Keep the same access key next time</label>
 <small>For devices that sync on a schedule: they keep working after this share restarts. The key is kept in this computer's credential store. Turn it off to retire the key; the next one is new.</small>
+<label class="check"><input type="checkbox" id="resume">Share this folder again when Jalantol starts</label>
+<small id="resumeHint">With <strong>Launch Jalantol when I sign in</strong> (on Drive backup), the share comes back after a restart, with the same key. Jalantol then starts locked, so the key stays hidden until you unlock it.</small>
 <button class="primary" id="start" disabled>Start sharing →</button>
 <small id="missing" aria-live="polite"></small>
 </div>

@@ -185,6 +185,11 @@ pub async fn serve(
             if removed > 0 {
                 eprintln!("Removed {removed} abandoned temporary files");
             }
+            crate::runlog::keep_log_small();
+            // What `sync --two-way --delete` moved here a month ago.
+            let s = sweep.clone();
+            let _ = spawn_blocking(move || files::empty_trash_confined(&s.dir, files::TRASH_DAYS))
+                .await;
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
@@ -327,6 +332,8 @@ async fn guard(State(s): State<Shared>, req: Request, next: Next) -> Result<Resp
             return Err(DENIED);
         }
     }
+    // Someone uses the share: on battery, the computer stays awake a while.
+    crate::awake::touch();
     let mut response = next.run(req).await;
     let h = response.headers_mut();
     // Assets set their own revalidation policy; everything else is private.

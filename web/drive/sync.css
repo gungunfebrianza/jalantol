@@ -1,0 +1,13 @@
+/* Sync page additions to setup.css and share.css. */
+#setup .path+h2,#setup small+h2{margin-top:var(--space-5)}
+#host,#key{font-family:var(--mono)}
+.check input[type=radio]{width:17px;height:17px}
+.check{margin:var(--space-2) 0}
+.actions{display:grid;grid-template-columns:1fr 2fr;gap:var(--space-3);margin-top:var(--space-4)}
+.actions button:not(.primary){min-height:46px;background:var(--card);border-color:var(--line)}
+#result{margin-top:var(--space-5);padding-top:var(--space-4);border-top:1px solid var(--line)}
+#output{max-height:260px;overflow:auto;margin:var(--space-3) 0 0;padding:var(--space-3);border-radius:var(--radius);background:var(--soft);font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+#conflicts{margin:var(--space-3) 0 0;padding:0;list-style:none}
+#conflicts li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2) 0;border-bottom:1px solid var(--line)}
+#conflicts code{flex:1 1 200px;overflow-wrap:anywhere}
+#conflicts button{background:var(--card);border-color:var(--line)}

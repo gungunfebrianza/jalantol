@@ -1240,6 +1240,57 @@ impl Anchor {
 /// is never listed or synced; empty it when you no longer need what is in it.
 pub const TRASH: &str = ".jalantol-trash";
 
+/// Days a removed file stays in the trash before it is emptied on its own.
+pub const TRASH_DAYS: i64 = 30;
+
+/// True when the trash's day folder `day` (`YYYY-MM-DD`) is at least `days`
+/// old. Other names in the trash are never touched.
+pub fn trash_expired(day: &str, days: i64) -> bool {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .is_ok_and(|d| (chrono::Local::now().date_naive() - d).num_days() >= days)
+}
+
+/// Removes the day folders of `root`'s trash that are `days` old or older
+/// (all of them with 0). Returns how many it removed.
+pub fn empty_trash_ambient(root: &Path, days: i64) -> Result<usize> {
+    let trash = root.join(TRASH);
+    let Ok(entries) = fs::read_dir(&trash) else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type()?;
+        if kind.is_dir() && trash_expired(&name, days) {
+            fs::remove_dir_all(entry.path())?;
+            removed += 1;
+        }
+    }
+    if fs::read_dir(&trash).is_ok_and(|mut e| e.next().is_none()) {
+        let _ = fs::remove_dir(&trash);
+    }
+    Ok(removed)
+}
+
+/// [`empty_trash_ambient`] for a share, through its directory capability.
+pub fn empty_trash_confined(root: &cap_std::fs::Dir, days: i64) -> usize {
+    let Ok(entries) = root.read_dir(TRASH) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir
+            && trash_expired(&name, days)
+            && root.remove_dir_all(format!("{TRASH}/{name}")).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// `TRASH/YYYY-MM-DD/rel` for a file removed today, numbered like
 /// `name (2).ext` when `taken` says that place is already used.
 pub fn trash_rel(rel: &str, taken: impl Fn(&str) -> bool) -> String {

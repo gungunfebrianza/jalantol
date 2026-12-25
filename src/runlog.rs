@@ -16,6 +16,8 @@ const LOG_MAX: u64 = 1 << 20;
 static QUIET: AtomicBool = AtomicBool::new(false);
 static STAMPED: AtomicBool = AtomicBool::new(false);
 static LOGGING: AtomicBool = AtomicBool::new(false);
+/// The file `--log` sends output to, for trimming while a long run goes on.
+static LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// The line that ends every run written to a log, read back by
 /// `--schedule-status` (Task Scheduler only sees the hidden console's result).
@@ -127,6 +129,7 @@ pub fn redirect(path: &Path) -> Result<()> {
         }
     }
     LOGGING.store(true, Ordering::Relaxed);
+    let _ = LOG_PATH.set(path.to_owned());
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -141,6 +144,15 @@ pub fn redirect(path: &Path) -> Result<()> {
 }
 
 /// Keeps the newest half of a log that is larger than `max`, from a line start.
+/// Cuts the `--log` file back to its newest half once it passes 1 MiB, for a
+/// process that runs for months (a share started by a service). The output
+/// handle appends, so writes go on at the new end.
+pub fn keep_log_small() {
+    if let Some(path) = LOG_PATH.get() {
+        let _ = trim(path, LOG_MAX);
+    }
+}
+
 fn trim(path: &Path, max: u64) -> Result<()> {
     let Ok(mut file) = fs::File::open(path) else {
         return Ok(());
@@ -316,5 +328,27 @@ mod tests {
         assert!(kept.len() <= 500, "{}", kept.len());
         assert!(kept.starts_with("line "), "starts at a line: {kept:?}");
         assert!(kept.ends_with("line 199\n"));
+    }
+
+    #[test]
+    fn a_log_trimmed_while_written_goes_on_at_its_end() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("share.log");
+        // As the redirected output of a running share holds it.
+        let mut out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        for i in 0..200 {
+            writeln!(out, "line {i:03}").unwrap();
+        }
+        trim(&log, 1000).unwrap();
+        writeln!(out, "after the trim").unwrap();
+        let kept = fs::read_to_string(&log).unwrap();
+        assert!(kept.len() < 600, "{}", kept.len());
+        assert!(kept.ends_with("line 199\nafter the trim\n"), "{kept:?}");
+        assert!(!kept.contains('\0'), "no gap where the old content was");
     }
 }

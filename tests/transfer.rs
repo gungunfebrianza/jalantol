@@ -1252,10 +1252,11 @@ fn conflicts_are_settled_with_keep_and_exit_with_their_own_code() {
     );
     assert!(out.contains("1 conflict\n"), "{out}");
     assert_eq!(fs::read_to_string(remote.join("docs/b")).unwrap(), "mine");
+    // A path typed from where the command runs, as Tab completion gives it.
     let out = server.run(
         cwd,
         "sync",
-        &["pair", "--two-way", "--keep-remote", "notes"],
+        &["pair", "--two-way", "--keep-remote", "pair/notes"],
         true,
     );
     assert!(
@@ -1374,4 +1375,59 @@ fn received_files_get_the_usual_permissions() {
     server.run(cwd, "sync", &["copy", "--replace"], true);
     assert_eq!(fs::read_to_string(&private).unwrap(), "second");
     assert_eq!(mode(&private), 0o600);
+}
+
+#[test]
+fn the_trash_lists_restores_and_empties() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    fs::create_dir(remote.join("Desain")).unwrap();
+    fs::write(remote.join("Desain/logo.png"), "logo").unwrap();
+    let server = Server::start(remote, true);
+    let args = ["pair", "--two-way", "--delete"];
+    server.run(cwd, "sync", &args, true);
+    fs::remove_file(remote.join("Desain/logo.png")).unwrap();
+    server.run(cwd, "sync", &args, true);
+    let folder = cwd.join("pair");
+    assert!(!folder.join("Desain/logo.png").exists());
+    let trash = |action: &[&str]| {
+        let out = Command::new(BIN)
+            .env("JALANTOL_STATE_DIR", state())
+            .arg("trash")
+            .args(action)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let at = folder.to_str().unwrap();
+    let list = trash(&["list", at]);
+    assert!(
+        list.contains("  Desain/logo.png  (4 B)") && list.contains("1 file in"),
+        "{list}"
+    );
+    let back = trash(&["restore", at, "Desain/logo.png"]);
+    assert!(back.contains("Restored Desain/logo.png"), "{back}");
+    assert_eq!(
+        fs::read_to_string(folder.join("Desain/logo.png")).unwrap(),
+        "logo"
+    );
+    // The restored file goes back to the share on the next sync.
+    server.run(cwd, "sync", &args, true);
+    assert_eq!(
+        fs::read_to_string(remote.join("Desain/logo.png")).unwrap(),
+        "logo"
+    );
+    // A month-old day empties on its own; today's stays until emptied.
+    let old = folder.join(".jalantol-trash/2000-01-01");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("old.txt"), "x").unwrap();
+    fs::remove_file(folder.join("Desain/logo.png")).unwrap();
+    server.run(cwd, "sync", &args, true);
+    assert!(!old.exists());
+    assert_eq!(trashed(remote), ["Desain/logo.png"]);
+    trash(&["empty", remote.to_str().unwrap()]);
+    assert!(!remote.join(".jalantol-trash").exists());
 }

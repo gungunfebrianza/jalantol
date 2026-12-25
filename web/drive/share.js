@@ -16,6 +16,9 @@ async function task(text, run) {
   }
 }
 function ready() {
+  // Coming back after a restart needs the same key, or nobody could connect.
+  el("resume").disabled = busy || !el("keep").checked;
+  if (!el("keep").checked) el("resume").checked = false;
   el("start").disabled = busy || !el("folder").value;
   el("missing").textContent = el("folder").value ? "" : "To continue: choose a folder.";
 }
@@ -68,6 +71,8 @@ async function refresh() {
     el("write").checked = !!state.saved.write;
     el("tailscale").checked = !!state.saved.tailscale;
     el("keep").checked = !!state.saved.keep;
+    el("resume").checked = !!state.saved.resume;
+    ready();
   }
   show(state);
 }
@@ -88,7 +93,7 @@ el("choose").onclick = () => task("", async () => {
   if (path) el("folder").value = path;
 });
 el("start").onclick = () => task("Starting the share…", async () => {
-  const options = { folder: el("folder").value, write: el("write").checked, tailscale: el("tailscale").checked, keep: el("keep").checked };
+  const options = { folder: el("folder").value, write: el("write").checked, tailscale: el("tailscale").checked, keep: el("keep").checked, resume: el("resume").checked };
   await invoke("start_share", { options });
   await refresh();
 });
@@ -101,6 +106,7 @@ el("unlock").onclick = () => task("Waiting for this computer's sign-in…", asyn
   await refresh();
 });
 el("tailscale").onchange = firewall;
+el("keep").onchange = ready;
 // Using this page counts as activity for the dashboard's inactivity lock.
 let pinged = 0;
 for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {

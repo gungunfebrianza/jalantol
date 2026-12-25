@@ -404,8 +404,14 @@ fn folder_cache(root: &Path, dry_run: bool) -> Result<HashCache> {
 
 /// An exclusive lock on a sync folder, held for the life of the process so two
 /// `sync --every` loops cannot interleave writes or state updates. It lives
-/// with the folder's state, outside the folder.
-pub struct SyncLock(#[allow(dead_code)] File);
+/// with the folder's state, outside the folder. Versions up to 0.8.4 lock
+/// `.jalantol-sync.lock` inside the folder instead, so that one is held too
+/// while this runs, and removed when it ends: an older version started on
+/// the same folder meanwhile stops with "already running".
+pub struct SyncLock {
+    _file: File,
+    legacy: Option<(File, PathBuf)>,
+}
 
 impl SyncLock {
     pub fn acquire(folder: &Path, push: bool) -> Result<Self> {
@@ -422,27 +428,31 @@ impl SyncLock {
                 .truncate(false)
                 .open(path)
         };
-        let file = open(&crate::state::create(&root)?.join("sync.lock"))?;
-        fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+        let running = || {
             anyhow!(
                 "another Jalantol sync is already running for {}",
                 folder.display()
             )
-        })?;
-        // Versions up to 0.8.4 locked a file inside the folder. Remove it,
-        // unless such a version is running a sync of this folder right now.
-        let legacy = root.join(LOCK_FILE);
-        if legacy.exists() {
-            let old = open(&legacy)?;
-            ensure!(
-                fs2::FileExt::try_lock_exclusive(&old).is_ok(),
-                "another Jalantol sync is already running for {}",
-                folder.display()
-            );
-            drop(old);
-            let _ = fs::remove_file(&legacy);
+        };
+        let file = open(&crate::state::create(&root)?.join("sync.lock"))?;
+        fs2::FileExt::try_lock_exclusive(&file).map_err(|_| running())?;
+        let path = root.join(LOCK_FILE);
+        let legacy = open(&path)?;
+        fs2::FileExt::try_lock_exclusive(&legacy).map_err(|_| running())?;
+        Ok(Self {
+            _file: file,
+            legacy: Some((legacy, path)),
+        })
+    }
+}
+
+impl Drop for SyncLock {
+    fn drop(&mut self) {
+        // Removed while still locked, so no older version can take it between.
+        if let Some((file, path)) = self.legacy.take() {
+            let _ = fs::remove_file(&path);
+            drop(file);
         }
-        Ok(Self(file))
     }
 }
 
@@ -1346,11 +1356,11 @@ impl Peer {
             hash: String,
             baseline: String,
         }
-        if options.delete && !dry {
-            ensure!(
-                self.features().trash,
-                "the host is older than this version: upgrade Jalantol there to sync deletions with --delete"
-            );
+        if options.delete && !self.features().trash {
+            let why = "the host is older than this version: upgrade Jalantol there to sync deletions with --delete";
+            // A dry run still shows the plan, and says the real run would stop.
+            ensure!(dry, "{why}");
+            eprintln!("Note: {why}. The deletions below would not run.");
         }
         let (state, previous) = self.history(root, &remote, dry)?;
         let (local, local_sizes) = hashes(local)?;
@@ -1539,6 +1549,10 @@ impl Peer {
                 .unwrap_or_else(PoisonError::into_inner);
             if next != previous || !state.exists() {
                 save(&next)?;
+            }
+            if options.delete {
+                // Files this computer's trash has held for a month go for good.
+                let _ = files::empty_trash_ambient(root, files::TRASH_DAYS);
             }
         }
         let mut summary = if dry {

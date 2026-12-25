@@ -1,3 +1,4 @@
+mod awake;
 mod child;
 mod client;
 mod devices;
@@ -11,6 +12,7 @@ mod schedule;
 mod server;
 mod service;
 mod state;
+mod trash;
 #[cfg(feature = "tray")]
 mod tray;
 
@@ -47,6 +49,10 @@ enum Action {
     Key(KeyAction),
     /// List the syncs scheduled on this computer with `sync --schedule`.
     Schedules,
+    /// List, restore or empty a folder's trash, which `sync --two-way
+    /// --delete` fills (on this computer or on the share).
+    #[command(subcommand)]
+    Trash(TrashAction),
     /// Run a share on its own with a fixed key: a systemd user service on
     /// Linux, a launchd agent on macOS, a Task Scheduler task on Windows.
     #[command(subcommand)]
@@ -179,6 +185,21 @@ enum KeyAction {
 }
 
 #[derive(Subcommand)]
+enum TrashAction {
+    /// What is in FOLDER's trash, newest day first.
+    List { folder: PathBuf },
+    /// Put PATH back where it was, from the newest day that has it.
+    Restore { folder: PathBuf, path: String },
+    /// Delete what is in the trash for good. Days older than 30 go on their own.
+    Empty {
+        folder: PathBuf,
+        /// Only days at least this old.
+        #[arg(long, value_name = "DAYS")]
+        older_than: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ServiceAction {
     /// Share FOLDER on this machine's Tailscale address from now on: from boot
     /// on Linux, from sign-in on Windows and macOS.
@@ -224,36 +245,6 @@ fn check_ip(ip: Ipv4Addr) -> Result<()> {
         "use a Tailscale address (100.64.0.0/10) or loopback"
     );
     Ok(())
-}
-
-/// Keeps a Mac awake while it shares a folder; the display may still sleep.
-/// `caffeinate -w` watches this process, so it also ends when the process
-/// exits without dropping this (`std::process::exit`, a crash).
-#[cfg(target_os = "macos")]
-struct KeepAwake(Option<std::process::Child>);
-#[cfg(target_os = "macos")]
-impl KeepAwake {
-    fn start() -> Self {
-        use std::process::Stdio;
-        let pid = std::process::id().to_string();
-        let child = child::command("/usr/bin/caffeinate")
-            .args(["-i", "-w", &pid])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
-        Self(child)
-    }
-}
-#[cfg(target_os = "macos")]
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
 }
 
 /// How long a share started without a terminal (a service at boot) waits
@@ -415,6 +406,11 @@ fn run(action: Action) -> Result<()> {
         Action::Devices => devices::show(),
         Action::Key(action) => key_command(action),
         Action::Schedules => list_schedules(),
+        Action::Trash(action) => match action {
+            TrashAction::List { folder } => trash::list(&folder),
+            TrashAction::Restore { folder, path } => trash::restore(&folder, &path),
+            TrashAction::Empty { folder, older_than } => trash::empty(&folder, older_than),
+        },
         Action::Service(action) => match action {
             ServiceAction::Install {
                 folder,
@@ -454,9 +450,8 @@ fn run(action: Action) -> Result<()> {
             let listener = runtime.block_on(tokio::net::TcpListener::bind((ip, port)))?;
             let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (token, fixed) = server_key(key_file.as_deref())?;
-            // A sleeping Mac drops the share. The desktop app holds its own.
-            #[cfg(target_os = "macos")]
-            let _awake = (!desktop_child).then(KeepAwake::start);
+            // A sleeping computer drops the share. The desktop app holds its own.
+            let _awake = (!desktop_child).then(awake::start);
             #[cfg(feature = "tray")]
             if tray {
                 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
@@ -634,22 +629,35 @@ fn run(action: Action) -> Result<()> {
 }
 
 /// `--keep-local` and `--keep-remote` paths as the sync compares them:
-/// relative to the folder, with `/`, and "" for the whole folder (`.`). An
-/// absolute path, such as `~/Proyek/notes.md` after the shell expands it, must
-/// be inside the folder.
+/// relative to the folder, with `/`, and "" for the whole folder (`.`). A
+/// path is read inside the folder first; one that is not there but names a
+/// place inside the folder from here (as Tab completion types it, such as
+/// `Proyek/notes.md`, or `~/Proyek/notes.md` after the shell expands it)
+/// works too.
 fn keep_paths(folder: &std::path::Path, paths: Vec<String>) -> Result<Vec<String>> {
     let root = std::path::absolute(folder)?;
     let root = root.canonicalize().unwrap_or(root);
+    let inside = |at: &std::path::Path| -> Option<String> {
+        let at = std::path::absolute(at).ok()?;
+        // A conflicted file exists on at least one side; a folder may only
+        // exist on the share, so its parent decides.
+        let at = at
+            .canonicalize()
+            .ok()
+            .or_else(|| Some(at.parent()?.canonicalize().ok()?.join(at.file_name()?)))?;
+        Some(at.strip_prefix(&root).ok()?.to_string_lossy().into_owned())
+    };
     paths
         .into_iter()
         .map(|path| {
             let given = std::path::Path::new(&path);
             let rel = if given.is_absolute() {
-                let at = given.canonicalize().unwrap_or_else(|_| given.to_owned());
-                at.strip_prefix(&root)
+                inside(given)
                     .with_context(|| format!("{path} is not inside {}", folder.display()))?
-                    .to_string_lossy()
-                    .into_owned()
+            } else if root.join(given).symlink_metadata().is_err()
+                && let Some(rel) = inside(given)
+            {
+                rel
             } else {
                 path.clone()
             };

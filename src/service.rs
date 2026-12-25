@@ -388,11 +388,11 @@ pub fn install(
     println!("Sharing {} as {shown}", folder.display());
     if cfg!(windows) {
         println!(
-            "It starts when you sign in, and again within 5 minutes if it stopped. Keep the PC from sleeping while others use it."
+            "It starts when you sign in, and again within 5 minutes if it stopped. The PC stays awake while it is plugged in, and on battery while the share is in use."
         );
     } else {
         println!(
-            "It starts when you log in, and again after errors; the Mac stays awake while it runs."
+            "It starts when you log in, and again after errors. The Mac stays awake while it is plugged in, and on battery while the share is in use."
         );
     }
     println!("Log: {}", f.log.display());

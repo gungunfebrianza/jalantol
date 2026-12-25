@@ -16,7 +16,8 @@ Jalantol {VERSION} for {PLATFORM}
    notarized by Apple. After the checksum matched, remove the quarantine flag
    from the whole folder (both programs):
      xattr -dr com.apple.quarantine ~/Applications/Jalantol
-4. Share a folder with your Tailscale devices (the Mac stays awake meanwhile):
+4. Share a folder with your Tailscale devices (the Mac stays awake while it
+   is plugged in, and on battery while the share is in use):
      jalantol serve ~/Folder --tailscale
    Keep the terminal open and copy the access key. If jalantol cannot find
    the tailscale CLI, use --bind with the 100.x address the Tailscale menu shows.

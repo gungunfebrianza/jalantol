@@ -3,7 +3,7 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
-## Unreleased
+## 0.8.5
 
 ### Two-way sync you can steer
 
@@ -22,12 +22,20 @@ Release notes for each tagged version. Older releases are described on the
   turning every difference into a conflict. The host now sends an ID made
   from a random ID of that computer and the shared folder, so two computers
   sharing the same path are still told apart.
+- `jalantol trash list|restore|empty FOLDER` looks after the trash, which
+  Finder hides; days older than 30 empty on their own, on the share during
+  its hourly sweep and on the client after a `--delete` run. A dry run
+  against a host too old for `--delete` says so.
+- `--keep-local` and `--keep-remote` take a path as Tab completion types it
+  from the current folder (`Proyek/notes.md`) as well as one inside the
+  synced folder.
 - A restored file says why: `GET  logo.png  (deleted here; deletions are not
   synced without --delete)`.
 - The history, the hash cache and the lock live in Jalantol's data folder
   instead of the synced folder, so a cloud drive or backup no longer copies
   them, and a copied folder does not bring someone else's history. The files
-  of older versions are moved on the first run.
+  of older versions are moved on the first run. While a sync runs it also
+  holds the old in-folder lock, so a 0.8.4 sync of the same folder waits.
 
 ### Clearer sync output
 
@@ -50,7 +58,22 @@ Release notes for each tagged version. Older releases are described on the
   work there too, and the warning about running Jalantol from Downloads names
   the right place for each system.
 - `jalantol serve --key-file FILE` reads a fixed key from a file, and
-  `serve --log FILE` writes its output to a file.
+  `serve --log FILE` writes its output to a file, cut back hourly past 1 MiB
+  so a share that runs for months keeps a small log.
+
+### Desktop app
+
+- A **Sync a folder** page: a share's address and key (checked, then kept in
+  the credential store), a folder, and two-way, copy or send. **Preview**,
+  **Sync now**, **Sync deletions**, **Keep mine** / **Keep theirs** for each
+  conflict, and **Sync every hour in the background**.
+- **Share this folder again when Jalantol starts**, with a kept key: with
+  *Launch at sign-in*, a share comes back after a restart. The app then
+  starts locked, so the key stays hidden until someone unlocks it.
+- A new setup suggests this computer's name as the device name (for example
+  `budis-macbook-air`) instead of `mac`, `windows` or `linux`, so two
+  computers of the same kind do not start with the same name. Existing
+  setups keep theirs.
 
 ### A better Mac release
 
@@ -92,15 +115,10 @@ Release notes for each tagged version. Older releases are described on the
   starts them with only `/usr/bin:/bin:/usr/sbin:/sbin` on PATH. Jalantol now
   also looks in `/usr/local/bin`, `/opt/homebrew/bin` and inside
   `Tailscale.app`.
-- `jalantol serve` keeps the Mac awake while it shares (`caffeinate -i`), as
-  the desktop app already did; the display may still sleep.
-
-### Desktop app
-
-- A new setup suggests this computer's name as the device name (for example
-  `budis-macbook-air`) instead of `mac`, `windows` or `linux`, so two
-  computers of the same kind do not start with the same name. Existing
-  setups keep theirs.
+- `jalantol serve` keeps the computer awake on macOS and Windows: the whole
+  time while it is plugged in, so other devices can reach it, and on battery
+  only while someone uses the share and for 5 minutes after, so a share left
+  running does not drain a laptop. The display may still sleep.
 
 ## 0.8.4
 

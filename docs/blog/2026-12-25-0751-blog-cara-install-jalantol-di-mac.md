@@ -64,7 +64,7 @@ Di dalam arsip Mac ada **dua program**:
 
 ## 2. Yang perlu disiapkan
 
-- **Mac dengan chip Apple** (M1, M2, M3, M4, dan seterusnya). Rilis Mac sampai 0.8.4 hanya untuk Apple silicon (`macos-arm64`). Cara memeriksanya ada di Langkah 1. 🆕 Rilis sesudah 0.8.4 memakai satu arsip `macos-universal` untuk Apple silicon maupun Intel.
+- **Mac dengan chip Apple** (M1, M2, M3, M4, dan seterusnya). Rilis Mac sampai 0.8.4 hanya untuk Apple silicon (`macos-arm64`). Cara memeriksanya ada di Langkah 1. 🆕 Rilis 0.8.5 memakai satu arsip `macos-universal` untuk Apple silicon maupun Intel.
 - **Sekitar 30 MB ruang disk.** Arsipnya 11 MB.
 - **Koneksi internet** untuk mengunduh.
 - **Untuk akses dari perangkat lain:** akun [Tailscale](https://tailscale.com/) (gratis), di Mac dan di perangkat yang akan mengakses.
@@ -72,7 +72,7 @@ Di dalam arsip Mac ada **dua program**:
 
 Tidak perlu Homebrew, Xcode, atau hak administrator untuk instalasinya. Jalantol berjalan sebagai user biasa.
 
-> 🖥️ **Mac Intel?** Sampai 0.8.4 belum ada build rilis untuk Mac Intel. Kamu masih bisa membangunnya dari source dengan Rust, lihat bagian *Build from source* di [README](../../README.md#get-jalantol). 🆕 Rilis sesudah 0.8.4 memakai satu arsip **`macos-universal`** yang berjalan di Mac Intel maupun Apple silicon. Langkahnya sama, ganti saja `macos-arm64` dengan `macos-universal` di nama file.
+> 🖥️ **Mac Intel?** Sampai 0.8.4 belum ada build rilis untuk Mac Intel. Kamu masih bisa membangunnya dari source dengan Rust, lihat bagian *Build from source* di [README](../../README.md#get-jalantol). 🆕 Rilis 0.8.5 memakai satu arsip **`macos-universal`** yang berjalan di Mac Intel maupun Apple silicon. Langkahnya sama, ganti saja `macos-arm64` dengan `macos-universal` di nama file.
 
 ---
 
@@ -111,7 +111,7 @@ sw_vers
 
 ![Terminal Mac: uname -m menampilkan arm64, sw_vers menampilkan versi macOS](images/2026-12-25-install-jalantol-di-mac/01-cek-mac.png)
 
-*`arm64` berarti Apple silicon, dan kamu butuh arsip **macos-arm64**. Kalau yang keluar `x86_64`, itu Mac Intel. 🆕 Sesudah 0.8.4, arsip `macos-universal` cocok untuk keduanya.*
+*`arm64` berarti Apple silicon, dan kamu butuh arsip **macos-arm64**. Kalau yang keluar `x86_64`, itu Mac Intel. 🆕 Mulai 0.8.5, arsip `macos-universal` cocok untuk keduanya.*
 
 ---
 
@@ -186,7 +186,7 @@ Cara klik juga boleh: klik dua kali file `.tar.gz` di Finder, dan Archive Utilit
 
 Arsip `.tar.gz` menyimpan izin eksekusi, jadi **tidak perlu `chmod +x`**.
 
-> 🆕 **Rilis sesudah 0.8.4** berisi `Jalantol.app` (aplikasi desktop, dengan `jalantol` di dalamnya) dan file `jalantol` yang merupakan link ke program di dalam app itu. Semua perintah di artikel ini tetap sama, termasuk `xattr -dr` dan PATH, karena keduanya bekerja untuk seluruh folder.
+> 🆕 **Rilis 0.8.5** berisi `Jalantol.app` (aplikasi desktop, dengan `jalantol` di dalamnya) dan file `jalantol` yang merupakan link ke program di dalam app itu. Semua perintah di artikel ini tetap sama, termasuk `xattr -dr` dan PATH, karena keduanya bekerja untuk seluruh folder.
 
 ### 7.2 Kenapa macOS menolak menjalankannya?
 
@@ -350,7 +350,7 @@ Jalantol mencari alamat Tailscale Mac kamu dengan menjalankan perintah `tailscal
 tailscale ip -4
 ```
 
-Kalau keluar alamat yang diawali `100.`, aman. 🆕 Rilis sesudah 0.8.4 juga mencari CLI itu di dalam `Tailscale.app` dan di folder Homebrew, jadi langkah berikut biasanya tidak perlu lagi. Di 0.8.2 dan 0.8.4, kalau keluar `command not found`, buka menu Tailscale di menu bar dan cari opsi untuk memasang CLI (di versi standalone ada di pengaturannya, namanya bisa sedikit berbeda antar-versi). Kalau tidak ketemu, lewati saja: kamu tetap bisa memberi alamatnya langsung dengan `--bind`, lihat di bawah.
+Kalau keluar alamat yang diawali `100.`, aman. 🆕 Rilis 0.8.5 juga mencari CLI itu di dalam `Tailscale.app` dan di folder Homebrew, jadi langkah berikut biasanya tidak perlu lagi. Di 0.8.2 dan 0.8.4, kalau keluar `command not found`, buka menu Tailscale di menu bar dan cari opsi untuk memasang CLI (di versi standalone ada di pengaturannya, namanya bisa sedikit berbeda antar-versi). Kalau tidak ketemu, lewati saja: kamu tetap bisa memberi alamatnya langsung dengan `--bind`, lihat di bawah.
 
 ### 11.2 Jalankan share untuk tailnet
 
@@ -370,7 +370,7 @@ Baris `Open:` sekarang menampilkan alamat Tailscale, misalnya `http://100.64.0.1
 
 ### 11.3 Jangan biarkan Mac tidur
 
-Saat Mac tidur, share ikut berhenti. 🆕 Rilis sesudah 0.8.4 menjaga Mac tetap bangun sendiri selama `serve` berjalan. Di 0.8.2 dan 0.8.4, awali perintahnya dengan `caffeinate -i`, alat bawaan macOS yang mencegah Mac tidur **selama perintah itu berjalan**:
+Saat Mac tidur, share ikut berhenti. 🆕 Rilis 0.8.5 menjaga Mac tetap bangun sendiri selama `serve` berjalan: terus-menerus selama Mac tersambung ke charger, dan saat memakai baterai hanya selama share sedang dipakai, ditambah 5 menit. Di 0.8.2 dan 0.8.4, awali perintahnya dengan `caffeinate -i`, alat bawaan macOS yang mencegah Mac tidur **selama perintah itu berjalan**:
 
 ```bash
 caffeinate -i jalantol serve ~/Berbagi --tailscale
@@ -409,7 +409,7 @@ Secara default `sync` hanya **menambah** file yang belum ada, tidak menimpa, dan
 
   Setelah itu jendela Terminal boleh ditutup.
 
-> 🆕 **Rilis sesudah 0.8.4:** buka saja `Jalantol.app` dengan klik dua kali, seperti aplikasi Mac lainnya. Tidak ada jendela Terminal yang perlu dijaga. Kalau kamu menyeretnya ke Dock, ikonnya tetap di sana.
+> 🆕 **Rilis 0.8.5:** buka saja `Jalantol.app` dengan klik dua kali, seperti aplikasi Mac lainnya. Tidak ada jendela Terminal yang perlu dijaga. Kalau kamu menyeretnya ke Dock, ikonnya tetap di sana.
 
 Kalau yang muncul justru jendela "Not Opened", berarti tanda karantina belum dilepas. Ulangi [Langkah 4](#7-langkah-4-ekstrak-dan-lepaskan-tanda-karantina-gatekeeper) untuk folder `~/Applications/Jalantol`.
 
@@ -434,7 +434,7 @@ Dashboard-nya sama persis dengan di Windows. Lanjutkan dari [panduan Windows bag
 Yang khas Mac:
 
 - **Keychain.** Jalantol menyimpan kunci vault lokalnya di **macOS Keychain**. Saat pertama kali, macOS bisa bertanya apakah `jalantol` boleh memakai Keychain. Masukkan password Mac dan pilih **Always Allow**. Karena build ini belum ditandatangani Apple, pertanyaan itu bisa muncul lagi setelah update.
-- **Izin untuk aksi sensitif.** Membuka kunci dashboard, mengekspor recovery kit, menampilkan recovery code, dan aksi sensitif lainnya meminta jendela izin macOS berjudul **Authorize Jalantol**. Masukkan password akun **administrator** Mac. Kalau dibatalkan, aksinya tidak dijalankan. 🆕 Rilis sesudah 0.8.4 memakai **Touch ID** atau password akunmu sendiri, jadi akun Mac biasa (bukan administrator) juga bisa. Jendelanya juga menyebut aksi yang diminta, misalnya *"jalantol" is trying to export the recovery kit*. Sebagian aksi bisa diminta dari perangkat lain lewat dashboard, jadi baca dulu sebelum menyetujui.
+- **Izin untuk aksi sensitif.** Membuka kunci dashboard, mengekspor recovery kit, menampilkan recovery code, dan aksi sensitif lainnya meminta jendela izin macOS berjudul **Authorize Jalantol**. Masukkan password akun **administrator** Mac. Kalau dibatalkan, aksinya tidak dijalankan. 🆕 Rilis 0.8.5 memakai **Touch ID** atau password akunmu sendiri, jadi akun Mac biasa (bukan administrator) juga bisa. Jendelanya juga menyebut aksi yang diminta, misalnya *"jalantol" is trying to export the recovery kit*. Sebagian aksi bisa diminta dari perangkat lain lewat dashboard, jadi baca dulu sebelum menyetujui.
 - **Menu bar, bukan tray.** Menutup jendela tidak menghentikan backup. Ikon Jalantol ada di **menu bar** di kanan atas layar. Untuk benar-benar berhenti, klik ikon itu → **Quit and stop agent**.
 - **Folder data** ada di `~/Library/Application Support/.jalantol/Drive`. Folder `Library` tersembunyi di Finder. Buka dengan **⌘ Shift G** lalu ketik path-nya.
 
@@ -493,7 +493,7 @@ jalantol sync 100.64.0.11 ~/Salinan --schedule 1h
 jalantol sync 100.64.0.11 ~/Salinan --schedule-status
 ```
 
-> ⚠️ **Kenapa bukan nama seperti `studio-pc`?** Jadwal dijalankan oleh launchd, yang tidak mengenal folder tempat perintah `tailscale` terpasang, padahal nama perangkat dicari lewat perintah itu. Di 0.8.4, sync terjadwal dengan nama perangkat akan gagal setiap kali. 🆕 Rilis sesudah 0.8.4 menemukan `tailscale` sendiri, jadi nama perangkat juga bisa dipakai.
+> ⚠️ **Kenapa bukan nama seperti `studio-pc`?** Jadwal dijalankan oleh launchd, yang tidak mengenal folder tempat perintah `tailscale` terpasang, padahal nama perangkat dicari lewat perintah itu. Di 0.8.4, sync terjadwal dengan nama perangkat akan gagal setiap kali. 🆕 Rilis 0.8.5 menemukan `tailscale` sendiri, jadi nama perangkat juga bisa dipakai.
 
 - `key save` menanyakan key (tidak tampil saat diketik), mencobanya ke share, lalu menyimpannya di Keychain. `ls`, `get`, `send`, dan `sync` memakainya otomatis.
 - `--schedule 1h` memasang **launchd agent** di `~/Library/LaunchAgents`, yang berjalan selama kamu login ke Mac. Log-nya ada di `~/Library/Application Support/jalantol/logs`.
@@ -555,11 +555,11 @@ File yang sudah ter-upload ke Google Drive **tetap aman** di folder `Jalantol` d
 | Jendela **"jalantol" Not Opened** atau *cannot be opened because Apple cannot check it* | Tanda karantina masih ada. Cek SHA-256, lalu `xattr -dr com.apple.quarantine ~/Applications/Jalantol` ([Langkah 4](#7-langkah-4-ekstrak-dan-lepaskan-tanda-karantina-gatekeeper)). |
 | `zsh: command not found: jalantol` | PATH belum terbaca. Buka jendela Terminal baru, atau jalankan `source ~/.zshrc`. Cek dengan `grep Jalantol ~/.zshrc`. |
 | `zsh: permission denied: ./jalantol` | Izin eksekusi hilang, biasanya karena file disalin lewat aplikasi lain. Jalankan `chmod +x ~/Applications/Jalantol/jalantol ~/Applications/Jalantol/jalantol-desktop`. |
-| `bad CPU type in executable` | Mac kamu Intel, sedangkan rilisnya untuk Apple silicon. Pakai arsip `macos-universal` dari rilis sesudah 0.8.4, atau bangun dari source (lihat bagian 2). |
+| `bad CPU type in executable` | Mac kamu Intel, sedangkan rilisnya untuk Apple silicon. Pakai arsip `macos-universal` dari rilis 0.8.5, atau bangun dari source (lihat bagian 2). |
 | `shasum` menjawab `FAILED` atau file `.tar.gz` tidak ada | Unduhan terputus, atau Safari sudah membuka arsipnya. Matikan *Open "safe" files after downloading*, lalu unduh ulang. |
 | Aplikasi desktop menulis *Place the Jalantol agent executable next to the desktop app* | `jalantol` dan `jalantol-desktop` tidak satu folder. Salin keduanya ke `~/Applications/Jalantol`. |
 | Aplikasi desktop ikut tertutup | Jendela Terminal yang menjalankannya ditutup. Buka dengan `nohup` ([bagian 12.1](#121-membuka-aplikasinya)) atau centang *Launch Jalantol when I sign in*. |
-| `install the tailscale CLI or specify --bind` | Perintah `tailscale` belum ada di Terminal. Pasang CLI-nya, atau pakai `--bind 100.x.y.z` ([bagian 11](#11-bagian-b-akses-dari-hp-atau-laptop-lain-dengan-tailscale)). Rilis sesudah 0.8.4 juga mencarinya di dalam `Tailscale.app`. |
+| `install the tailscale CLI or specify --bind` | Perintah `tailscale` belum ada di Terminal. Pasang CLI-nya, atau pakai `--bind 100.x.y.z` ([bagian 11](#11-bagian-b-akses-dari-hp-atau-laptop-lain-dengan-tailscale)). Rilis 0.8.5 juga mencarinya di dalam `Tailscale.app`. |
 | Sync terjadwal gagal, padahal sync biasa jalan | Di 0.8.4, jadwal tidak menemukan `tailscale` untuk mencari nama perangkat. Jadwalkan dengan alamat `100.x` ([bagian 14](#14-sync-otomatis-dengan-keychain-dan-launchd-mulai-084)). |
 | HP tidak bisa membuka alamatnya | Pastikan Tailscale aktif di **kedua** perangkat dengan akun yang sama, Mac tidak tidur (lid terbuka), Terminal `serve` masih jalan, dan firewall macOS mengizinkan `jalantol`. |
 | "Invalid key" | Key berganti setiap kali `serve` dijalankan ulang. Salin key terbaru dari Terminal. |
