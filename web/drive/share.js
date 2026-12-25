@@ -39,6 +39,7 @@ function show(state) {
     el("key").type = "password";
     el("reveal").textContent = "Show";
     if (el("qrBox")) { el("qrBox").hidden = true; el("qr").innerHTML = ""; el("toggleQr")?.setAttribute("aria-expanded", "false"); }
+    if (el("serviceNotice")) { el("serviceNotice").hidden = true; if (el("serviceNoticeText")) el("serviceNoticeText").textContent = ""; cliServiceName = null; }
     el("lockedStop").hidden = !share;
     el("lockedText").textContent = share
       ? `${base(share.folder)} is still shared. Unlock to see its address and key, or stop sharing now.`
@@ -116,6 +117,7 @@ el("stop").onclick = el("lockedStop").onclick = () => task("Letting open transfe
 el("unlock").onclick = () => task("Waiting for this computer's sign-in…", async () => {
   await invoke("unlock");
   await refresh();
+  await checkCliServices();
 });
 el("tailscale").onchange = firewall;
 el("keep").onchange = ready;
@@ -145,7 +147,7 @@ if (el("shareStartup")) {
 }
 let cliServiceName = null;
 async function checkCliServices() {
-  if (!el("serviceNotice")) return;
+  if (!el("serviceNotice") || !el("locked").hidden) return;
   try {
     const list = await invoke("cli_services");
     const conflict = Array.isArray(list) && list.find(s => s.port === 7433);
@@ -165,6 +167,7 @@ if (el("stopCliService")) {
   el("stopCliService").onclick = () => {
     if (!cliServiceName) return;
     const name = cliServiceName;
+    if (!confirm(`Uninstall CLI service "${name}"? Its fixed access key will be removed and remote devices syncing from it will lose access.`)) return;
     task(`Removing CLI service ${name}…`, async () => {
       await invoke("stop_cli_service", { name });
       await checkCliServices();

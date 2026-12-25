@@ -161,7 +161,7 @@ impl Task<'_> {
             every = period(self.every),
             // A little longer than --max-time, which stops the sync cleanly.
             limit = period(RUN_LIMIT + Duration::from_secs(3600)),
-            command = xml(&command),
+            command = xml(&quote(&command)),
             arguments = xml(&arguments),
         )
     }
@@ -800,8 +800,10 @@ mod tests {
     #[test]
     fn tasks_prefer_desktop_hidden_launcher_when_present() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("jalantol.exe");
-        let desktop = dir.path().join("jalantol-desktop.exe");
+        let spaced = dir.path().join("My Tools");
+        std::fs::create_dir(&spaced).unwrap();
+        let exe = spaced.join("jalantol.exe");
+        let desktop = spaced.join("jalantol-desktop.exe");
         std::fs::write(&exe, b"").unwrap();
         std::fs::write(&desktop, b"").unwrap();
         let task = Task {
@@ -815,7 +817,10 @@ mod tests {
         };
         let xml = task.render();
         assert!(
-            xml.contains(&format!("<Command>{}</Command>", desktop.display())),
+            xml.contains(&format!(
+                "<Command>&quot;{}&quot;</Command>",
+                desktop.display()
+            )),
             "{xml}"
         );
         assert!(

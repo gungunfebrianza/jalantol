@@ -437,12 +437,12 @@ pub fn list(json_out: bool) -> Result<()> {
                 else {
                     continue;
                 };
-                if name.starts_with("sync-") {
-                    continue;
-                }
                 let Ok(unit) = fs::read_to_string(entry.path()) else {
                     continue;
                 };
+                if !unit.contains(" serve ") {
+                    continue;
+                }
                 let Some(folder) = shared_folder(&unit) else {
                     continue;
                 };

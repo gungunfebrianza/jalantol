@@ -2533,13 +2533,18 @@ fn run_hidden_agent(args: &[std::ffi::OsString]) -> i32 {
     let Ok(mut cmd) = executable() else {
         return 1;
     };
-    cmd.args(args)
+    let Ok(mut child) = cmd
+        .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .ok()
-        .and_then(|s| s.code())
-        .unwrap_or(1)
+        .spawn()
+    else {
+        return 1;
+    };
+    // Assign to the kill-on-close Job Object so ending the Task Scheduler task
+    // never orphans `jalantol.exe`.
+    job::assign(&child);
+    child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
 }
 
 fn main() {

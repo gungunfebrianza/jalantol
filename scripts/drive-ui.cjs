@@ -196,10 +196,10 @@ const { createInterface } = require("node:readline");
     desktop.on("pageerror",e=>errors.push(e.message));
     await desktop.route("**/*", async route => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      if (!/^((setup|share|sync)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|storage\.js)$/.test(name)) return route.abort();
+      if (!/^((setup|share|sync)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|(storage|qr)\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
-    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null;
+    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null, cliServices=[], stoppedCli="";
     // The sync page: its settings, the running sync and its last result.
     let syncSaved=null, syncing=false, progress="", lastSync=null, stopSync=null, syncRuns=0, scheduled=false, keySaved=false;
     const syncOptions={host:"100.64.0.10",folder:"/project",mode:"two-way",delete:true,replace:false,max_change:30,interval:"1h"};
@@ -246,8 +246,8 @@ const { createInterface } = require("node:readline");
           const running=sharing&&(locked?{folder:sharing.folder,write:sharing.write,tailscale:sharing.tailscale}:sharing);
           return {running,starting:false,notice:"",startup,saved:locked?null:saved,locked,windows:true,available:true};
         }
-        case "cli_services": return [];
-        case "stop_cli_service": return "Removed.";
+        case "cli_services": return locked ? [] : cliServices;
+        case "stop_cli_service": assert(!locked); stoppedCli=args.name; cliServices=[]; return "Removed.";
         case "share_activity": return;
         case "start_share":
           assert(!locked);
@@ -422,13 +422,25 @@ const { createInterface } = require("node:readline");
     await desktop.click("#unlock");
     await desktop.waitForSelector("#setup:not([hidden])");
     // The last folder and options are offered again, also after an unlock.
+    // A CLI share service stays hidden while locked, appears after unlock,
+    // and asks for confirmation before uninstalling.
+    cliServices=[{name:"share",port:7433,folder:"/old"}];
     locked=true;
     await desktop.reload();
     await desktop.waitForSelector("#locked:not([hidden])");
+    assert(await desktop.locator("#serviceNotice").isHidden());
     await desktop.click("#unlock");
     await desktop.waitForSelector("#start:enabled");
     assert.equal(await desktop.inputValue("#folder"), "/shared");
     assert(await desktop.isChecked("#write"));
+    await desktop.waitForSelector("#serviceNotice:not([hidden])");
+    desktop.once("dialog", d => d.dismiss());
+    await desktop.click("#stopCliService");
+    assert.equal(stoppedCli, "");
+    desktop.once("dialog", d => d.accept());
+    await desktop.click("#stopCliService");
+    await desktop.waitForSelector("#serviceNotice[hidden]", {state:"attached"});
+    assert.equal(stoppedCli, "share");
     // Sync a folder: save the key, preview, a long sync stopped from the
     // page, a conflict settled with "Keep mine", the hourly schedule, the lock.
     await desktop.goto("http://desktop.test/sync.html");
