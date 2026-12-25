@@ -13,6 +13,23 @@ use tempfile::{TempDir, tempdir};
 const BIN: &str = env!("CARGO_BIN_EXE_jalantol");
 const KEY: &str = "1234567890abcdef1234567890abcdef";
 
+/// Jalantol's data folder for every process these tests start, so sync
+/// state and host IDs never land in the real one.
+fn state() -> &'static Path {
+    static DIR: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| tempdir().unwrap()).path()
+}
+
+/// Where a sync keeps the state of the local folder `folder`.
+fn folder_state(folder: &Path) -> std::path::PathBuf {
+    let id = sha(folder
+        .canonicalize()
+        .unwrap()
+        .as_os_str()
+        .as_encoded_bytes());
+    state().join("sync").join(&id[..32])
+}
+
 struct Server(Child, String, #[allow(dead_code)] TempDir);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -30,6 +47,7 @@ impl Server {
         command
             .env("JALANTOL_TOKEN", KEY)
             .env("JALANTOL_CACHE_DIR", cache.path())
+            .env("JALANTOL_STATE_DIR", state())
             .envs(env.iter().copied())
             .arg("serve")
             .arg(root)
@@ -59,6 +77,7 @@ impl Server {
         let mut command = Command::new(BIN);
         command
             .env("JALANTOL_TOKEN", KEY)
+            .env("JALANTOL_STATE_DIR", state())
             .current_dir(cwd)
             .args([action, &self.1[7..]])
             .args(args);
@@ -421,7 +440,9 @@ fn merkle_sync_skips_identical_subtrees() {
         debug.contains("Merkle comparison: 1 listing requests"),
         "{debug}"
     );
-    let cache = fs::read_to_string(cwd.join("copy/.jalantol-hashes.json")).unwrap();
+    // The cache lives with the folder's state, not in the folder.
+    assert!(!cwd.join("copy/.jalantol-hashes.json").exists());
+    let cache = fs::read_to_string(folder_state(&cwd.join("copy")).join("hashes.json")).unwrap();
     assert!(cache.contains("d1/e0/f4") && cache.contains(&sha(b"file 4")));
     fs::write(h.join("d2/e1/f5"), "changed").unwrap();
     let (out, debug) = requests(&["copy", "--replace"]);
@@ -440,7 +461,7 @@ fn merkle_sync_skips_identical_subtrees() {
     s.run(cwd, "sync", &["copy", "--two-way"], true);
     assert_eq!(fs::read_to_string(h.join("d0/new")).unwrap(), "mine");
     let out = s.run(cwd, "sync", &["copy", "--two-way"], true);
-    assert!(out.contains("0 send, 0 receive, 0 conflicts"), "{out}");
+    assert!(out.contains("0 sent, 0 received, 0 conflicts"), "{out}");
 }
 
 #[test]
@@ -985,6 +1006,7 @@ fn closing_stdin_stops_a_desktop_share() {
     let mut child = Command::new(BIN)
         .env_remove("JALANTOL_TOKEN")
         .env("JALANTOL_CACHE_DIR", cache.path())
+        .env("JALANTOL_STATE_DIR", state())
         .args(["serve", "--port", "0", "--write", "--desktop-child"])
         .arg(host.path())
         .stdin(Stdio::piped())
@@ -1063,7 +1085,7 @@ fn max_change_stops_a_sync_that_would_spread_damage() {
     };
     let err = stopped(&["copy", "--replace", "--max-change", "30"]);
     assert!(
-        err.contains("overwrite 3 of the 4 files in this folder (75%)"),
+        err.contains("overwrite or delete 3 of the 4 files in this folder (75%)"),
         "{err}"
     );
     assert_eq!(
@@ -1093,4 +1115,263 @@ fn max_change_stops_a_sync_that_would_spread_damage() {
         fs::read_to_string(dir.join("copy/doc-0.txt")).unwrap(),
         "scrambled 0"
     );
+}
+
+/// Files in `dir`'s trash, relative to the day's folder.
+fn trashed(dir: &Path) -> Vec<String> {
+    let mut found = vec![];
+    let Ok(days) = fs::read_dir(dir.join(".jalantol-trash")) else {
+        return found;
+    };
+    for day in days.flatten() {
+        let mut stack = vec![day.path()];
+        while let Some(at) = stack.pop() {
+            for entry in fs::read_dir(&at).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    let rel = entry.path().strip_prefix(day.path()).unwrap().to_owned();
+                    found.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn two_way_delete_moves_deletions_to_the_trash() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    for name in ["gone-here", "gone-there", "edited-there", "sub/kept"] {
+        fs::create_dir_all(remote.join(name).parent().unwrap()).unwrap();
+        fs::write(remote.join(name), name).unwrap();
+    }
+    let server = Server::start(remote, true);
+    server.run(cwd, "sync", &["pair", "--two-way"], true);
+    let folder = cwd.join("pair");
+    // Without --delete a deletion is restored, and the output says why.
+    fs::remove_file(folder.join("gone-here")).unwrap();
+    let out = server.run(cwd, "sync", &["pair", "--two-way"], true);
+    assert!(
+        out.contains("GET  gone-here  (deleted here; deletions are not synced without --delete)"),
+        "{out}"
+    );
+    fs::remove_file(folder.join("gone-here")).unwrap();
+    fs::remove_file(remote.join("gone-there")).unwrap();
+    // Deleted here but edited on the share: the edit wins.
+    fs::remove_file(folder.join("edited-there")).unwrap();
+    fs::write(remote.join("edited-there"), "newer").unwrap();
+    let args = ["pair", "--two-way", "--delete"];
+    let plan = server.run(cwd, "sync", &[&args[..], &["--dry-run"]].concat(), true);
+    assert!(
+        plan.contains("Plan: 0 to send, 1 to receive, 2 to delete, 0 conflicts"),
+        "{plan}"
+    );
+    assert!(remote.join("gone-here").exists() && folder.join("gone-there").exists());
+    let out = server.run(cwd, "sync", &args, true);
+    assert!(
+        out.contains("DELETE  gone-here  (deleted here; moved to the trash on the share)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DELETE  gone-there  (deleted on the share; moved to the trash here)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("GET  edited-there  (deleted here, edited on the other side: kept)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Sync: 0 sent, 1 received, 2 deleted, 0 conflicts"),
+        "{out}"
+    );
+    assert!(!remote.join("gone-here").exists() && !folder.join("gone-there").exists());
+    assert_eq!(trashed(remote), ["gone-here"]);
+    assert_eq!(trashed(&folder), ["gone-there"]);
+    assert_eq!(
+        fs::read_to_string(folder.join("edited-there")).unwrap(),
+        "newer"
+    );
+    // The trash is never synced, and nothing comes back.
+    let out = server.run(cwd, "sync", &args, true);
+    assert!(
+        out.contains("Sync: 0 sent, 0 received, 0 conflicts"),
+        "{out}"
+    );
+    // A file deleted again under the same name gets a numbered place.
+    fs::write(folder.join("gone-here"), "again").unwrap();
+    server.run(cwd, "sync", &args, true);
+    fs::remove_file(folder.join("gone-here")).unwrap();
+    server.run(cwd, "sync", &args, true);
+    assert_eq!(trashed(remote), ["gone-here", "gone-here (2)"]);
+}
+
+#[test]
+fn conflicts_are_settled_with_keep_and_exit_with_their_own_code() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    fs::create_dir_all(remote.join("docs")).unwrap();
+    for name in ["notes", "docs/a", "docs/b"] {
+        fs::write(remote.join(name), "first").unwrap();
+    }
+    let server = Server::start(remote, true);
+    server.run(cwd, "sync", &["pair", "--two-way"], true);
+    let folder = cwd.join("pair");
+    for name in ["notes", "docs/a", "docs/b"] {
+        fs::write(remote.join(name), "theirs").unwrap();
+        fs::write(folder.join(name), "mine").unwrap();
+    }
+    let out = server
+        .command(cwd, "sync", &["pair", "--two-way"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Sync: 0 sent, 0 received, 3 conflicts"),
+        "{text}"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("3 conflicts to resolve"));
+    // A folder, given with the synced folder in front, takes this computer's version.
+    let docs = folder.join("docs");
+    let out = server.run(
+        cwd,
+        "sync",
+        &["pair", "--two-way", "--keep-local", docs.to_str().unwrap()],
+        false,
+    );
+    assert!(
+        out.contains("SEND  docs/a  (conflict: keeping this computer's version)"),
+        "{out}"
+    );
+    assert!(out.contains("1 conflict\n"), "{out}");
+    assert_eq!(fs::read_to_string(remote.join("docs/b")).unwrap(), "mine");
+    let out = server.run(
+        cwd,
+        "sync",
+        &["pair", "--two-way", "--keep-remote", "notes"],
+        true,
+    );
+    assert!(
+        out.contains("GET  notes  (conflict: keeping the share's version)"),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(folder.join("notes")).unwrap(), "theirs");
+    let out = server.run(cwd, "sync", &["pair", "--two-way"], true);
+    assert!(
+        out.contains("Sync: 0 sent, 0 received, 0 conflicts"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_run_max_change_stops_lists_no_transfers() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    for i in 0..5 {
+        fs::write(remote.join(format!("f{i}")), "first").unwrap();
+    }
+    let server = Server::start(remote, true);
+    server.run(cwd, "sync", &["pair", "--two-way"], true);
+    for i in 0..5 {
+        fs::write(remote.join(format!("f{i}")), "ENCRYPTED").unwrap();
+    }
+    let args = ["pair", "--two-way", "--max-change", "30"];
+    let out = server.command(cwd, "sync", &args).output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("GET"), "{stdout}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("would overwrite or delete 5 of the 5 files in this folder")
+    );
+    // A dry run shows the plan, then says it would stop.
+    let out = server
+        .command(cwd, "sync", &[&args[..], &["--dry-run"]].concat())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("GET  f0") && stdout.contains("Plan: 0 to send, 5 to receive"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(cwd.join("pair/f0")).unwrap(), "first");
+}
+
+#[test]
+fn two_way_history_of_older_versions_is_picked_up() {
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    let remote = host.path();
+    let folder = cwd.join("pair");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a"), "agreed").unwrap();
+    fs::write(remote.join("a"), "edited there").unwrap();
+    let server = Server::start(remote, true);
+    // 0.8.4 kept the agreed versions in the folder, under the address.
+    let share_id = sha(remote
+        .canonicalize()
+        .unwrap()
+        .as_os_str()
+        .as_encoded_bytes());
+    let legacy = folder.join(format!(
+        ".jalantol-{}.json",
+        sha(format!("{}:{share_id}", server.1).as_bytes())
+    ));
+    fs::write(&legacy, format!("{{\"a\":\"{}\"}}", sha(b"agreed"))).unwrap();
+    fs::write(folder.join(".jalantol-sync.lock"), "").unwrap();
+    let out = server.run(cwd, "sync", &["pair", "--two-way"], true);
+    assert!(
+        out.contains("GET  a") && out.contains("0 conflicts"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("a")).unwrap(),
+        "edited there"
+    );
+    // Nothing of Jalantol's is left in the folder.
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["a"]);
+    let kept = fs::read_dir(folder_state(&folder))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("two-way-"));
+    assert!(kept);
+}
+
+#[cfg(unix)]
+#[test]
+fn received_files_get_the_usual_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let client = tempdir().unwrap();
+    let cwd = client.path();
+    let host = tempdir().unwrap();
+    fs::write(host.path().join("new"), "x").unwrap();
+    fs::write(host.path().join("private"), "first").unwrap();
+    let server = Server::start(host.path(), true);
+    server.run(cwd, "sync", &["copy"], true);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // What this account's umask gives a new file.
+    fs::write(cwd.join("probe"), "").unwrap();
+    assert_eq!(mode(&cwd.join("copy/new")), mode(&cwd.join("probe")));
+    // A replaced file keeps the permissions it had.
+    let private = cwd.join("copy/private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(host.path().join("private"), "second").unwrap();
+    server.run(cwd, "sync", &["copy", "--replace"], true);
+    assert_eq!(fs::read_to_string(&private).unwrap(), "second");
+    assert_eq!(mode(&private), 0o600);
 }

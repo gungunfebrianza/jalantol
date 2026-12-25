@@ -68,7 +68,7 @@ Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a 
 </td>
 <td valign="top">
 
-**Sync that respects your data.** One-way or two-way, once or every hour. Deletions never propagate, conflicts keep both versions, and `--dry-run` shows the plan first.
+**Sync that respects your data.** One-way or two-way, once or every hour. Deletions propagate only when you ask (and go to a trash folder), conflicts keep both versions until you choose, and `--dry-run` shows the plan first.
 
 </td>
 <td valign="top">
@@ -98,7 +98,7 @@ The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuar
 ### What's new in 0.8.4
 
 - **Faster, checked transfers:** up to 32 small files at once when sending too (both sides on 0.8.4 or later), and the browser now checks uploads of any size against their SHA-256.
-- **Shares that run on their own:** `jalantol service install FOLDER` turns a Linux share into a hardened systemd service with a fixed key that survives reboots and logouts, and keys no longer end up in service logs.
+- **Shares that run on their own:** `jalantol service install FOLDER` turns a Linux share into a hardened systemd service with a fixed key that survives reboots and logouts, and keys no longer end up in service logs. After 0.8.4 it also sets up a launchd agent on macOS and a Task Scheduler task on Windows.
 - **Syncs that run on their own:** `jalantol key save HOST` keeps a share's key in the OS credential store (or, on a headless Linux machine, a file only you can read), and `sync --schedule 1h` runs the sync hidden and logged: Task Scheduler on Windows, a systemd timer on Linux, launchd on macOS. `jalantol schedules` lists them with their last result.
 - **Scheduler-friendly syncs:** `--quiet`, `--log` with the cause of each failure, a `--max-time` that saves its progress, distinct exit codes, and a retry within 30 seconds after a host reboots.
 - **The desktop app can keep a share's key** across restarts, and runs on DGX Spark.
@@ -313,7 +313,15 @@ jalantol sync "$PC" ~/datasets
 <details>
 <summary><strong>Keep one key across restarts (a share that runs as a service)</strong></summary>
 
-A share makes a new key every time it starts, so a client syncing with `--every` stops with `401 Unauthorized` (exit code 3) after the host restarts. On Linux, `jalantol service install` (0.8.4) runs a share as a systemd user service with a fixed key: it starts at boot, keeps running after you log out, waits for Tailscale, restarts after errors and stops cleanly on `systemctl stop`.
+A share makes a new key every time it starts, so a client syncing with `--every` stops with `401 Unauthorized` (exit code 3) after the host restarts. `jalantol service install` runs a share on its own with a fixed key:
+
+| System | What it sets up | Runs |
+| --- | --- | --- |
+| Linux (0.8.4) | A systemd user service | From boot, also after you log out; restarts after errors and stops cleanly on `systemctl stop` |
+| macOS (after 0.8.4) | A launchd agent, `org.jalantol.share-NAME` | While you are logged in; restarts after errors and keeps the Mac awake |
+| Windows (after 0.8.4) | A Task Scheduler task, `Jalantol\Share NAME` | While you are signed in; started again within 5 minutes if it stopped. Keep the PC from sleeping |
+
+Each waits for Tailscale when it starts.
 
 ```sh
 jalantol service install ~/hasil-training        # prints the access key once
@@ -325,7 +333,7 @@ jalantol service install ~/datasets --bind 127.0.0.1   # 0.8.4: loopback only, e
 jalantol service uninstall
 ```
 
-The key lives in `~/.config/jalantol/NAME.env`, readable by you only. A share started with `JALANTOL_TOKEN` prints only the key's fingerprint, so the systemd journal never holds the key. The service runs the `jalantol` you ran `service install` with: install it to `/usr/local/bin` first, so deleting a download does not break the share (0.8.4 warns otherwise). From 0.8.4 the unit also refuses privilege gain (`NoNewPrivileges` and related settings); options that need user namespaces are left out, because Ubuntu 24.04 restricts those for user services.
+On Linux the key lives in `~/.config/jalantol/NAME.env`, readable by you only. On macOS and Windows it lives in `services/NAME.key` in Jalantol's data folder (`~/Library/Application Support/jalantol`, `%LOCALAPPDATA%\.jalantol`), never in the agent or the task, which run `jalantol serve … --key-file` with that file; the share's output goes to `logs/share-NAME.log` beside it. A share started with `JALANTOL_TOKEN` or `--key-file` prints only the key's fingerprint, so no log holds the key. The service runs the `jalantol` you ran `service install` with: install it to `/usr/local/bin` first, so deleting a download does not break the share (0.8.4 warns otherwise). From 0.8.4 the unit also refuses privilege gain (`NoNewPrivileges` and related settings); options that need user namespaces are left out, because Ubuntu 24.04 restricts those for user services.
 
 <details>
 <summary>The same by hand, or with 0.8.2 and earlier</summary>
@@ -372,7 +380,7 @@ jalantol sync "$PC" ~/datasets --dry-run
 jalantol sync "$PC" ~/datasets
 ```
 
-By default, Jalantol adds missing files, skips differing copies, and keeps extra files at the destination. **Deletions never propagate.**
+By default, Jalantol adds missing files, skips differing copies, and keeps extra files at the destination. **Deletions never propagate**, except in a two-way sync with `--delete` (below).
 
 | Goal | Command |
 | --- | --- |
@@ -385,7 +393,7 @@ By default, Jalantol adds missing files, skips differing copies, and keeps extra
 
 `--replace` overwrites differing destination files even if they are newer. With `--every`, each run starts with a timestamp and ends with the time of the next one. A large sync reports progress every few seconds, and every sync ends with how much it transferred, how long it took and the speed. A download that continues from a `.part` file says `RESUME`. `--push` and `--two-way` require write access for actual transfers. Use the key for the specific share you connect to. A timer waits after each scan; after a failed run it tries again after 30 seconds and waits twice as long each time, up to 15 minutes or the interval if that is longer. A refused key stops it. Only one sync can use a folder at a time: a second one exits with an error.
 
-For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.4 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`, `5` stopped by `--max-change`, `6` needs attention (`drive status --check`). `--max-change 30` makes a run with `--replace`, `--push` or `--two-way` stop before writing anything if it would overwrite more than 30% of the files on one side: a source hit by ransomware changes them all at once, and the sync would carry the damage to a healthy copy.
+For runs nobody watches, `--quiet` prints one summary per run instead of a line per file, `--log FILE` appends everything to a file (trimmed past 1 MiB) with a timestamp and a `Finished:` line per run, and `--max-time 12h` stops a run that takes too long: from 0.8.4 the file in progress finishes and the sync state is saved first, and the next run continues. Exit codes: `0` done, `1` failed, `2` host unreachable (asleep, rebooting, Tailscale down), `3` access key refused, `4` stopped by `--max-time`, `5` stopped by `--max-change`, `6` needs attention (`drive status --check`), `7` conflicts to resolve in a two-way sync (after 0.8.4; `1` before). `--max-change 30` makes a run with `--replace`, `--push` or `--two-way` stop before writing anything if it would overwrite more than 30% of the files on one side: a source hit by ransomware changes them all at once, and the sync would carry the damage to a healthy copy.
 
 `--schedule 1h` (or `30m`, `1d`) runs this sync on its own, one run at a time, with `--quiet --log --max-time 12h`. Store the key first with `jalantol key save HOST`. `--schedule-status` shows the next run and the last result with its cause, read from the log; `--unschedule` removes the job and its log. `jalantol schedules` lists every scheduled sync on this computer. On Linux, `--schedule` also copies the key to `~/.config/jalantol/keys/`, because a desktop keyring is locked while you are logged out.
 
@@ -404,20 +412,30 @@ Two-way sync remembers the last version the two folders agreed on. Run it from t
 | What changed | What happens |
 | --- | --- |
 | One side edited a file | The edit replaces the unchanged copy. |
-| A file exists on only one side | It gets copied to the other side. A deletion or rename can bring back the old path. |
+| A file exists on only one side | It gets copied to the other side. |
+| One side deleted a file the other did not change | It comes back, and the line says `(deleted here; deletions are not synced without --delete)`. With `--delete` (after 0.8.4), the other side's copy moves to that side's `.jalantol-trash/DATE/` folder instead. A rename is a deletion plus a new file. |
+| One side deleted a file the other side edited | The edit wins: the edited file comes back. |
 | Both sides edited a file differently, or the initial copies disagree | Jalantol reports a conflict and leaves both versions in place. Other files still sync. |
 
-A conflict makes the run fail, and the timer retries later. Names that differ only by case or Unicode normalization (`Photo.jpg` and `photo.jpg`) are reported as conflicts before anything is copied. Preserve both versions, merge them or make both copies identical, then run sync again. Two-way sync cannot be combined with `--push` or `--replace`.
+A conflict makes the run fail with exit code `7`, and the timer retries later. Names that differ only by case or Unicode normalization (`Photo.jpg` and `photo.jpg`) are reported as conflicts before anything is copied. Resolve a conflict by keeping both versions under different names, by making both copies identical, or (after 0.8.4) by choosing one: `--keep-local PATH` takes this computer's version and `--keep-remote PATH` the share's, for that file or every conflict in that folder (`.` for all of them). Two-way sync cannot be combined with `--push` or `--replace`.
+
+```sh
+jalantol sync "$PC" ~/Studio --two-way --delete --dry-run          # what would be deleted, and where to
+jalantol sync "$PC" ~/Studio --two-way --keep-local notes/plan.md  # my version of one file
+jalantol sync "$PC" ~/Studio --two-way --keep-remote Laporan       # the share's, for a folder
+```
+
+Nothing empties `.jalantol-trash`: delete what you no longer need in it. Its name starts with a dot, so it is never listed or synced.
 
 <details>
 <summary><strong>Sync history, performance and file limits</strong></summary>
 
-- The client keeps agreed SHA-256 hashes in a local `.jalantol-<pair>.json` file. Changing the host address, port or shared path, or removing this file, starts a new comparison. Dry runs leave history untouched.
-- Both sides remember file hashes by size, modification time and file identity, so unchanged files are not read again: the client in `.jalantol-hashes.json`, the host in its user cache folder. Folder hashes let a sync skip unchanged subtrees, so an unchanged share costs a single request.
+- The client keeps the agreed SHA-256 hashes in Jalantol's data folder (`~/.local/share/jalantol/sync`, `~/Library/Application Support/jalantol/sync`, `%LOCALAPPDATA%\.jalantol\sync`), not in the synced folder, so a cloud drive or backup of that folder does not copy it. History follows the share itself: after 0.8.4, reaching the same share by its name or its address keeps one history, while sharing another folder or moving the local one starts a new comparison. Versions up to 0.8.4 kept `.jalantol-<pair>.json` in the folder; a newer version moves it on its first run. Dry runs leave history untouched.
+- Both sides remember file hashes by size, modification time and file identity, so unchanged files are not read again: the client beside its sync history, the host in its user cache folder. Folder hashes let a sync skip unchanged subtrees, so an unchanged share costs a single request.
 - Up to four files transfer at once, or 32 when downloading files under 256 KiB. Every transfer is verified with SHA-256 and staged beside the destination. A failed file is reported and the others continue; the run then exits with an error and retries it next time.
 - Interrupted transfers of files from 4 MiB resume from `.jalantol-*.part` files. When a file of 8 MiB or more changes, only the changed content-defined chunks travel. Older hosts fall back to whole-file transfers.
 - Files that are locked, vanish or keep changing during a scan are listed as unreadable and skipped. Abandoned temporary files older than an hour are removed when the host starts and hourly after that. Partial uploads (`.part` files) are kept for a week so an interrupted transfer can resume, and on Windows a file another program still has open is never removed.
-- Empty folders and file metadata are not replicated. Avoid concurrent jobs or active writes to the same dataset.
+- Empty folders and file metadata are not replicated. A new file gets this computer's usual permissions, and a replaced one keeps its own (after 0.8.4; before, received files were readable by you only). Avoid concurrent jobs or active writes to the same dataset.
 - Jalantol skips dot-prefixed entries, symlinks, Windows reparse points, special files and unsupported names. Use portable UTF-8 names and avoid differences only in case or Unicode normalization. The Windows hidden attribute alone does not exclude a file.
 - Use trusted folders without untrusted local writers or hard links to sensitive files. A writable share can consume the host's available disk space.
 

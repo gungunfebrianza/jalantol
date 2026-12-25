@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # End to end on macOS: a share that keeps the Mac awake, `key save` into the
-# Keychain and a sync that a `--schedule` launchd agent runs by itself. CI
+# Keychain, a sync that a `--schedule` launchd agent runs by itself, and a
+# share that `service install` runs as a launchd agent with a fixed key. CI
 # runs it on macOS runners, which have a logged-in desktop session. It adds
-# and then removes a launchd agent and a stored key for 127.0.0.1:7533 in the
-# current account.
+# and then removes launchd agents (a sync, and the share `e2e` on
+# 127.0.0.1:7534) and a stored key for 127.0.0.1:7533 in the current account.
 #
 #     scripts/macos-e2e.sh target/release/jalantol
 set -euo pipefail
@@ -14,6 +15,7 @@ key=0123456789abcdef0123456789abcdef0123456789abcdef
 work=$(mktemp -d)
 serve=""
 cleanup() {
+    "$exe" service uninstall --name e2e >/dev/null 2>&1 || true
     "$exe" sync "$host" "$work/copy" --unschedule >/dev/null 2>&1 || true
     "$exe" key forget "$host" >/dev/null 2>&1 || true
     [ -n "$serve" ] && kill "$serve" 2>/dev/null || true
@@ -53,6 +55,32 @@ test "$(cat "$work/copy/sub/deeper.txt")" = deeper
 "$exe" schedules | tee "$work/list"
 grep -q "Last sync: ok" "$work/list"
 log=$(sed -n 's/^Log: //p' "$work/sched")
+
+echo "== service install: a launchd share with a fixed key"
+mkdir -p "$work/always"
+echo steady >"$work/always/steady.txt"
+"$exe" service install "$work/always" --name e2e --bind 127.0.0.1 --port 7534 | tee "$work/installed"
+fixed=$(sed -n 's/^Access key: //p' "$work/installed")
+test -n "$fixed"
+for _ in $(seq 30); do
+    JALANTOL_TOKEN=$fixed "$exe" ls 127.0.0.1:7534 2>/dev/null | grep -q steady.txt && break
+    sleep 1
+done
+JALANTOL_TOKEN=$fixed "$exe" ls 127.0.0.1:7534 | grep -q steady.txt
+"$exe" service status --name e2e | tee "$work/status"
+grep -q "State: running" "$work/status"
+# The key is in a private file, never in the agent.
+! grep -q "$fixed" ~/Library/LaunchAgents/org.jalantol.share-e2e.plist
+# Stopped, launchd starts it again, with the same key.
+pkill -f "share-e2e.log" || true
+for _ in $(seq 30); do
+    JALANTOL_TOKEN=$fixed "$exe" ls 127.0.0.1:7534 >/dev/null 2>&1 && break
+    sleep 1
+done
+JALANTOL_TOKEN=$fixed "$exe" ls 127.0.0.1:7534 | grep -q steady.txt
+"$exe" service install "$work/always" --name e2e --bind 127.0.0.1 --port 7534 | grep -q "Access key unchanged"
+"$exe" service uninstall --name e2e | grep -q "Removed org.jalantol.share-e2e"
+test ! -e ~/Library/LaunchAgents/org.jalantol.share-e2e.plist
 
 echo "== remove everything"
 "$exe" sync "$host" "$work/copy" --unschedule

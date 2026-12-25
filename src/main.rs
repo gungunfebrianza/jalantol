@@ -10,6 +10,7 @@ mod runlog;
 mod schedule;
 mod server;
 mod service;
+mod state;
 #[cfg(feature = "tray")]
 mod tray;
 
@@ -46,7 +47,8 @@ enum Action {
     Key(KeyAction),
     /// List the syncs scheduled on this computer with `sync --schedule`.
     Schedules,
-    /// Run a share as a systemd user service on Linux, with a fixed key.
+    /// Run a share on its own with a fixed key: a systemd user service on
+    /// Linux, a launchd agent on macOS, a Task Scheduler task on Windows.
     #[command(subcommand)]
     Service(ServiceAction),
     /// Share one folder until Ctrl+C. Local preview by default.
@@ -63,6 +65,13 @@ enum Action {
         /// Allow authenticated uploads and explicit replacements.
         #[arg(long)]
         write: bool,
+        /// Read a fixed access key from FILE instead of making a new one; the
+        /// banner shows only its fingerprint. `service install` uses this.
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
+        /// Append the output to FILE (cut back past 1 MiB when the share starts).
+        #[arg(long, value_name = "FILE")]
+        log: Option<PathBuf>,
         /// Add a desktop tray menu for this share.
         #[cfg(feature = "tray")]
         #[arg(long, conflicts_with = "desktop_child")]
@@ -100,6 +109,21 @@ enum Action {
         /// Exchange files and sync edits since the last successful comparison.
         #[arg(long,conflicts_with_all=["push","replace"])]
         two_way: bool,
+        /// With --two-way: a file deleted on one side since the last sync, and
+        /// unchanged on the other, is moved to the other side's .jalantol-trash
+        /// folder instead of being copied back.
+        #[arg(long, requires = "two_way")]
+        delete: bool,
+        /// With --two-way: settle conflicts at or below PATH (relative to the
+        /// folder; . for all) with this computer's version. Repeatable.
+        #[arg(long, value_name = "PATH", requires = "two_way",
+              conflicts_with_all = ["every", "schedule", "unschedule", "schedule_status"])]
+        keep_local: Vec<String>,
+        /// With --two-way: settle conflicts at or below PATH with the share's
+        /// version. Repeatable.
+        #[arg(long, value_name = "PATH", requires = "two_way",
+              conflicts_with_all = ["every", "schedule", "unschedule", "schedule_status"])]
+        keep_remote: Vec<String>,
         /// Update changed destination files. Never delete extras.
         #[arg(long)]
         replace: bool,
@@ -156,7 +180,8 @@ enum KeyAction {
 
 #[derive(Subcommand)]
 enum ServiceAction {
-    /// Share FOLDER from boot on this machine's Tailscale address.
+    /// Share FOLDER on this machine's Tailscale address from now on: from boot
+    /// on Linux, from sign-in on Windows and macOS.
     Install {
         folder: PathBuf,
         /// Several shares need different names, e.g. datasets.
@@ -278,14 +303,24 @@ fn valid_key(key: &str) -> Result<()> {
     Ok(())
 }
 
-/// The key a share was started with, and whether it came from JALANTOL_TOKEN.
-fn server_key() -> Result<(String, bool)> {
+/// The key a share was started with, and where a fixed one came from (the
+/// banner names that instead of printing the key): `--key-file`, then
+/// JALANTOL_TOKEN, else a new random key.
+fn server_key(file: Option<&std::path::Path>) -> Result<(String, Option<String>)> {
+    if let Some(file) = file {
+        let key = std::fs::read_to_string(file)
+            .with_context(|| format!("read the access key from {}", file.display()))?
+            .trim()
+            .to_owned();
+        valid_key(&key)?;
+        return Ok((key, Some(format!("read from {}", file.display()))));
+    }
     let (key, fixed) = match std::env::var("JALANTOL_TOKEN") {
-        Ok(key) => (key, true),
+        Ok(key) => (key, Some("set by JALANTOL_TOKEN".to_owned())),
         Err(std::env::VarError::NotPresent) => {
             let mut bytes = [0; 24];
             getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-            (hex::encode(bytes), false)
+            (hex::encode(bytes), None)
         }
         Err(e) => return Err(e.into()),
     };
@@ -347,6 +382,8 @@ fn main() -> ExitCode {
         runlog::exit::TIMED_OUT
     } else if e.is::<client::TooManyChanges>() {
         runlog::exit::TOO_MANY_CHANGES
+    } else if e.is::<client::Conflicts>() {
+        runlog::exit::CONFLICTS
     } else if e.is::<runlog::NeedsAttention>() {
         runlog::exit::NEEDS_ATTENTION
     } else if client::unauthorized(&e) {
@@ -396,10 +433,15 @@ fn run(action: Action) -> Result<()> {
             bind,
             port,
             write,
+            key_file,
+            log,
             #[cfg(feature = "tray")]
             tray,
             desktop_child,
         } => {
+            if let Some(log) = &log {
+                runlog::redirect(log)?;
+            }
             let ip = if tailscale {
                 tailscale_ip()?
             } else {
@@ -411,7 +453,7 @@ fn run(action: Action) -> Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let listener = runtime.block_on(tokio::net::TcpListener::bind((ip, port)))?;
             let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (token, fixed) = server_key()?;
+            let (token, fixed) = server_key(key_file.as_deref())?;
             // A sleeping Mac drops the share. The desktop app holds its own.
             #[cfg(target_os = "macos")]
             let _awake = (!desktop_child).then(KeepAwake::start);
@@ -488,6 +530,9 @@ fn run(action: Action) -> Result<()> {
             folder,
             push,
             two_way,
+            delete,
+            keep_local,
+            keep_remote,
             replace,
             dry_run,
             max_change,
@@ -521,6 +566,7 @@ fn run(action: Action) -> Result<()> {
                 let mut flags: Vec<String> = [
                     ("--push", push),
                     ("--two-way", two_way),
+                    ("--delete", delete),
                     ("--replace", replace),
                 ]
                 .into_iter()
@@ -548,6 +594,12 @@ fn run(action: Action) -> Result<()> {
                 Some(client::SyncLock::acquire(&folder, push)?)
             };
             let peer = Peer::new(host)?;
+            let options = client::TwoWay {
+                delete,
+                keep_local: keep_paths(&folder, keep_local)?,
+                keep_remote: keep_paths(&folder, keep_remote)?,
+            };
+            let two_way = two_way.then_some(&options);
             let mut failures = 0u32;
             loop {
                 if runlog::stamped() {
@@ -579,6 +631,37 @@ fn run(action: Action) -> Result<()> {
             }
         }
     }
+}
+
+/// `--keep-local` and `--keep-remote` paths as the sync compares them:
+/// relative to the folder, with `/`, and "" for the whole folder (`.`). An
+/// absolute path, such as `~/Proyek/notes.md` after the shell expands it, must
+/// be inside the folder.
+fn keep_paths(folder: &std::path::Path, paths: Vec<String>) -> Result<Vec<String>> {
+    let root = std::path::absolute(folder)?;
+    let root = root.canonicalize().unwrap_or(root);
+    paths
+        .into_iter()
+        .map(|path| {
+            let given = std::path::Path::new(&path);
+            let rel = if given.is_absolute() {
+                let at = given.canonicalize().unwrap_or_else(|_| given.to_owned());
+                at.strip_prefix(&root)
+                    .with_context(|| format!("{path} is not inside {}", folder.display()))?
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                path.clone()
+            };
+            let rel = rel.replace('\\', "/");
+            let rel = rel.trim_start_matches("./").trim_end_matches('/');
+            Ok(if rel.is_empty() || rel == "." {
+                String::new()
+            } else {
+                rel.to_owned()
+            })
+        })
+        .collect()
 }
 
 /// `jalantol schedules`: every scheduled sync, with its next and last run.

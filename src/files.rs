@@ -33,6 +33,11 @@ pub const SMALL: u64 = 256 * 1024;
 pub struct Listing {
     #[serde(default)]
     pub share_id: Option<String>,
+    /// The share's identity on its computer: the host's own ID mixed with
+    /// the folder, so two computers sharing the same path differ. Two-way
+    /// history is kept under it. Hosts before 0.8.5 send only `share_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_uid: Option<String>,
     pub folder: String,
     pub write: bool,
     pub entries: Vec<Entry>,
@@ -726,6 +731,7 @@ pub fn list_from(
         share_id: Some(hex::encode(Sha256::digest(
             root.as_os_str().as_encoded_bytes(),
         ))),
+        share_uid: None,
         folder: source.folder_name(root),
         write,
         entries,
@@ -843,6 +849,28 @@ pub fn stage(dest: &Path) -> Result<NamedTempFile> {
         .tempfile_in(dir)?)
 }
 
+/// A staging file for a file people will open as their own, such as a
+/// download: created with the usual permissions (0666 less the umask, often
+/// 0644). Other staging files hold state, keys and catalogs, and stay private
+/// to this account (0600).
+pub fn stage_content(dest: &Path) -> Result<NamedTempFile> {
+    let dir = dest.parent().unwrap_or(Path::new(""));
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    fs::create_dir_all(dir)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".jalantol-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    Ok(builder.tempfile_in(dir)?)
+}
+
 /// Treat an existing staging file (such as a completed `.part`) as a temp file
 /// that is removed unless it is committed.
 pub fn adopt(path: PathBuf) -> Result<NamedTempFile> {
@@ -952,6 +980,11 @@ pub fn commit_new(tmp: NamedTempFile, dest: &Path) -> Result<()> {
 /// Replace `dest`, but only if it still has the identity it had when its old
 /// content was verified.
 pub fn commit_over(tmp: NamedTempFile, dest: &Path, expected: &Stamp) -> Result<()> {
+    // The new content keeps the old file's permissions, as an edit would.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(dest) {
+        let _ = tmp.as_file().set_permissions(meta.permissions());
+    }
     tmp.as_file().sync_all()?;
     persist(tmp, dest, Some(expected))?;
     sync_parent(dest)
@@ -1199,6 +1232,81 @@ impl Anchor {
                 false => staged.dir.rename(&staged.name, &self.dir, &self.name),
             },
         }
+    }
+}
+
+/// Where `sync --two-way --delete` moves the files it removes: a folder in
+/// the share or the synced folder, by date. Its name starts with a dot, so it
+/// is never listed or synced; empty it when you no longer need what is in it.
+pub const TRASH: &str = ".jalantol-trash";
+
+/// `TRASH/YYYY-MM-DD/rel` for a file removed today, numbered like
+/// `name (2).ext` when `taken` says that place is already used.
+pub fn trash_rel(rel: &str, taken: impl Fn(&str) -> bool) -> String {
+    let day = chrono::Local::now().format("%Y-%m-%d");
+    let first = format!("{TRASH}/{day}/{rel}");
+    if !taken(&first) {
+        return first;
+    }
+    let (dir, name) = first.rsplit_once('/').expect("trash paths have folders");
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| format!("{dir}/{stem} ({n}){ext}"))
+        .find(|p| !taken(p))
+        .expect("a free name")
+}
+
+/// Moves `rel` of the local folder `root` into its trash, if the file still
+/// has the identity `expected` (checked just before the move). Returns where
+/// it went, relative to `root`.
+pub fn trash_ambient(root: &Path, rel: &str, expected: &Stamp) -> Result<String> {
+    let from = resolve(root, rel)?;
+    let to_rel = trash_rel(rel, |p| root.join(p).symlink_metadata().is_ok());
+    let to = root.join(&to_rel);
+    fs::create_dir_all(to.parent().expect("trash paths have folders"))?;
+    match Stamp::of_path(&from) {
+        Ok(now) if now == *expected => {}
+        _ => bail!(CommitError::Changed),
+    }
+    if let Err(e) = fs::rename(&from, &to) {
+        if busy(&e) {
+            bail!(CommitError::Busy);
+        }
+        return Err(e.into());
+    }
+    sync_parent(&from)?;
+    sync_parent(&to)?;
+    Ok(to_rel)
+}
+
+impl Anchor {
+    /// Moves this file into the trash of the share whose folder is `root`,
+    /// if it still has the identity `expected`. Everything runs through the
+    /// share's directory capability, so a link cannot redirect the move.
+    pub fn trash(&self, root: &cap_std::fs::Dir, rel: &str, expected: &Stamp) -> Result<String> {
+        let to_rel = trash_rel(rel, |p| root.symlink_metadata(p).is_ok());
+        let (parent, name) = to_rel.rsplit_once('/').expect("trash paths have folders");
+        root.create_dir_all(parent)?;
+        let into = root.open_dir(parent)?;
+        match self.stamp() {
+            Ok(now) if now == *expected => {}
+            _ => bail!(CommitError::Changed),
+        }
+        if let Err(e) = self.dir.rename(&self.name, &into, name) {
+            if busy(&e) {
+                bail!(CommitError::Busy);
+            }
+            return Err(e.into());
+        }
+        #[cfg(unix)]
+        {
+            let _ = sync_folder(&self.dir);
+            let _ = sync_folder(&into);
+        }
+        Ok(to_rel)
     }
 }
 

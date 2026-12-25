@@ -12,6 +12,12 @@ use tempfile::tempdir;
 const BIN: &str = env!("CARGO_BIN_EXE_jalantol");
 const KEY: &str = "fedcba0987654321fedcba0987654321";
 
+/// Jalantol's data folder for every process these tests start.
+fn state() -> &'static Path {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| tempdir().unwrap()).path()
+}
+
 /// A share with a fixed key, its address, and the banner it printed.
 struct Share(Child, String, Vec<String>);
 impl Drop for Share {
@@ -22,6 +28,7 @@ impl Drop for Share {
 }
 fn share(root: &Path) -> Share {
     let mut child = Command::new(BIN)
+        .env("JALANTOL_STATE_DIR", state())
         .env("JALANTOL_TOKEN", KEY)
         .arg("serve")
         .arg(root)
@@ -47,6 +54,7 @@ fn share(root: &Path) -> Share {
 
 fn jalantol(key: &str, args: &[&str]) -> std::process::Output {
     Command::new(BIN)
+        .env("JALANTOL_STATE_DIR", state())
         .env("JALANTOL_TOKEN", key)
         .args(args)
         .output()
@@ -173,6 +181,7 @@ fn a_run_with_no_key_and_nobody_to_type_one_says_what_fixes_it() {
     // No share needed: the key is asked for before connecting. Port 9 has no
     // stored key on any machine that runs the tests.
     let out = Command::new(BIN)
+        .env("JALANTOL_STATE_DIR", state())
         .env_remove("JALANTOL_TOKEN")
         .args(["ls", "127.0.0.1:9"])
         .current_dir(dir.path())

@@ -47,7 +47,7 @@ pub fn shown(path: &Path) -> String {
 
 /// Advertised on every response so newer clients can use optional protocol
 /// features while older peers keep working.
-pub const FEATURES: &str = "tree,range,resume,delta,small";
+pub const FEATURES: &str = "tree,range,resume,delta,small,trash";
 /// Upload slots. A small file takes one; anything else takes `LARGE_SLOTS`, so
 /// four large uploads or 32 small ones can run at once.
 const UPLOAD_SLOTS: u32 = 32;
@@ -72,6 +72,8 @@ struct Share {
     uploads: Arc<Semaphore>,
     locks: LockMap,
     cache: files::HashCache,
+    /// This share's identity on this computer, sent with every listing.
+    uid: Option<String>,
     chunks: std::sync::Mutex<VecDeque<(String, Stamp, files::Chunks)>>,
     idle: Duration,
 }
@@ -116,8 +118,9 @@ pub async fn serve(
     root: PathBuf,
     listener: tokio::net::TcpListener,
     token: String,
-    // A key from JALANTOL_TOKEN is not printed: service logs keep the banner.
-    fixed: bool,
+    // A fixed key (JALANTOL_TOKEN, a key file) is not printed, only where it
+    // came from: service logs keep the banner.
+    fixed: Option<String>,
     write: bool,
     paused: Arc<AtomicBool>,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -138,6 +141,7 @@ pub async fn serve(
     let state = Arc::new(Share {
         paused,
         cache: files::HashCache::for_share(&root),
+        uid: crate::state::share_uid(&root),
         root,
         dir,
         token,
@@ -150,13 +154,12 @@ pub async fn serve(
         chunks: Default::default(),
         idle: Duration::from_secs(idle),
     });
-    let key = if fixed {
-        format!(
-            "set by JALANTOL_TOKEN (fingerprint {})",
+    let key = match fixed {
+        Some(source) => format!(
+            "{source} (fingerprint {})",
             crate::keystore::fingerprint(&state.token)
-        )
-    } else {
-        state.token.clone()
+        ),
+        None => state.token.clone(),
     };
     println!(
         "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {key}\nPress Ctrl+C to stop.",
@@ -232,7 +235,7 @@ pub async fn serve(
         )
         .route("/features", get(features))
         .route("/list", get(list))
-        .route("/file", get(download).put(upload))
+        .route("/file", get(download).put(upload).delete(trash))
         .route("/resume", get(resume))
         .route("/chunks", get(chunk_list))
         .route("/delta", post(delta))
@@ -414,7 +417,12 @@ async fn list(
         if heavy && q.path.is_empty() {
             let _ = s.cache.save();
         }
-        listing.map(web::Page::all).map_err(|_| INVALID)
+        listing
+            .map(|mut listing| {
+                listing.share_uid = s.uid.clone();
+                web::Page::all(listing)
+            })
+            .map_err(|_| INVALID)
     })
     .await
     .map(Json)
@@ -995,6 +1003,35 @@ async fn upload(
     Ok(StatusCode::CREATED)
 }
 
+/// Moves a file into the share's trash folder, for `sync --two-way --delete`,
+/// if it still has the content the client last agreed on (`old`): a file
+/// edited on the host since then is kept.
+async fn trash(State(s): State<Shared>, Query(q): Query<Params>) -> Result<StatusCode, Failure> {
+    writable(&s)?;
+    let old = q.old.ok_or(INVALID)?;
+    let rel = q.path;
+    let (share, path) = (s.clone(), rel.clone());
+    let stamp = blocking(move || match hashed(&share, &path)? {
+        (hash, stamp) if hash == old => Ok(stamp),
+        _ => Err(CONFLICT),
+    })
+    .await?;
+    let guard = lock_path(&s.locks, &rel).await;
+    blocking(move || {
+        let _guard = guard;
+        files::resolve(&s.root, &rel).map_err(|_| INVALID)?;
+        let at = files::Anchor::new(&s.dir, &rel, false).map_err(|_| INVALID)?;
+        at.trash(&s.dir, &rel, &stamp)
+            .map_err(|e| match e.downcast_ref::<CommitError>() {
+                Some(CommitError::Busy) => IN_USE,
+                Some(_) => CONFLICT,
+                None => IO_ERROR,
+            })?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 async fn chunk_list(
     State(s): State<Shared>,
     Query(q): Query<Params>,
@@ -1255,7 +1292,7 @@ mod tests {
             root.clone(),
             listener,
             "k".into(),
-            false,
+            None,
             true,
             Arc::new(AtomicBool::new(false)),
             async {

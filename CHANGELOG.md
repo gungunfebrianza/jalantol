@@ -5,6 +5,53 @@ Release notes for each tagged version. Older releases are described on the
 
 ## Unreleased
 
+### Two-way sync you can steer
+
+- **`--delete`**: a file deleted on one side since the last sync, and
+  unchanged on the other, is moved to the other side's `.jalantol-trash/DATE/`
+  folder instead of coming back. An edit still wins over a deletion, and
+  deletions count toward `--max-change`. The host needs this version too.
+- **`--keep-local PATH`** and **`--keep-remote PATH`** settle conflicts with
+  one side's version, for a file, a folder or (`.`) all of them. Before, the
+  only way to choose was `--push --replace` or `--replace`, which replaces
+  every differing file, not just the conflicted one.
+- A conflict ends the run with its own exit code, `7`, and `--schedule-status`
+  says `conflicts to resolve` instead of a plain failure.
+- History follows the share, not the address: the same share reached as
+  `kantor-pc` one day and `100.64.0.10` the next keeps one history instead of
+  turning every difference into a conflict. The host now sends an ID made
+  from a random ID of that computer and the shared folder, so two computers
+  sharing the same path are still told apart.
+- A restored file says why: `GET  logo.png  (deleted here; deletions are not
+  synced without --delete)`.
+- The history, the hash cache and the lock live in Jalantol's data folder
+  instead of the synced folder, so a cloud drive or backup no longer copies
+  them, and a copied folder does not bring someone else's history. The files
+  of older versions are moved on the first run.
+
+### Clearer sync output
+
+- A run that `--max-change` stops lists no transfers before saying it
+  stopped, so nothing looks done that was not; `--dry-run` still shows the
+  plan. Its message now says it counts deletions too.
+- Summaries read the same in both modes: `Sync: 1 sent, 6 received,
+  1 conflict` and `Sync: 1 copied, 6 identical, 0 skipped`, with `Plan: …`
+  for a dry run. Sizes in `ADD`/`UPDATE` lines read like the transfer line
+  (`318.0 kB`, not `318000 bytes`).
+- A downloaded file gets this computer's usual permissions (umask), and a
+  replaced one keeps its own. Received files used to be readable by you only.
+
+### Shares that run on their own, on every system
+
+- `jalantol service install` also works on **macOS** (a launchd agent that
+  starts at login and again after errors) and **Windows** (a Task Scheduler
+  task that starts at sign-in and again within 5 minutes if it stopped), with
+  a fixed key in a private file. `service status` and `service uninstall`
+  work there too, and the warning about running Jalantol from Downloads names
+  the right place for each system.
+- `jalantol serve --key-file FILE` reads a fixed key from a file, and
+  `serve --log FILE` writes its output to a file.
+
 ### A better Mac release
 
 - The Mac archive holds **Jalantol.app**, with the agent inside, so the

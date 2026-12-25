@@ -35,6 +35,7 @@ pub fn outcome(code: u8) -> String {
         exit::TIMED_OUT => format!("exit code {code} (stopped by --max-time)"),
         exit::TOO_MANY_CHANGES => format!("exit code {code} (stopped by --max-change)"),
         exit::NEEDS_ATTENTION => format!("exit code {code} (needs attention)"),
+        exit::CONFLICTS => format!("exit code {code} (conflicts to resolve)"),
         _ => format!("exit code {code} (failed)"),
     }
 }
@@ -192,6 +193,8 @@ pub mod exit {
     /// `drive status --check`: an upload is held, backups went missing, or
     /// versions failed a check.
     pub const NEEDS_ATTENTION: u8 = 6;
+    /// `sync --two-way`: conflicts are left for someone to resolve.
+    pub const CONFLICTS: u8 = 7;
 }
 
 /// `drive status --check` found something a person has to look at.

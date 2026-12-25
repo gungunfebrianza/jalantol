@@ -92,17 +92,54 @@ impl fmt::Display for TooManyChanges {
 }
 impl std::error::Error for TooManyChanges {}
 
-/// Stops a run before it overwrites more than `limit` percent of the files
-/// on one side: a source that changed that much at once may be damaged, and
-/// a sync would spread the damage.
-fn check_change(limit: Option<u8>, side: &str, overwrites: usize, total: usize) -> Result<()> {
+/// A two-way sync that left conflicts for someone to resolve: its own exit
+/// code, so a scheduled run says so instead of looking like any failure.
+#[derive(Debug)]
+pub struct Conflicts(String);
+impl fmt::Display for Conflicts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Conflicts {}
+
+/// How a two-way sync treats deletions and conflicts.
+#[derive(Default)]
+pub struct TwoWay {
+    /// A file deleted on one side since the last sync, and unchanged on the
+    /// other, is moved into the other side's trash folder.
+    pub delete: bool,
+    /// Conflicts at or below these paths ("" for all) take this computer's version.
+    pub keep_local: Vec<String>,
+    /// Conflicts at or below these paths ("" for all) take the share's version.
+    pub keep_remote: Vec<String>,
+}
+
+/// True when `path` is `prefix` or inside it; "" covers everything.
+fn under(prefix: &str, path: &str) -> bool {
+    prefix.is_empty()
+        || path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `1 conflict`, `2 conflicts`.
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Stops a run before it changes more than `limit` percent of the files on
+/// one side: a source that changed that much at once may be damaged, and a
+/// sync would spread the damage.
+fn check_change(limit: Option<u8>, side: &str, changes: usize, total: usize) -> Result<()> {
     let Some(limit) = limit else { return Ok(()) };
     let total = total.max(1);
     // One edited file alone is not a sign of damage.
-    if overwrites >= 2 && overwrites * 100 > usize::from(limit) * total {
+    if changes >= 2 && changes * 100 > usize::from(limit) * total {
         return Err(TooManyChanges(format!(
-            "stopped before writing anything: this run would overwrite {overwrites} of the {total} files {side} ({}%), more than --max-change {limit}%. A folder that changed this much at once may be damaged, as by ransomware. Open a few of the changed files; if the change is expected, run once without --max-change",
-            overwrites * 100 / total
+            "stopped before writing anything: this run would overwrite or delete {changes} of the {total} files {side} ({}%), more than --max-change {limit}%. A folder that changed this much at once may be damaged, as by ransomware. See which files with --dry-run and open a few of them; if the change is expected, run once without --max-change",
+            changes * 100 / total
         ))
         .into());
     }
@@ -155,6 +192,8 @@ struct Features {
     delta: bool,
     /// The host takes many small uploads at once.
     small: bool,
+    /// The host moves files into its trash for `sync --two-way --delete`.
+    trash: bool,
 }
 
 impl Features {
@@ -166,6 +205,7 @@ impl Features {
             resume: has("resume"),
             delta: has("delta"),
             small: has("small"),
+            trash: has("trash"),
         }
     }
 }
@@ -342,8 +382,29 @@ impl Read for DeltaBody {
     }
 }
 
+/// The hash cache of a local folder, kept with its state outside it. A real
+/// run moves the one versions up to 0.8.4 kept in the folder; a dry run, which
+/// writes nothing, reads it where it is.
+fn folder_cache(root: &Path, dry_run: bool) -> Result<HashCache> {
+    let legacy = root.join(CACHE_FILE);
+    let path = if dry_run {
+        let path = crate::state::folder(root).join("hashes.json");
+        if path.exists() || !legacy.exists() {
+            path
+        } else {
+            legacy
+        }
+    } else {
+        let path = crate::state::create(root)?.join("hashes.json");
+        crate::state::adopt(&legacy, &path);
+        path
+    };
+    Ok(HashCache::open(path))
+}
+
 /// An exclusive lock on a sync folder, held for the life of the process so two
-/// `sync --every` loops cannot interleave writes or state updates.
+/// `sync --every` loops cannot interleave writes or state updates. It lives
+/// with the folder's state, outside the folder.
 pub struct SyncLock(#[allow(dead_code)] File);
 
 impl SyncLock {
@@ -352,18 +413,35 @@ impl SyncLock {
             ensure!(!push, "local source does not exist");
             fs::create_dir_all(folder)?;
         }
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(folder.join(LOCK_FILE))?;
+        let root = folder.canonicalize()?;
+        let open = |path: &Path| {
+            File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+        };
+        let file = open(&crate::state::create(&root)?.join("sync.lock"))?;
         fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
             anyhow!(
                 "another Jalantol sync is already running for {}",
                 folder.display()
             )
         })?;
+        // Versions up to 0.8.4 locked a file inside the folder. Remove it,
+        // unless such a version is running a sync of this folder right now.
+        let legacy = root.join(LOCK_FILE);
+        if legacy.exists() {
+            let old = open(&legacy)?;
+            ensure!(
+                fs2::FileExt::try_lock_exclusive(&old).is_ok(),
+                "another Jalantol sync is already running for {}",
+                folder.display()
+            );
+            drop(old);
+            let _ = fs::remove_file(&legacy);
+        }
         Ok(Self(file))
     }
 }
@@ -551,6 +629,7 @@ impl Peer {
         };
         let mut out = Listing {
             share_id: first.share_id.clone(),
+            share_uid: first.share_uid.clone(),
             folder: first.folder.clone(),
             write: first.write,
             ..Listing::default()
@@ -685,7 +764,7 @@ impl Peer {
         if let Some(hash) = expected {
             check_claim(&response, hash)?;
         }
-        let mut tmp = files::stage(dest)?;
+        let mut tmp = files::stage_content(dest)?;
         let mut digest = Sha256::new();
         let count = {
             let mut out = BufWriter::with_capacity(1 << 20, tmp.as_file_mut());
@@ -827,7 +906,7 @@ impl Peer {
         let have: HashMap<&str, &files::Chunk> =
             local.chunks.iter().map(|c| (c.hash.as_str(), c)).collect();
         let reusable = |c: &files::Chunk| have.get(c.hash.as_str()).filter(|l| l.len == c.len);
-        let mut tmp = files::stage(dest)?;
+        let mut tmp = files::stage_content(dest)?;
         let mut whole = Sha256::new();
         let mut reused = 0;
         {
@@ -1169,6 +1248,72 @@ impl Peer {
         failures
     }
 
+    /// Where the versions a two-way pair last agreed on are kept, and what
+    /// they are. The pair is the share's identity on its computer, so the
+    /// same share reached by name or by address keeps one history. History
+    /// of hosts and clients up to 0.8.4 (keyed by the address, and kept in
+    /// the folder) is picked up; a dry run only reads it.
+    fn history(
+        &self,
+        root: &Path,
+        remote: &Listing,
+        dry: bool,
+    ) -> Result<(PathBuf, BTreeMap<String, String>)> {
+        let id = remote
+            .share_id
+            .as_deref()
+            .context("upgrade the host to support two-way sync")?;
+        let legacy = hex::encode(Sha256::digest(format!("{}:{id}", self.url)));
+        let pair = match &remote.share_uid {
+            Some(uid) => hex::encode(Sha256::digest(format!("share:{uid}"))),
+            None => legacy.clone(),
+        };
+        let dir = crate::state::folder(root);
+        let path = dir.join(format!("two-way-{}.json", &pair[..32]));
+        let older = [
+            dir.join(format!("two-way-{}.json", &legacy[..32])),
+            root.join(format!(".jalantol-{legacy}.json")),
+        ];
+        let mut read_from = path.clone();
+        if !path.exists() {
+            for old in older.iter().filter(|o| **o != path) {
+                if !old.exists() {
+                    continue;
+                }
+                if dry {
+                    read_from = old.clone();
+                } else {
+                    crate::state::create(root)?;
+                    crate::state::adopt(old, &path);
+                }
+                break;
+            }
+        }
+        let previous = match read_from.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "invalid sync history");
+                serde_json::from_reader(std::io::BufReader::new(File::open(&read_from)?))
+                    .context("invalid sync history. Back up both folders before resetting it")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e.into()),
+        };
+        Ok((path, previous))
+    }
+
+    /// Moves `path` into the share's trash, if it still has `hash` there.
+    fn trash(&self, path: &str, hash: &str) -> Result<()> {
+        retrying(|| {
+            Ok(self
+                .uploader
+                .delete(format!("{}/file", self.url))
+                .bearer_auth(&self.token)
+                .query(&[("path", path), ("old", hash)]))
+        })?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn reconcile(
         &self,
         root: &Path,
@@ -1177,6 +1322,7 @@ impl Peer {
         dry: bool,
         cache: &HashCache,
         max_change: Option<u8>,
+        options: &TwoWay,
     ) -> Result<()> {
         type Hashes = BTreeMap<String, String>;
         fn hashes(list: Listing) -> Result<(Hashes, HashMap<String, u64>)> {
@@ -1192,28 +1338,34 @@ impl Peer {
                 .collect::<Result<_>>()?;
             Ok((hashes, sizes))
         }
-        let id = remote
-            .share_id
-            .as_deref()
-            .context("upgrade the host to support two-way sync")?;
-        let pair = hex::encode(Sha256::digest(format!("{}:{id}", self.url)));
-        let state = root.join(format!(".jalantol-{pair}.json"));
-        let previous: Hashes = match state.symlink_metadata() {
-            Ok(meta) => {
-                ensure!(meta.is_file(), "invalid sync history");
-                serde_json::from_reader(std::io::BufReader::new(File::open(&state)?))
-                    .context("invalid sync history. Back up both folders before resetting it")?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Hashes::new(),
-            Err(e) => return Err(e.into()),
-        };
+        /// A file one side deleted since the last sync.
+        struct Deletion {
+            path: String,
+            /// The copy to remove is this computer's (deleted on the share).
+            here: bool,
+            hash: String,
+            baseline: String,
+        }
+        if options.delete && !dry {
+            ensure!(
+                self.features().trash,
+                "the host is older than this version: upgrade Jalantol there to sync deletions with --delete"
+            );
+        }
+        let (state, previous) = self.history(root, &remote, dry)?;
         let (local, local_sizes) = hashes(local)?;
         let (remote, remote_sizes) = hashes(remote)?;
         let paths: BTreeSet<_> = local.keys().chain(remote.keys()).collect();
         let clashes = colliding(paths.iter().map(|p| p.as_str()));
         let mut next = Hashes::new();
         let mut jobs = vec![];
+        let mut deletions = vec![];
+        // Printed once --max-change allows the run, so a stopped run does not
+        // list transfers as if they had happened.
+        let mut plan = vec![];
+        let mut used = HashSet::new();
         let (mut sent, mut received, mut conflicts) = (0, 0, 0);
+        let restored = "deletions are not synced without --delete";
         for path in paths {
             let baseline = previous.get(path);
             let here = local.get(path);
@@ -1226,23 +1378,80 @@ impl Peer {
                 }
                 continue;
             }
+            // Whether --keep-local (`here`) or --keep-remote covers this path.
+            let mut keep = |here: bool| {
+                let list = if here {
+                    &options.keep_local
+                } else {
+                    &options.keep_remote
+                };
+                let i = list.iter().position(|p| under(p, path))?;
+                used.insert((here, i));
+                Some(())
+            };
             // Reconcile only when at most one side has changed since agreement.
-            // Missing files are restored, never interpreted as deletion requests.
-            let (push, hash, old) = match (here, there) {
+            // A missing file is restored unless --delete, and a deletion never
+            // wins over an edit on the other side.
+            let (push, hash, old, note) = match (here, there) {
                 (Some(a), Some(b)) if a == b => {
                     next.insert(path.clone(), a.clone());
                     continue;
                 }
-                (Some(a), None) => (true, a, None),
-                (None, Some(b)) => (false, b, None),
-                (Some(a), Some(b)) if baseline == Some(b) => (true, a, Some(b)),
-                (Some(a), Some(b)) if baseline == Some(a) => (false, b, Some(a)),
-                _ => {
-                    println!("CONFLICT  {path}  (both versions kept)");
-                    conflicts += 1;
-                    // Keep a conflict unresolved until both contents agree.
-                    continue;
+                (Some(a), None) | (None, Some(a)) => {
+                    let push = here.is_some();
+                    let deleted = match push {
+                        true => "deleted on the share",
+                        false => "deleted here",
+                    };
+                    match baseline {
+                        Some(b) if b == a && options.delete => {
+                            plan.push(format!(
+                                "DELETE  {path}  ({deleted}; moved to the trash {})",
+                                if push { "here" } else { "on the share" }
+                            ));
+                            deletions.push(Deletion {
+                                path: path.clone(),
+                                here: push,
+                                hash: a.clone(),
+                                baseline: b.clone(),
+                            });
+                            continue;
+                        }
+                        Some(b) if b == a => (push, a, None, format!("  ({deleted}; {restored})")),
+                        Some(_) => (
+                            push,
+                            a,
+                            None,
+                            format!("  ({deleted}, edited on the other side: kept)"),
+                        ),
+                        None => (push, a, None, String::new()),
+                    }
                 }
+                (Some(a), Some(b)) if baseline == Some(b) => (true, a, Some(b), String::new()),
+                (Some(a), Some(b)) if baseline == Some(a) => (false, b, Some(a), String::new()),
+                (Some(a), Some(b)) => {
+                    if keep(true).is_some() {
+                        (
+                            true,
+                            a,
+                            Some(b),
+                            "  (conflict: keeping this computer's version)".into(),
+                        )
+                    } else if keep(false).is_some() {
+                        (
+                            false,
+                            b,
+                            Some(a),
+                            "  (conflict: keeping the share's version)".into(),
+                        )
+                    } else {
+                        println!("CONFLICT  {path}  (both versions kept)");
+                        conflicts += 1;
+                        // Keep a conflict unresolved until both contents agree.
+                        continue;
+                    }
+                }
+                (None, None) => continue,
             };
             let direction = if push {
                 sent += 1;
@@ -1251,7 +1460,7 @@ impl Peer {
                 received += 1;
                 "GET"
             };
-            item!("{direction}  {path}");
+            plan.push(format!("{direction}  {path}{note}"));
             // Until the transfer succeeds, the old agreement still holds.
             if let Some(b) = baseline {
                 next.insert(path.clone(), b.clone());
@@ -1265,20 +1474,58 @@ impl Peer {
                 size: sizes.get(path).copied().unwrap_or_default(),
             });
         }
-        let overwrites = |push: bool| {
+        for (list, here) in [(&options.keep_local, true), (&options.keep_remote, false)] {
+            for (i, path) in list.iter().enumerate() {
+                if !used.contains(&(here, i)) {
+                    eprintln!(
+                        "No conflict at {}: {} only settles conflicts",
+                        if path.is_empty() { "." } else { path },
+                        if here {
+                            "--keep-local"
+                        } else {
+                            "--keep-remote"
+                        }
+                    );
+                }
+            }
+        }
+        let changes = |push: bool| {
             jobs.iter()
                 .filter(|j| j.push == push && j.old.is_some())
                 .count()
+                + deletions.iter().filter(|d| d.here != push).count()
         };
-        check_change(max_change, "in this folder", overwrites(false), local.len())?;
-        check_change(max_change, "on the share", overwrites(true), remote.len())?;
+        let allowed = check_change(max_change, "in this folder", changes(false), local.len())
+            .and_then(|()| check_change(max_change, "on the share", changes(true), remote.len()));
+        if allowed.is_err() && !dry {
+            return allowed;
+        }
+        for line in &plan {
+            item!("{line}");
+        }
         let mut failures = vec![];
         if !dry {
+            crate::state::create(root)?;
             let save = |map: &Hashes| -> Result<()> {
                 files::durable_write(&state, &serde_json::to_vec(map)?)
             };
+            for d in &deletions {
+                let result = if d.here {
+                    files::resolve(root, &d.path)
+                        .and_then(|file| verify_old(cache, &d.path, &file, &d.hash))
+                        .and_then(|stamp| files::trash_ambient(root, &d.path, &stamp))
+                        .map(drop)
+                } else {
+                    self.trash(&d.path, &d.hash)
+                };
+                if let Err(e) = result {
+                    eprintln!("FAILED  {}  ({e:#})", d.path);
+                    failures.push(d.path.clone());
+                    next.insert(d.path.clone(), d.baseline.clone());
+                }
+            }
             let progress = Mutex::new((next, Instant::now()));
-            failures = self.run(root, &jobs, cache, |job| {
+            failures.extend(self.run(root, &jobs, cache, |job| {
                 let mut guard = progress.lock().unwrap_or_else(PoisonError::into_inner);
                 let (map, saved) = &mut *guard;
                 map.insert(job.path.clone(), job.hash.clone());
@@ -1286,32 +1533,45 @@ impl Peer {
                 if saved.elapsed() > Duration::from_secs(2) && save(map).is_ok() {
                     *saved = Instant::now();
                 }
-            });
+            }));
             let (next, _) = progress
                 .into_inner()
                 .unwrap_or_else(PoisonError::into_inner);
-            if next != previous {
+            if next != previous || !state.exists() {
                 save(&next)?;
             }
         }
-        let failed = if failures.is_empty() {
-            String::new()
+        let mut summary = if dry {
+            format!("Plan: {sent} to send, {received} to receive")
         } else {
-            format!(", {} failed", failures.len())
+            format!("Sync: {sent} sent, {received} received")
         };
-        println!(
-            "{}: {sent} send, {received} receive, {conflicts} conflicts{failed}",
-            if dry { "Plan" } else { "Sync" }
-        );
+        if !deletions.is_empty() {
+            let n = deletions.len();
+            summary += &if dry {
+                format!(", {n} to delete")
+            } else {
+                format!(", {n} deleted")
+            };
+        }
+        summary += &format!(", {}", count(conflicts, "conflict", "conflicts"));
+        if !failures.is_empty() {
+            summary += &format!(", {} failed", failures.len());
+        }
+        println!("{summary}");
+        allowed?;
         ensure!(
             failures.is_empty(),
-            "{} transfers failed and will be retried on the next sync",
-            failures.len()
+            "{} will be retried on the next sync",
+            count(failures.len(), "failed transfer", "failed transfers")
         );
-        ensure!(
-            dry || conflicts == 0,
-            "resolve conflicts by making both versions identical, then sync again"
-        );
+        if !dry && conflicts > 0 {
+            return Err(Conflicts(format!(
+                "{} to resolve: make both versions the same, keep both under different names, or choose one with --keep-local PATH or --keep-remote PATH, then sync again",
+                count(conflicts, "conflict", "conflicts")
+            ))
+            .into());
+        }
         Ok(())
     }
 
@@ -1321,7 +1581,7 @@ impl Peer {
         push: bool,
         replace: bool,
         dry_run: bool,
-        two_way: bool,
+        two_way: Option<&TwoWay>,
         max_change: Option<u8>,
     ) -> Result<()> {
         let tree = self.features().tree;
@@ -1331,7 +1591,7 @@ impl Peer {
             self.list("", true)?
         };
         ensure!(
-            !(push || two_way) || first.write || dry_run,
+            !(push || two_way.is_some()) || first.write || dry_run,
             "read-only share. Restart with --write to upload"
         );
         let exists = folder.try_exists()?;
@@ -1341,7 +1601,7 @@ impl Peer {
         }
         let (root, local, cache) = if exists || !dry_run {
             let root = folder.canonicalize()?;
-            let cache = HashCache::open(root.join(CACHE_FILE));
+            let cache = folder_cache(&root, dry_run)?;
             let local = files::list_cached(&root, "", true, true, Some(&cache))?;
             (root, local, cache)
         } else {
@@ -1370,8 +1630,8 @@ impl Peer {
                 eprintln!("UNREADABLE  {side}  {path}  (in use, vanished or changing; skipped)");
             }
         }
-        let result = if two_way {
-            self.reconcile(&root, local, remote, dry_run, &cache, max_change)
+        let result = if let Some(options) = two_way {
+            self.reconcile(&root, local, remote, dry_run, &cache, max_change, options)
         } else {
             self.one_way(
                 &root, local, remote, push, replace, dry_run, &cache, max_change,
@@ -1413,8 +1673,10 @@ impl Peer {
                 .map(|e| e.path.as_str())
                 .chain(hashes.keys().map(String::as_str)),
         );
-        let (mut same, mut conflicts) = (0, 0);
+        let (mut same, mut skipped) = (0, 0);
         let mut jobs = vec![];
+        // Printed once --max-change allows the run.
+        let mut plan = vec![];
         for entry in src.entries {
             let path = entry.path;
             let hash = entry.hash.context("missing source hash")?;
@@ -1425,16 +1687,16 @@ impl Peer {
             }
             if old.is_none() && collides(&path, &clashes) {
                 println!("SKIP collision  {path}  (name differs only by case or Unicode form)");
-                conflicts += 1;
+                skipped += 1;
                 continue;
             }
             if old.is_some() && !replace {
                 println!("SKIP changed  {path}");
-                conflicts += 1;
+                skipped += 1;
                 continue;
             }
             let action = if old.is_some() { "UPDATE" } else { "ADD" };
-            item!("{action}  {path}  ({} bytes)", entry.size);
+            plan.push(format!("{action}  {path}  ({})", size(entry.size)));
             jobs.push(Job {
                 old: old.cloned(),
                 path,
@@ -1443,7 +1705,7 @@ impl Peer {
                 size: entry.size,
             });
         }
-        check_change(
+        let allowed = check_change(
             max_change,
             if push {
                 "on the share"
@@ -1452,27 +1714,36 @@ impl Peer {
             },
             jobs.iter().filter(|j| j.old.is_some()).count(),
             hashes.len(),
-        )?;
+        );
+        if allowed.is_err() && !dry_run {
+            return allowed;
+        }
+        for line in &plan {
+            item!("{line}");
+        }
         let failures = if dry_run {
             vec![]
         } else {
             self.run(root, &jobs, cache, |_| {})
         };
-        let mode = if dry_run { "planned" } else { "copied" };
-        let changed = jobs.len() - failures.len();
-        let failed = if failures.is_empty() {
-            String::new()
+        let mut summary = if dry_run {
+            format!("Plan: {} to copy", jobs.len())
         } else {
-            format!(", {} failed", failures.len())
+            format!("Sync: {} copied", jobs.len() - failures.len())
         };
-        println!("{changed} {mode}, {same} identical, {conflicts} changed files skipped{failed}");
-        if conflicts > 0 {
+        summary += &format!(", {same} identical, {skipped} skipped");
+        if !failures.is_empty() {
+            summary += &format!(", {} failed", failures.len());
+        }
+        println!("{summary}");
+        if skipped > 0 && !replace {
             eprintln!("Use --replace to update changed files from the source.")
         }
+        allowed?;
         ensure!(
             failures.is_empty(),
-            "{} transfers failed and will be retried on the next sync",
-            failures.len()
+            "{} will be retried on the next sync",
+            count(failures.len(), "failed transfer", "failed transfers")
         );
         Ok(())
     }
@@ -1481,6 +1752,15 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_paths_cover_folders_and_counts_read_well() {
+        assert!(under("", "a/b"));
+        assert!(under("docs", "docs/a") && under("docs", "docs"));
+        assert!(!under("docs", "docsx/a") && !under("docs/a", "docs"));
+        assert_eq!(count(1, "conflict", "conflicts"), "1 conflict");
+        assert_eq!(count(0, "conflict", "conflicts"), "0 conflicts");
+    }
 
     #[test]
     fn sizes_read_like_people_write_them() {

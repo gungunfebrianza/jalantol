@@ -2,7 +2,7 @@
 title: "Sync Dua Arah Mac dan Windows Tanpa Drama: Konflik, File yang Dihapus, dan --dry-run"
 date: 2026-12-25 10:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.4
+version: Jalantol 0.8.4; bagian 🆕 untuk rilis sesudah 0.8.4
 tags: [tutorial, macos, windows, sync, two-way, tailscale, konflik]
 ---
 
@@ -100,7 +100,9 @@ Press Ctrl+C to stop.
 - **`read + write`** memastikan share ini boleh menerima file. Tanpa `--write`, sync dua arah berhenti dengan `read-only share`.
 - **`Access key`** adalah kunci share ini. Perlakukan seperti password. Setiap kali `serve` dijalankan ulang, kuncinya berganti.
 
-Biarkan jendela PowerShell ini terbuka selama kamu ingin Mac bisa sync. Lebih suka tanpa terminal? Aplikasi desktop bisa membagikan folder dengan dua klik. Lihat [Bagikan Folder dalam Dua Klik](2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md), dan centang **Allow uploads and replacements** supaya share-nya bisa ditulis.
+Biarkan jendela PowerShell ini terbuka selama kamu ingin Mac bisa sync.
+
+> 🆕 **Rilis sesudah 0.8.4:** `jalantol service install D:\Proyek --write` menjalankan share ini sendiri lewat Task Scheduler, setiap kali kamu masuk ke Windows, dengan **key yang tetap**. Key-nya dicetak sekali; simpan di Mac dengan `key save`, dan kamu tidak perlu menyimpannya lagi setelah PC restart. `jalantol service status` menampilkan keadaannya, `jalantol service uninstall` menghapusnya. Jaga supaya PC tidak tidur selama Mac perlu sync. Lebih suka tanpa terminal? Aplikasi desktop bisa membagikan folder dengan dua klik. Lihat [Bagikan Folder dalam Dua Klik](2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md), dan centang **Allow uploads and replacements** supaya share-nya bisa ditulis.
 
 > ⚠️ **Bagikan folder proyek saja**, bukan seluruh `D:\` atau folder Documents. Sync dua arah menyamakan **seluruh** isi share, termasuk subfolder.
 
@@ -119,6 +121,8 @@ Jalantol menanyakan key (tidak tampil saat diketik), mencobanya ke share, lalu m
 Kalau share di PC dijalankan ulang, key-nya berganti dan sync akan menolak dengan `Invalid access key`. Jalankan `jalantol key save 100.64.0.10` lagi dengan key yang baru.
 
 > ℹ️ **Kenapa alamat `100.x` dan bukan nama PC?** Riwayat sync dua arah dicatat per alamat host, port, dan folder share. Kalau hari ini kamu menulis `100.64.0.10` dan besok `kantor-pc`, Jalantol menganggapnya pasangan baru dan mulai membandingkan dari awal. Pilih satu, lalu pakai terus. Di 0.8.4, sync terjadwal di Mac juga hanya bisa memakai alamat `100.x`.
+>
+> 🆕 Rilis sesudah 0.8.4 mencatat riwayat per **share** (komputer dan foldernya), bukan per alamat yang kamu ketik. `kantor-pc` dan `100.64.0.10` lalu berbagi satu riwayat, dan sync terjadwal juga bisa memakai nama.
 
 ---
 
@@ -163,6 +167,8 @@ Sekarang kedua mesin punya tujuh file yang sama, dan Jalantol sudah mencatat ver
 
 Kalau kamu membuka `~/Proyek` di Terminal dengan `ls -a`, ada beberapa file baru yang diawali `.jalantol-`. Di situlah riwayat dan cache sidik jari file disimpan. **Jangan dihapus.** Tanpa file itu, sync berikutnya mulai membandingkan dari awal, dan setiap file yang kebetulan berbeda di kedua sisi menjadi konflik. Jalantol sendiri tidak pernah menyinkronkan file yang diawali titik, jadi file-file ini (dan `.DS_Store` buatan Finder) tidak ikut ke PC.
 
+> 🆕 **Rilis sesudah 0.8.4** menyimpan riwayat ini di folder data Jalantol (`~/Library/Application Support/jalantol/sync`), bukan di `~/Proyek`. Folder proyekmu jadi bersih, dan iCloud Drive atau backup yang menyalin `~/Proyek` tidak ikut menyalin riwayatnya. File `.jalantol-` lama dipindahkan otomatis saat sync pertama dengan versi baru.
+
 ---
 
 ## 7. Edit di dua mesin, satu perintah
@@ -204,6 +210,22 @@ Hal yang sama berlaku untuk **mengganti nama** dan **memindahkan** file. Setelah
 
 > 🗑️ **Bagaimana kalau saya lupa?** Tidak ada yang hilang: paling buruk, ada file lama yang muncul lagi. Itu jauh lebih mudah diperbaiki daripada file yang hilang di kedua mesin.
 
+### 🆕 Rilis sesudah 0.8.4: `--delete`
+
+Rilis sesudah 0.8.4 menjelaskan sendiri kenapa file kembali: `GET  Desain/logo-lama.png  (deleted here; deletions are not synced without --delete)`. Kalau kamu memang ingin penghapusan ikut tersinkron, tambahkan **`--delete`**:
+
+```bash
+jalantol sync 100.64.0.10 ~/Proyek --two-way --delete --dry-run
+jalantol sync 100.64.0.10 ~/Proyek --two-way --delete
+```
+
+File yang kamu hapus di satu mesin, dan **tidak diubah** di mesin lain sejak sync terakhir, tidak dihapus permanen di mesin lain. File itu **dipindahkan ke folder `.jalantol-trash/TANGGAL/`** di sana (`DELETE  Desain/logo-lama.png  (deleted here; moved to the trash on the share)`). Folder itu diawali titik, jadi tidak pernah ikut tersinkron, dan kamu bisa mengambil file dari situ kalau ternyata masih perlu. Kosongkan sendiri sesekali.
+
+- Kalau mesin lain **mengedit** file itu, editnya menang: file itu kembali, tidak dihapus.
+- Mengganti nama juga ikut tersinkron: nama baru dikirim, nama lama masuk trash.
+- Penghapusan ikut dihitung oleh `--max-change` ([bagian 11](#11-pengaman-dari-folder-yang-rusak---max-change)). Ransomware yang menghapus file asli tetap tertahan.
+- Jalantol di **PC juga harus versi baru**, karena PC-lah yang memindahkan filenya ke trash.
+
 ---
 
 ## 9. Saat kedua mesin mengedit file yang sama: konflik
@@ -213,6 +235,8 @@ Pagi ini rekan di kantor menambahkan rencana tahap 2 ke `catatan-rapat.md` di PC
 ![echo menambah baris tahap 3 di Mac, lalu sync: CONFLICT catatan-rapat.md (both versions kept), Sync: 0 send, 0 receive, 1 conflicts, Error: resolve conflicts by making both versions identical, then sync again. echo $? menampilkan 1](images/2026-12-25-sync-dua-arah-mac-dan-windows/05-konflik.png)
 
 *Konflik: kedua versi dibiarkan apa adanya, dan sync berakhir dengan kode keluar 1.*
+
+> 🆕 Rilis sesudah 0.8.4 memakai kode keluar **7** khusus untuk konflik, dan `--schedule-status` menulis `conflicts to resolve`. Sync terjadwal yang tertahan konflik jadi bisa dibedakan dari PC yang sedang mati.
 
 Yang terjadi:
 
@@ -267,6 +291,16 @@ jalantol sync 100.64.0.10 ~/Proyek --two-way
 - **`--push --replace`** mengirim file dari Mac dan **menimpa** file yang berbeda di PC.
 - Mau memakai **versi PC**? Pakai `--replace` tanpa `--push`: file PC menimpa file Mac yang berbeda.
 
+> 🆕 **Rilis sesudah 0.8.4: `--keep-local` dan `--keep-remote`.** Pilih versi untuk file yang konflik saja, tanpa menyentuh file lain:
+>
+> ```bash
+> jalantol sync 100.64.0.10 ~/Proyek --two-way --keep-local Laporan/laporan-akhir.docx   # versi Mac
+> jalantol sync 100.64.0.10 ~/Proyek --two-way --keep-remote Laporan                     # versi PC, untuk satu folder
+> jalantol sync 100.64.0.10 ~/Proyek --two-way --keep-local .                            # versi Mac, untuk semua konflik
+> ```
+>
+> `--keep-local` dan `--keep-remote` hanya berlaku untuk file yang konflik. File lain tetap mengikuti aturan biasa. Dengan versi ini, peringatan di bawah tidak berlaku lagi.
+
 > ⚠️ **Selalu `--dry-run` dulu untuk Cara B.** `--replace` menimpa **setiap** file yang berbeda, bukan hanya file yang konflik. Rencananya harus berisi file yang konflik saja (`1 planned` di contoh ini). Kalau rencananya berisi file lain, berarti ada perubahan yang belum tersinkron. Jalankan dulu sync dua arah, selesaikan konfliknya satu per satu, atau pakai Cara A.
 
 ---
@@ -284,6 +318,8 @@ jalantol sync 100.64.0.10 ~/Proyek --two-way --max-change 30
 ![sync --two-way --max-change 30 merencanakan GET untuk ketujuh file, lalu berhenti: stopped before writing anything: this run would overwrite 7 of the 7 files in this folder (100%), more than --max-change 30%. echo $? menampilkan 5](images/2026-12-25-sync-dua-arah-mac-dan-windows/08-max-change.png)
 
 *Ketujuh file di PC berubah sekaligus. Jalantol berhenti **sebelum menulis apa pun**, dan salinan di Mac tetap utuh.*
+
+> 🆕 Di 0.8.4, baris `GET` di atas tercetak sebelum pesan berhenti, seolah-olah file itu sudah diambil. Padahal belum. Rilis sesudah 0.8.4 hanya mencetak pesannya. Untuk melihat daftar filenya, jalankan perintah yang sama dengan `--dry-run`.
 
 `--max-change 30` artinya: kalau sync ini akan **menimpa lebih dari 30% file** di salah satu sisi, berhenti dulu. Kode keluarnya `5`, jadi skrip atau jadwal bisa membedakannya dari error lain.
 
@@ -330,8 +366,8 @@ jalantol sync 100.64.0.10 ~/Proyek --schedule-status
 | --- | --- |
 | **Jalankan sync dua arah dari satu client saja** (di sini: Mac). | Riwayat versi yang disepakati disimpan di client yang menjalankan sync. Dari mesin lain, riwayat itu tidak ada, jadi Jalantol mulai membandingkan dari awal dan setiap file yang berbeda menjadi konflik. |
 | **Pakai alamat, port, dan folder share yang sama setiap kali.** | Riwayat dicatat per pasangan. Mengganti salah satunya berarti mulai membandingkan dari awal. |
-| **Jangan hapus file `.jalantol-*` di folder Mac.** | Itu riwayatnya. Tanpa riwayat, setiap perbedaan menjadi konflik. |
-| **Hapus, ganti nama, dan pindahkan file di kedua mesin.** | Penghapusan tidak pernah disebarkan ([bagian 8](#8-file-yang-dihapus-kembali-lagi)). |
+| **Jangan hapus file `.jalantol-*` di folder Mac** (0.8.4). | Itu riwayatnya. Tanpa riwayat, setiap perbedaan menjadi konflik. 🆕 Sesudah 0.8.4 riwayatnya ada di folder data Jalantol. |
+| **Hapus, ganti nama, dan pindahkan file di kedua mesin**, atau 🆕 pakai `--delete`. | Tanpa `--delete`, penghapusan tidak pernah disebarkan ([bagian 8](#8-file-yang-dihapus-kembali-lagi)). |
 | **`--dry-run` dulu saat ragu.** | Rencana tidak mengubah apa pun, termasuk riwayat. |
 | **Selalu pakai `--max-change`** untuk sync otomatis. | Satu sisi yang rusak tidak boleh merusak sisi lain ([bagian 11](#11-pengaman-dari-folder-yang-rusak---max-change)). |
 | **Tetap punya backup.** | Sync menyamakan dua folder, termasuk kesalahan yang kamu buat dengan sengaja. Backup berversi seperti [backup Google Drive](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md) bisa mengembalikan versi kemarin. |
@@ -344,8 +380,8 @@ Beberapa hal yang sengaja **tidak** disinkronkan: nama yang diawali titik (`.git
 
 | Pesan | Artinya | Solusi |
 | --- | --- | --- |
-| `CONFLICT  ...  (both versions kept)` lalu `Error: resolve conflicts by making both versions identical, then sync again` | Kedua mesin mengubah file yang sama secara berbeda. | Ikuti [bagian 10](#10-menyelesaikan-konflik). Setiap sync melaporkan konflik yang sama sampai kedua versi identik. |
-| Banyak `CONFLICT` sekaligus, padahal kamu tidak mengedit apa-apa | Riwayat sync hilang atau tidak dipakai: alamat, port, atau folder share berbeda dari biasanya, atau file `.jalantol-*` terhapus. | Pakai lagi alamat dan port yang biasa. Kalau riwayatnya memang hilang, pilih satu versi untuk seluruh folder dengan Cara B ([bagian 10.2](#102-cara-b-pilih-salah-satu-versi)), setelah `--dry-run`. |
+| `CONFLICT  ...  (both versions kept)` lalu `Error: resolve conflicts by making both versions identical, then sync again` (🆕 sesudah 0.8.4: `Error: 1 conflict to resolve: ...`) | Kedua mesin mengubah file yang sama secara berbeda. | Ikuti [bagian 10](#10-menyelesaikan-konflik). Setiap sync melaporkan konflik yang sama sampai kedua versi identik. |
+| Banyak `CONFLICT` sekaligus, padahal kamu tidak mengedit apa-apa | Riwayat sync hilang atau tidak dipakai: alamat, port, atau folder share berbeda dari biasanya, atau file `.jalantol-*` terhapus. | Pakai lagi alamat dan port yang biasa. Kalau riwayatnya memang hilang, pilih satu versi untuk seluruh folder dengan Cara B ([bagian 10.2](#102-cara-b-pilih-salah-satu-versi)), setelah `--dry-run`, atau 🆕 dengan `--keep-local .` sesudah 0.8.4. |
 | File yang sudah dihapus muncul lagi | Dihapus di satu mesin saja. | Hapus juga di mesin lain ([bagian 8](#8-file-yang-dihapus-kembali-lagi)). |
 | `Error: read-only share. Restart with --write to upload` | Share di PC dimulai tanpa `--write`. | Hentikan share (Ctrl+C) dan jalankan lagi dengan `--write`. Setelah itu simpan key barunya di Mac. |
 | `Error: 401 Unauthorized: Invalid access key` | Share di PC sudah dimulai ulang, jadi key-nya berganti. | `jalantol key save 100.64.0.10` dengan key yang baru. |
@@ -378,6 +414,18 @@ jalantol sync 100.64.0.10 ~/Proyek --schedule-status                  # hasil sy
 # Konflik, Cara B: pilih versi Mac (atau tanpa --push untuk versi PC)
 jalantol sync 100.64.0.10 ~/Proyek --push --replace --dry-run
 jalantol sync 100.64.0.10 ~/Proyek --push --replace
+
+# 🆕 Rilis sesudah 0.8.4
+jalantol sync 100.64.0.10 ~/Proyek --two-way --keep-local PATH       # versi Mac untuk konflik di PATH (. untuk semua)
+jalantol sync 100.64.0.10 ~/Proyek --two-way --keep-remote PATH      # versi PC
+jalantol sync 100.64.0.10 ~/Proyek --two-way --delete --max-change 30   # penghapusan ikut, ke .jalantol-trash
+```
+
+**🆕 Di PowerShell PC, sesudah 0.8.4:**
+
+```powershell
+jalantol service install D:\Proyek --write     # share dengan key tetap, menyala saat login
+jalantol service status                         # sedang jalan? folder dan sidik jari key
 ```
 
 ---
@@ -386,4 +434,4 @@ Sekarang folder proyekmu bisa ikut ke mana pun MacBook pergi, tanpa takut ada pe
 
 ---
 
-*Ditulis untuk Jalantol 0.8.4. Semua screenshot berisi output asli dari build rilis macOS 0.8.4 (`Jalantol-0.8.4-macos-arm64.tar.gz`), dijalankan di Mac Apple silicon dalam folder rumah sementara. Supaya alamat Tailscale dan key sungguhan tidak tersebar, "PC Windows" untuk screenshot adalah share dari build yang sama di Mac itu, di `127.0.0.1` dengan access key contoh, dan edit "di PC" dilakukan langsung pada folder share-nya. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10`, dan folder rumah sebagai `/Users/nama`. Key diberikan lewat `JALANTOL_TOKEN`, bukan `key save`, jadi tidak ada yang tersimpan di Keychain; output sync-nya sama. Isi file adalah data acak dengan ukuran yang wajar, dan "serangan" di bagian 11 hanyalah skrip yang menimpa file demo. Karena share berjalan di komputer yang sama, kecepatan transfer di screenshot jauh lebih tinggi daripada lewat Tailscale. Output `serve` di bagian 3 mengikuti format yang dicetak program yang sama di Windows. Screenshot dibuat dengan `scripts/docs/two-way-sync-shots.cjs`.*
+*Ditulis untuk Jalantol 0.8.4; bagian 🆕 untuk rilis sesudahnya. Semua screenshot berisi output asli dari build rilis macOS 0.8.4 (`Jalantol-0.8.4-macos-arm64.tar.gz`), dijalankan di Mac Apple silicon dalam folder rumah sementara. Supaya alamat Tailscale dan key sungguhan tidak tersebar, "PC Windows" untuk screenshot adalah share dari build yang sama di Mac itu, di `127.0.0.1` dengan access key contoh, dan edit "di PC" dilakukan langsung pada folder share-nya. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10`, dan folder rumah sebagai `/Users/nama`. Key diberikan lewat `JALANTOL_TOKEN`, bukan `key save`, jadi tidak ada yang tersimpan di Keychain; output sync-nya sama. Isi file adalah data acak dengan ukuran yang wajar, dan "serangan" di bagian 11 hanyalah skrip yang menimpa file demo. Karena share berjalan di komputer yang sama, kecepatan transfer di screenshot jauh lebih tinggi daripada lewat Tailscale. Output `serve` di bagian 3 mengikuti format yang dicetak program yang sama di Windows. Screenshot dibuat dengan `scripts/docs/two-way-sync-shots.cjs`.*

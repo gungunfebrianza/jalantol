@@ -52,7 +52,7 @@ pub fn quote(arg: &str) -> String {
     out
 }
 
-fn xml(text: &str) -> String {
+pub(crate) fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -352,7 +352,7 @@ pub fn describe(task_name: &str) -> Result<String> {
     }
 }
 
-fn schtasks(args: &[&str]) -> Result<String> {
+pub(crate) fn schtasks(args: &[&str]) -> Result<String> {
     let out = Command::new("schtasks.exe")
         .args(args)
         .output()
@@ -365,11 +365,16 @@ fn schtasks(args: &[&str]) -> Result<String> {
 }
 
 fn windows_register(task_name: &str, task: &Task) -> Result<()> {
+    create_task(task_name, &task.render())
+}
+
+/// Creates (or replaces) the Task Scheduler task `task_name` from its XML.
+pub(crate) fn create_task(task_name: &str, xml: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("task.xml");
     // Task Scheduler reads the XML as UTF-16, as its declaration says.
     let mut bytes = vec![0xFF, 0xFE];
-    for unit in task.render().encode_utf16() {
+    for unit in xml.encode_utf16() {
         bytes.extend(unit.to_le_bytes());
     }
     std::fs::write(&file, bytes)?;
@@ -394,7 +399,7 @@ fn windows_unregister(task_name: &str) -> Result<()> {
 
 /// Task Scheduler keeps an empty Jalantol folder after its last task goes;
 /// schtasks cannot remove folders, the Task Scheduler COM API can.
-fn remove_empty_folder() {
+pub(crate) fn remove_empty_folder() {
     let script = "$s = New-Object -ComObject Schedule.Service; $s.Connect(); \
         $f = $s.GetFolder('\\Jalantol'); \
         if ($f.GetTasks(1).Count -eq 0 -and $f.GetFolders(0).Count -eq 0) \
@@ -422,7 +427,7 @@ fn windows_describe(task_name: &str) -> Result<String> {
 }
 
 /// systemd user timers (Linux) and launchd agents (macOS).
-mod unix {
+pub(crate) mod unix {
     use super::*;
     use crate::service::word;
 
@@ -523,7 +528,7 @@ mod unix {
         )
     }
 
-    fn run(program: &str, args: &[&str]) -> Result<String> {
+    pub(crate) fn run(program: &str, args: &[&str]) -> Result<String> {
         let out = Command::new(program)
             .args(args)
             .output()
@@ -543,7 +548,7 @@ mod unix {
             .join("systemd/user"))
     }
 
-    fn plist_path(label: &str) -> Result<PathBuf> {
+    pub(crate) fn plist_path(label: &str) -> Result<PathBuf> {
         Ok(dirs::home_dir()
             .context("no home folder")?
             .join("Library/LaunchAgents")
@@ -551,21 +556,21 @@ mod unix {
     }
 
     #[cfg(unix)]
-    fn domain() -> String {
+    pub(crate) fn domain() -> String {
         // SAFETY: getuid has no preconditions and cannot fail.
         format!("gui/{}", unsafe { libc::getuid() })
     }
     #[cfg(not(unix))]
-    fn domain() -> String {
+    pub(crate) fn domain() -> String {
         unreachable!("launchd runs only on macOS")
     }
 
     /// launchd agents need someone logged in at the Mac: an SSH session
     /// alone has no `gui/UID` domain to load them into.
-    fn check_gui() -> Result<()> {
+    pub(crate) fn check_gui() -> Result<()> {
         ensure!(
             run("launchctl", &["print", &domain()]).is_ok(),
-            "--schedule needs you to be logged in at the Mac (its desktop), not only over SSH: launchd has no session to run the sync in"
+            "this needs you to be logged in at the Mac (its desktop), not only over SSH: launchd has no session to run it in"
         );
         Ok(())
     }
