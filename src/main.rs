@@ -230,6 +230,12 @@ enum ServiceAction {
         #[arg(long)]
         show_key: bool,
     },
+    /// List all installed share services on this computer.
+    List {
+        /// Print as JSON (for scripts and the desktop app).
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop the service and remove it (and its key unless --keep-key).
     Uninstall {
         #[arg(long, default_value = "share")]
@@ -422,6 +428,7 @@ fn run(action: Action) -> Result<()> {
                 new_key,
             } => service::install(&folder, &name, write, port, bind, new_key),
             ServiceAction::Status { name, show_key } => service::status(&name, show_key),
+            ServiceAction::List { json } => service::list(json),
             ServiceAction::Uninstall { name, keep_key } => service::uninstall(&name, keep_key),
         },
         #[cfg(feature = "drive")]

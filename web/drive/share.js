@@ -49,10 +49,6 @@ function show(state) {
   el("running").hidden = !share;
   firewall();
   if (el("shareStartup") && typeof state.startup === "boolean") el("shareStartup").checked = state.startup;
-  if (el("serviceNotice")) {
-    el("serviceNotice").hidden = !state.serviceNotice;
-    el("serviceNotice").textContent = state.serviceNotice || "";
-  }
   if (!share) {
     if (el("qrBox")) { el("qrBox").hidden = true; el("qr").innerHTML = ""; el("toggleQr")?.setAttribute("aria-expanded", "false"); }
     if (state.notice) el("message").textContent = state.notice;
@@ -147,6 +143,34 @@ if (el("toggleQr")) {
 if (el("shareStartup")) {
   el("shareStartup").onchange = () => task("", () => invoke("startup", { enable: el("shareStartup").checked }));
 }
+let cliServiceName = null;
+async function checkCliServices() {
+  if (!el("serviceNotice")) return;
+  try {
+    const list = await invoke("cli_services");
+    const conflict = Array.isArray(list) && list.find(s => s.port === 7433);
+    cliServiceName = conflict ? conflict.name : null;
+    el("serviceNotice").hidden = !conflict;
+    if (el("serviceNoticeText")) {
+      el("serviceNoticeText").textContent = conflict
+        ? `A CLI share service (${conflict.name}) is configured for ${conflict.folder} on port 7433.`
+        : "";
+    }
+    if (el("stopCliService")) el("stopCliService").hidden = !conflict;
+  } catch {
+    el("serviceNotice").hidden = true;
+  }
+}
+if (el("stopCliService")) {
+  el("stopCliService").onclick = () => {
+    if (!cliServiceName) return;
+    const name = cliServiceName;
+    task(`Removing CLI service ${name}…`, async () => {
+      await invoke("stop_cli_service", { name });
+      await checkCliServices();
+    });
+  };
+}
 el("reveal").onclick = () => {
   const hidden = el("key").type === "password";
   el("key").type = hidden ? "text" : "password";
@@ -166,4 +190,4 @@ function back() { if (!busy) refresh().catch(() => {}); }
 document.addEventListener("visibilitychange", () => document.hidden ? away() : back());
 addEventListener("blur", away);
 addEventListener("focus", back);
-task("", refresh);
+task("", async () => { await refresh(); await checkCliServices(); });

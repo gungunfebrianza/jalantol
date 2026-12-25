@@ -25,7 +25,7 @@
 <label class="check"><input type="checkbox" id="resume">Share this folder again when Jalantol starts</label>
 <small id="resumeHint">With <strong>Launch Jalantol when I sign in</strong>, the share comes back after a restart, with the same key. Its key stays hidden until you unlock Jalantol with this computer's sign-in.</small>
 <label class="check" id="startupRow"><input type="checkbox" id="shareStartup">Launch Jalantol when I sign in</label>
-<small id="serviceNotice" class="warn-note" hidden></small>
+<div id="serviceNotice" class="warn-note" hidden><small id="serviceNoticeText"></small><button id="stopCliService" hidden>Uninstall CLI service</button></div>
 <button class="primary" id="start" disabled>Start sharing →</button>
 <small id="missing" aria-live="polite"></small>
 </div>

@@ -244,8 +244,10 @@ const { createInterface } = require("node:readline");
         case "unlock":locked=false;return;
         case "share_status": {
           const running=sharing&&(locked?{folder:sharing.folder,write:sharing.write,tailscale:sharing.tailscale}:sharing);
-          return {running,starting:false,notice:"",serviceNotice:null,startup,saved:locked?null:saved,locked,windows:true,available:true};
+          return {running,starting:false,notice:"",startup,saved:locked?null:saved,locked,windows:true,available:true};
         }
+        case "cli_services": return [];
+        case "stop_cli_service": return "Removed.";
         case "share_activity": return;
         case "start_share":
           assert(!locked);

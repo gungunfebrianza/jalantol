@@ -3,6 +3,49 @@
 Release notes for each tagged version. Older releases are described on the
 [GitHub releases page](https://github.com/gungunfebrianza/jalantol/releases).
 
+## Unreleased
+
+### CLI & background services
+
+- `--every` now accepts human durations (`1h`, `30m`, `90s`) alongside raw
+  seconds, matching `--schedule` and `--max-time`.
+- `jalantol service list [--json]` lists all installed background share
+  services, their ports and whether each is listening.
+- `jalantol service status` now probes the share's bound address
+  (`Listening: yes/no`) and prints the last error line from the service log
+  when unreachable.
+- `jalantol update` checks GitHub Releases and prints the download and
+  `.sha256` URLs for the current platform.
+- Windows: `write_private` restricts service key files to the current user's
+  NTFS SID (`icacls`); stopping/reinstalling a service signals a named Win32
+  stop event so open transfers finish cleanly before exit; scheduled syncs
+  prefer `jalantol-desktop.exe --run-hidden` when present so Task Scheduler
+  receives the real sync exit code with zero console flash.
+- Google Drive: `invalid_grant` token errors explain Google Cloud Testing
+  mode's 7-day expiry and how to reconnect.
+
+### Desktop app
+
+- **Share a folder:** added an offline URL-only **QR** code viewer (cleared
+  on lock, with a local-preview hint when Tailscale is off), synced
+  **Launch Jalantol when I sign in** right on the Share page, and detects
+  conflicting CLI share services on port 7433 with one-click uninstall.
+- **Sync a folder:** exposed configurable **Safety limit (`--max-change`)**,
+  selectable background schedule intervals (`15m`, `30m`, `1h`, `6h`, `1d`),
+  a **View log** button, and a collapsible **Trash (`.jalantol-trash`)**
+  viewer with one-click **Restore**.
+
+### Packaging, licensing & docs
+
+- Added MIT `LICENSE` and declared `license = "MIT"` in `Cargo.toml` and
+  `desktop/Cargo.toml`.
+- Added Scoop (`packaging/scoop/jalantol.json`) and Homebrew Cask
+  (`packaging/homebrew/jalantol.rb`) manifests, updated automatically on
+  release via `scripts/update-manifests.py`, plus `scripts/build-windows.ps1`.
+- Extended `scripts/check-links.py` to validate `#heading` anchors, added
+  `scripts/check-blog-versions.py` to CI and pre-commit, and updated the
+  Windows install, DGX Spark sync, and always-on share guides to 0.8.6.
+
 ## 0.8.6
 
 A small release on top of 0.8.5.

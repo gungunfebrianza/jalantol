@@ -2,7 +2,7 @@
     "version": "0.8.6",
     "description": "Private folder sharing, two-way sync and Google Drive backups over Tailscale",
     "homepage": "https://github.com/gungunfebrianza/jalantol",
-    "license": "Unknown",
+    "license": "MIT",
     "architecture": {
         "64bit": {
             "url": "https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.6/Jalantol-0.8.6-windows-x64.zip",

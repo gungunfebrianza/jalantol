@@ -2,6 +2,7 @@
 name = "jalantol-desktop"
 version = "0.8.6"
 edition = "2024"
+license = "MIT"
 build = "build.rs"
 
 [features]

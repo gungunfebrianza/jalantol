@@ -97,7 +97,22 @@ impl Task<'_> {
         args.join(" ")
     }
 
+    /// The Task Scheduler command and arguments. Prefers `jalantol-desktop.exe
+    /// --run-hidden` when placed beside `jalantol.exe` so Task Scheduler gets
+    /// zero console flash AND the real sync exit code; falls back to
+    /// `conhost.exe --headless` for standalone CLI installations.
+    pub fn command_and_arguments(&self) -> (String, String) {
+        let desktop = self.exe.with_file_name("jalantol-desktop.exe");
+        if desktop.is_file() {
+            let mut args = vec!["--run-hidden".to_owned()];
+            args.extend(self.sync_args().iter().map(|a| quote(a)));
+            return (desktop.to_string_lossy().into_owned(), args.join(" "));
+        }
+        ("conhost.exe".to_owned(), self.arguments())
+    }
+
     pub fn render(&self) -> String {
+        let (command, arguments) = self.command_and_arguments();
         format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -130,7 +145,7 @@ impl Task<'_> {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>conhost.exe</Command>
+      <Command>{command}</Command>
       <Arguments>{arguments}</Arguments>
     </Exec>
   </Actions>
@@ -146,7 +161,8 @@ impl Task<'_> {
             every = period(self.every),
             // A little longer than --max-time, which stops the sync cleanly.
             limit = period(RUN_LIMIT + Duration::from_secs(3600)),
-            arguments = xml(&self.arguments()),
+            command = xml(&command),
+            arguments = xml(&arguments),
         )
     }
 }
@@ -778,6 +794,33 @@ mod tests {
             log_path("Jalantol\\Sync spark to Dari Spark")
                 .unwrap()
                 .ends_with("Sync-spark-to-Dari-Spark.log")
+        );
+    }
+
+    #[test]
+    fn tasks_prefer_desktop_hidden_launcher_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("jalantol.exe");
+        let desktop = dir.path().join("jalantol-desktop.exe");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(&desktop, b"").unwrap();
+        let task = Task {
+            exe: &exe,
+            host: "100.64.0.10",
+            folder: Path::new("D:\\Dari-Spark"),
+            flags: &["--replace"],
+            every: Duration::from_secs(3600),
+            log: Path::new("C:\\logs\\sync.log"),
+            start: "2026-12-25T10:00:00",
+        };
+        let xml = task.render();
+        assert!(
+            xml.contains(&format!("<Command>{}</Command>", desktop.display())),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<Arguments>--run-hidden sync 100.64.0.10"),
+            "{xml}"
         );
     }
 

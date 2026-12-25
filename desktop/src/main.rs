@@ -1692,74 +1692,6 @@ async fn unlock(state: tauri::State<'_, Shared>) -> Result<()> {
     Ok(())
 }
 
-/// Checks whether a CLI `jalantol service` is already installed on port 7433
-/// so the desktop Share tab can warn about port conflicts before starting.
-fn cli_service_notice() -> Option<String> {
-    if cfg!(target_os = "linux") {
-        let dir = dirs::config_dir()?.join("systemd/user");
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("jalantol-") && name.ends_with(".service") {
-                let text = std::fs::read_to_string(entry.path()).ok()?;
-                let exec = text.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
-                let (_, rest) = exec.split_once(" serve ")?;
-                let tail = if let Some(quoted) = rest.strip_prefix('"') {
-                    let mut chars = quoted.chars();
-                    let mut escaped = false;
-                    for c in chars.by_ref() {
-                        if escaped {
-                            escaped = false;
-                        } else if c == '\\' {
-                            escaped = true;
-                        } else if c == '"' {
-                            break;
-                        }
-                    }
-                    chars.as_str()
-                } else {
-                    rest.split_once(' ').map_or("", |(_, after)| after)
-                };
-                let words: Vec<&str> = tail.split_whitespace().collect();
-                let port = words
-                    .windows(2)
-                    .find_map(|w| {
-                        (w[0] == "--port")
-                            .then(|| w[1].parse::<u16>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(SHARE_PORT);
-                if port == SHARE_PORT {
-                    return Some(format!(
-                        "A CLI background service ({name}) is installed on port {SHARE_PORT}. Stop it or use `jalantol service uninstall` before starting a kept-key desktop share."
-                    ));
-                }
-            }
-        }
-        return None;
-    }
-    let app = if cfg!(windows) {
-        ".jalantol"
-    } else {
-        "jalantol"
-    };
-    let dir = dirs::data_local_dir()?.join(app).join("services");
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "json")
-            && let Ok(bytes) = std::fs::read(&path)
-            && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-            && v["port"].as_u64() == Some(u64::from(SHARE_PORT))
-        {
-            let folder = v["folder"].as_str().unwrap_or("a folder");
-            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("share");
-            return Some(format!(
-                "A CLI share service ({name}) is configured for {folder} on port {SHARE_PORT}. Run `jalantol service uninstall --name {name}` if you want to manage sharing from this window instead."
-            ));
-        }
-    }
-    None
-}
-
 /// The running share, after noticing if it stopped on its own.
 fn share_state(s: &mut Supervisor) -> Value {
     s.reap_share();
@@ -1769,8 +1701,7 @@ fn share_state(s: &mut Supervisor) -> Value {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|v| serde_json::from_slice::<ShareOptions>(&v).ok());
     json!({"running":s.share.as_ref().map(|r| r.info(locked)),"starting":s.share_starting,
-        "notice":s.share_notice,"serviceNotice":if locked { None } else { cli_service_notice() },
-        "saved":if locked { None } else { saved },"locked":locked,
+        "notice":s.share_notice,"saved":if locked { None } else { saved },"locked":locked,
         "windows":cfg!(windows),"available":executable().is_ok()})
 }
 #[tauri::command]
@@ -1783,6 +1714,59 @@ fn share_status(app: tauri::AppHandle, state: tauri::State<Shared>) -> Value {
         );
     }
     v
+}
+/// Lists CLI background share services (`jalantol service list --json`) so the
+/// Share page has a single source of truth without duplicating unit parsing.
+#[tauri::command]
+async fn cli_services(state: tauri::State<'_, Shared>) -> Result<Value> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if shared.lock().unwrap().lock_now() {
+            return Ok(json!([]));
+        }
+        let out = executable()?
+            .args(["service", "list", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(error)?;
+        if !out.status.success() {
+            return Ok(json!([]));
+        }
+        Ok(serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!([])))
+    })
+    .await
+    .map_err(error)?
+}
+/// Uninstalls a named CLI background share service from the Share page.
+#[tauri::command]
+async fn stop_cli_service(state: tauri::State<'_, Shared>, name: String) -> Result<String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        unlocked(&shared, "remove a background share service")?;
+        if name.is_empty()
+            || name.len() > 32
+            || name.starts_with('-')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("Invalid service name.".into());
+        }
+        let out = executable()?
+            .args(["service", "uninstall", "--name", &name])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(error)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(err.trim().trim_start_matches("Error: ").to_owned());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    })
+    .await
+    .map_err(error)?
 }
 #[tauri::command]
 async fn start_share(state: tauri::State<'_, Shared>, options: ShareOptions) -> Result<Value> {
@@ -2538,7 +2522,34 @@ fn shutdown(state: &Shared) {
     let _ = share.join();
 }
 
+/// Hidden Task Scheduler runner on Windows (`jalantol-desktop.exe --run-hidden
+/// sync ...`): runs `jalantol.exe` with `CREATE_NO_WINDOW` and exits with its
+/// exact exit code so Task Scheduler sees real failures instead of conhost's 0.
+#[cfg(windows)]
+fn run_hidden_agent(args: &[std::ffi::OsString]) -> i32 {
+    if args.first().is_none_or(|a| a != "sync") {
+        return 2;
+    }
+    let Ok(mut cmd) = executable() else {
+        return 1;
+    };
+    cmd.args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+        .unwrap_or(1)
+}
+
 fn main() {
+    #[cfg(windows)]
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if args.get(1).is_some_and(|a| a == "--run-hidden") {
+            std::process::exit(run_hidden_agent(&args[2..]));
+        }
+    }
     // WebKitGTK's DMA-BUF renderer can leave the window blank on NVIDIA's driver
     // ("Failed to create GBM buffer"). An existing setting wins.
     #[cfg(target_os = "linux")]
@@ -2581,6 +2592,8 @@ fn main() {
             unlock,
             share_activity,
             share_status,
+            cli_services,
+            stop_cli_service,
             start_share,
             stop_share,
             open_share,
@@ -3099,5 +3112,11 @@ mod tests {
         assert!(claim(&state, "unlock", false).is_ok());
         state.lock().unwrap().starting = true;
         assert!(claim(&state, "Google sign-in", true).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn hidden_runner_only_allows_sync() {
+        assert_eq!(run_hidden_agent(&[]), 2);
+        assert_eq!(run_hidden_agent(&["serve".into()]), 2);
     }
 }

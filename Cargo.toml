@@ -2,6 +2,7 @@
 name = "jalantol"
 version = "0.8.6"
 edition = "2024"
+license = "MIT"
 description = "Private folder sharing, two-way sync and Google Drive backups"
 
 [features]

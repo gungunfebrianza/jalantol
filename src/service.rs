@@ -371,14 +371,13 @@ fn last_log_error(log: &Path) -> Option<String> {
         .map(|l| l.chars().take(200).collect())
 }
 
-/// Parses `--port` and `--bind` from a Linux systemd unit's `ExecStart=` line,
-/// skipping past the (possibly quoted) shared folder path first.
-fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+/// Extracts the arguments after the (possibly quoted) folder path in `ExecStart=`.
+fn unit_flags(unit: &str) -> Vec<&str> {
     let Some(line) = unit.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
-        return (None, 7433);
+        return vec![];
     };
     let Some((_, rest)) = line.split_once(" serve ") else {
-        return (None, 7433);
+        return vec![];
     };
     let tail = if let Some(quoted) = rest.strip_prefix('"') {
         let mut chars = quoted.chars();
@@ -396,7 +395,13 @@ fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
     } else {
         rest.split_once(' ').map_or("", |(_, after)| after)
     };
-    let words: Vec<&str> = tail.split_whitespace().collect();
+    tail.split_whitespace().collect()
+}
+
+/// Parses `--port` and `--bind` from a Linux systemd unit's `ExecStart=` line,
+/// skipping past the (possibly quoted) shared folder path first.
+fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+    let words = unit_flags(unit);
     let bind = words
         .windows(2)
         .find_map(|w| (w[0] == "--bind").then(|| w[1].parse().ok()).flatten());
@@ -405,6 +410,102 @@ fn unit_endpoint(unit: &str) -> (Option<std::net::Ipv4Addr>, u16) {
         .find_map(|w| (w[0] == "--port").then(|| w[1].parse().ok()).flatten())
         .unwrap_or(7433);
     (bind, port)
+}
+
+#[derive(serde::Serialize)]
+struct ServiceEntry {
+    name: String,
+    folder: String,
+    port: u16,
+    write: bool,
+    listening: bool,
+}
+
+/// Lists all share services installed on this computer.
+pub fn list(json_out: bool) -> Result<()> {
+    supported()?;
+    let mut entries = Vec::new();
+    if cfg!(target_os = "linux") {
+        if let Some(dir) = dirs::config_dir().map(|d| d.join("systemd/user"))
+            && let Ok(read) = fs::read_dir(dir)
+        {
+            for entry in read.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                let Some(name) = fname
+                    .strip_prefix("jalantol-")
+                    .and_then(|s| s.strip_suffix(".service"))
+                else {
+                    continue;
+                };
+                if name.starts_with("sync-") {
+                    continue;
+                }
+                let Ok(unit) = fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                let Some(folder) = shared_folder(&unit) else {
+                    continue;
+                };
+                let (bind, port) = unit_endpoint(&unit);
+                let write = unit_flags(&unit).contains(&"--write");
+                let listening = probe_listening(bind, port).is_some_and(|(_, ok)| ok);
+                entries.push(ServiceEntry {
+                    name: name.to_owned(),
+                    folder,
+                    port,
+                    write,
+                    listening,
+                });
+            }
+        }
+    } else if let Some(dir) = crate::state::base().map(|b| b.join("services"))
+        && let Ok(read) = fs::read_dir(dir)
+    {
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(about) = serde_json::from_slice::<About>(&bytes) else {
+                continue;
+            };
+            let listening = probe_listening(about.bind, about.port).is_some_and(|(_, ok)| ok);
+            entries.push(ServiceEntry {
+                name: name.to_owned(),
+                folder: about.folder.display().to_string(),
+                port: about.port,
+                write: about.write,
+                listening,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    if json_out {
+        println!("{}", serde_json::to_string(&entries)?);
+        return Ok(());
+    }
+    if entries.is_empty() {
+        println!(
+            "No share services are installed on this computer. Add one with: jalantol service install FOLDER"
+        );
+        return Ok(());
+    }
+    for e in entries {
+        let mode = if e.write { "read + write" } else { "read only" };
+        let state = if e.listening {
+            "listening"
+        } else {
+            "not listening"
+        };
+        println!("{}  port {}  {mode}  {state}  {}", e.name, e.port, e.folder);
+    }
+    Ok(())
 }
 
 fn linux_install(
