@@ -466,6 +466,7 @@ pub fn uninstall(name: &str, keep_key: bool) -> Result<()> {
     let shown = if cfg!(windows) {
         let task = task_name(name);
         let _ = crate::schedule::schtasks(&["/End", "/TN", &task]);
+        stop_windows_share(&f.key);
         let _ = crate::schedule::schtasks(&["/Delete", "/TN", &task, "/F"]);
         crate::schedule::remove_empty_folder();
         task
@@ -669,6 +670,24 @@ fn logon_task(exe: &Path, args: &[String], user: &str, folder: &Path) -> String 
     )
 }
 
+/// Stops the `jalantol serve` a share's task started, found by its key file
+/// (only that share has it on its command line). `schtasks /End` stops only
+/// the task's own process, conhost, which leaves the share running.
+fn stop_windows_share(key: &Path) {
+    // Single quotes inside a PowerShell string are doubled.
+    let key = key.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='jalantol.exe'\" | \
+         Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{key}') }} | \
+         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 fn windows_install(name: &str, exe: &Path, args: &[String], folder: &Path) -> Result<String> {
     let task = task_name(name);
     let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
@@ -678,6 +697,7 @@ fn windows_install(name: &str, exe: &Path, args: &[String], folder: &Path) -> Re
     };
     // Replacing a running share: stop the old one first.
     let _ = crate::schedule::schtasks(&["/End", "/TN", &task]);
+    stop_windows_share(&files(name)?.key);
     crate::schedule::create_task(&task, &logon_task(exe, args, &user, folder))?;
     crate::schedule::schtasks(&["/Run", "/TN", &task])
         .with_context(|| format!("start the task {task}"))?;
