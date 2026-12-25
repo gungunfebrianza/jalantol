@@ -407,7 +407,7 @@ Lalu di PC, dengan key share tersebut:
 .\jalantol.exe sync 100.64.0.10:7435 D:\Eksperimen --two-way --every 300
 ```
 
-Mode ini mengingat versi terakhir yang disepakati kedua sisi. Edit di satu sisi menggantikan salinan yang tidak berubah di sisi lain. Kalau kedua sisi mengedit file yang sama secara berbeda, Jalantol melaporkan **konflik** dan membiarkan kedua versi apa adanya. Mode ini butuh share `--write` dan sebaiknya selalu dijalankan dari client yang sama. Buat cadangan dulu sebelum pertama kali mencobanya, dan baca detail aturannya di [README, bagian When both machines edit a file](https://github.com/gungunfebrianza/jalantol#when-both-machines-edit-a-file).
+Mode ini mengingat versi terakhir yang disepakati kedua sisi. Edit di satu sisi menggantikan salinan yang tidak berubah di sisi lain. Kalau kedua sisi mengedit file yang sama secara berbeda, Jalantol melaporkan **konflik** dan membiarkan kedua versi apa adanya. Mode ini butuh share `--write` dan sebaiknya selalu dijalankan dari client yang sama. Buat cadangan dulu sebelum pertama kali mencobanya, dan baca detail aturannya di [README, bagian When both machines edit a file](https://github.com/gungunfebrianza/jalantol#when-both-machines-edit-a-file). Contoh lengkapnya, termasuk konflik dan file yang dihapus, ada di [Sync Dua Arah Mac dan Windows](2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md).
 
 Untuk memindahkan hasil training, `sync` biasa satu arah (dengan atau tanpa `--replace`) sudah paling tepat dan paling sederhana.
 
