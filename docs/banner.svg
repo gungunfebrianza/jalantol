@@ -1,5 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="name">
   <title id="name">Jalantol</title>
+  <style>
+    .lane{animation:drive 1.4s linear infinite}
+    .cloud{animation:drift 9s ease-in-out infinite alternate}
+    .halo{transform-origin:922px 93px;animation:glow 5s ease-in-out infinite}
+    .truck{animation:ride 7s cubic-bezier(.45,.05,.55,.95) infinite}
+    .word{animation:rise 1s ease-out both}
+    @keyframes drive{to{stroke-dashoffset:-72}}
+    @keyframes drift{from{transform:translateX(-22px)}to{transform:translateX(34px)}}
+    @keyframes glow{50%{transform:scale(1.14);opacity:.35}}
+    @keyframes ride{0%{transform:translate(800px,268px) scale(1.5);opacity:0}10%{opacity:1}45%{transform:translate(900px,215px) scale(1)}80%{transform:translate(869px,183px) scale(.42);opacity:1}100%{transform:translate(884px,166px) scale(.14);opacity:0}}
+    @keyframes rise{from{opacity:0;transform:translateY(18px)}}
+    @media (prefers-reduced-motion:reduce){*{animation:none!important}.truck{display:none}}
+  </style>
   <defs>
     <linearGradient id="sky" x2="0" y2="1">
       <stop stop-color="#ace1d8"/>
@@ -16,9 +29,9 @@
   </defs>
   <g clip-path="url(#clip)">
     <path fill="url(#sky)" d="M0 0h1200v260H0z"/>
-    <circle cx="922" cy="93" r="61" fill="#fff4c1" opacity=".6"/>
+    <circle class="halo" cx="922" cy="93" r="61" fill="#fff4c1" opacity=".6"/>
     <circle cx="922" cy="93" r="48" fill="#ffbc51"/>
-    <path d="M760 43h58m-24 9h52m-154 20h25m276 1h83m-33-10h55" stroke="#fff9dd" stroke-width="5" stroke-linecap="round"/>
+    <path class="cloud" d="M760 43h58m-24 9h52m-154 20h25m276 1h83m-33-10h55" stroke="#fff9dd" stroke-width="5" stroke-linecap="round"/>
     <path fill="#93bf9f" d="M440 140 593 72l32 8 56-12 85 38 46-13 120 51 47-17 84-46 45 12 92-55v222H440Z"/>
     <path fill="#529583" d="M410 105 592 54l128 60 70 16 61 24 122-20 134-37 93-12v175H410z"/>
     <path fill="#297863" d="M500 70q64 7 171 44t205 46q154-15 182-31t142-37v168H500z"/>
@@ -44,13 +57,20 @@
     </g>
     <path fill="#ffda86" d="M884 162c-94 7-91 15-35 26 101 20-33 42-173 72h341c54-73-208-79-189-89q8-5 65-9z"/>
     <path fill="#293f46" d="M886 162c-96 9-70 16-28 26 97 21-8 42-155 72h290c64-70-192-77-168-89q11-5 66-9z"/>
-    <path fill="none" stroke="#ffedb8" stroke-width="4" stroke-dasharray="36 19 19 15 12 10 9 8 6 7 5 5 4 4 3 4 2 4 2 4" d="M851 264q161-49 14-77"/>
+    <path class="lane" fill="none" stroke="#ffedb8" stroke-width="4" stroke-dasharray="22 14" d="M851 264q161-49 14-77"/>
     <path d="M858 185q-96-16 28-23" stroke="#ffedb8" stroke-width="1.6" stroke-dasharray="5 5 4 6 3 6" fill="none"/>
+    <g class="truck" transform="translate(900 215)">
+      <rect x="-24" y="-34" width="34" height="26" rx="4" fill="#ffc857"/>
+      <path d="M10-27h11l7 10v9H10z" fill="#f28a3a"/>
+      <path d="M13-24h7l5 7H13z" fill="#d8f0ea"/>
+      <path d="M-13-28h9l4 4v11h-13z" fill="#fffef4"/>
+      <circle cx="-13" cy="-7" r="6" fill="#17272c"/><circle cx="18" cy="-7" r="6" fill="#17272c"/>
+    </g>
     <g transform="translate(66 76) scale(3.1)">
       <rect width="34" height="34" rx="10" fill="#0f705b"/>
       <path d="M14 7 6 27h4l6-20m4 0 8 20h-4L18 7" fill="white"/>
       <path stroke="#ffcc62" stroke-width="2" stroke-dasharray="5 3" d="M17 27V10"/>
     </g>
-    <text x="195" y="161" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="96" font-weight="750" letter-spacing="-4" fill="#fffef4">Jalantol</text>
+    <text class="word" x="195" y="161" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="96" font-weight="750" letter-spacing="-4" fill="#fffef4">Jalantol</text>
   </g>
 </svg>

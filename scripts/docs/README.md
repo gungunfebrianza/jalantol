@@ -1,15 +1,25 @@
-# Blog screenshot scripts
+# Screenshot scripts
 
 These scripts take the screenshots in [docs/blog](../../docs/blog). Each
 one runs the real Jalantol code against demo data and draws terminal
 output as a PowerShell window, so a post can be re-shot after the UI or the
-CLI output changes. All three are Windows scripts.
+CLI output changes. The three blog scripts are Windows scripts.
 
 | Script | Post | What it runs |
 |---|---|---|
 | `drive-backup-shots.cjs` | Google Drive backup and restore after a lost laptop | Dashboard fixture, then the release CLI for keys, kits and `restore-kit` |
 | `spark-share-shots.cjs` | Always-on DGX Spark share | A release build serving a demo share on `127.0.0.1:7533`, `sync --every`, the scheduled-sync script, `key save` and `--schedule` |
 | `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, then `restore-drive --timeline`, `--compare` and a restore |
+
+## The main README
+
+The top of the main README has its own script, run on Linux with ffmpeg,
+`PLAYWRIGHT_CORE` and `CHROMIUM_PATH` set; copy its output to
+`docs/screenshots/`:
+
+```sh
+node scripts/docs/readme-shots.cjs target/release/jalantol <out dir>
+```
 
 ## Requirements
 

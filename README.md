@@ -32,7 +32,11 @@
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-![A shared Studio folder in the browser, with two files ticked and a Download ZIP button](docs/screenshots/studio.png)
+<p align="center">
+  <img src="docs/screenshots/demo.gif" width="820" alt="Animated demo: connecting with an access key, ticking two files to download as a ZIP, opening Inbox and uploading a photo with a progress bar">
+</p>
+
+<p align="center"><em>The real share page with demo files: connect, pick, download as a ZIP, drop a file in.</em></p>
 
 Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a training run onto a DGX Spark. Any machine can host. Only the host needs Jalantol for browser access. For command-line transfers and recurring sync, install Jalantol on the second machine too.
 
@@ -85,24 +89,15 @@ Keep the footage on your Windows PC, grab a shot list from your Mac, and pull a 
 
 ### How it works
 
-```mermaid
-flowchart LR
-    subgraph tailnet["Your tailnet · encrypted by Tailscale"]
-        host["🖥️ Windows PC<br/>jalantol serve"]
-        mac["💻 Mac<br/>any browser"]
-        phone["📱 Phone<br/>any browser"]
-        spark["⚡ DGX Spark<br/>jalantol sync"]
-    end
-    mac -- "browse · download · upload" --> host
-    phone -- "browse · download · upload" --> host
-    spark <-- "sync · SHA-256 verified · deltas" --> host
-    host -. "optional encrypted backup" .-> drive[("☁️ Google Drive")]
-```
+<p align="center">
+  <img src="docs/flow.svg" width="100%" alt="A Windows PC shares a folder: a Mac and a phone browse, download and upload in a browser, a DGX Spark syncs with it, and an encrypted backup can go to Google Drive">
+</p>
 
 The host serves one folder over plain HTTP inside Tailscale's encrypted WireGuard tunnels, behind an access key. Nothing is uploaded to a third party unless you turn on Drive backups.
 
 ### What's new in 0.8.4
 
+- **Faster, checked transfers:** up to 32 small files at once when sending too (both sides on 0.8.4 or later), and the browser now checks uploads of any size against their SHA-256.
 - **Shares that run on their own:** `jalantol service install FOLDER` turns a Linux share into a hardened systemd service with a fixed key that survives reboots and logouts, and keys no longer end up in service logs.
 - **Syncs that run on their own:** `jalantol key save HOST` keeps a share's key in the OS credential store (or, on a headless Linux machine, a file only you can read), and `sync --schedule 1h` runs the sync hidden and logged: Task Scheduler on Windows, a systemd timer on Linux, launchd on macOS. `jalantol schedules` lists them with their last result.
 - **Scheduler-friendly syncs:** `--quiet`, `--log` with the cause of each failure, a `--max-time` that saves its progress, distinct exit codes, and a retry within 30 seconds after a host reboots.
@@ -128,6 +123,10 @@ This starts a **read-only** share. Keep the terminal open and the PC awake. Pres
 
 ### Open from a Mac
 
+<p align="center">
+  <img src="docs/screenshots/studio.png" width="80%" alt="A shared Studio folder in the browser, with two files ticked and a Download ZIP button">
+</p>
+
 Open the exact URL printed by the host in a browser and paste the access key from the same terminal. Click a folder to browse or a file to download. Tick several files or folders to download them as one ZIP. Search covers the current folder, or its subfolders too when you tick **Include subfolders in search**. Sort by name, size, or modification time. The folder is part of the address, so Back and refresh keep your place. The browser keeps the key for that tab until you close it or choose **Disconnect**.
 
 To send files back, stop the host and restart it with `--write`. Use the new key, then drop files into the destination folder or choose **Upload files**.
@@ -150,7 +149,9 @@ To send files back, stop the host and restart it with `--write`. Use the new key
 
 Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choose **Share a folder**, pick the folder and choose whether your Tailscale devices can reach it and whether they may upload. **Start sharing** shows the address and a fresh access key with **Copy** and **Open** buttons. **Stop sharing**, or **Quit and stop agent** in the tray, lets open transfers finish and makes the key useless. Closing the window keeps the share running: the tray shows it and can stop it after asking first. The computer stays awake while a folder is shared, also on battery; closing a laptop's lid can still put it to sleep. After 15 minutes without input (or the dashboard's own limit when Drive is set up) Jalantol locks: the share page hides the address and key until you unlock with this computer's sign-in, but **Stop sharing** still works. The key is also hidden again whenever the window loses focus. The app remembers the folder and options, never the key, unless you tick **Keep the same access key next time** (0.8.4): then the folder keeps its key in this computer's credential store, so devices that sync on a schedule keep working after the share restarts; untick it to retire that key. It refuses an entire drive and Jalantol's own data folder. On Windows, allow `jalantol.exe` through the firewall on private networks, or other devices cannot connect.
 
-![The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button](docs/screenshots/desktop-share.png)
+<p align="center">
+  <img src="docs/screenshots/desktop-share.png" width="90%" alt="The desktop app sharing a folder on Tailscale, with its address, a hidden access key and a Stop sharing button">
+</p>
 
 ## Google Drive
 
@@ -158,17 +159,26 @@ Prefer not to use a terminal? From Jalantol 0.8.0, open `jalantol-desktop`, choo
 
 Open **Recovery → Test restore** to restore one small file end to end, or **Verify contents** to check a batch of downloads. The health panel shows the last batch result and current transfer limits. **Settings → Protection, storage and session limits** controls scheduled verification, retention and inactivity locking. Automatic repair and daily download checks are opt-in.
 
-![The Drive recovery screen with backup health, verification results and recovery actions, from the local simulator](docs/drive/health.png)
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/drive/health.png" alt="Recovery screen with backup health, verification results and recovery actions"><br><sub><b>Recovery:</b> what is verified, and when a restore was last proven</sub></td>
+<td width="50%" valign="top"><img src="docs/drive/dashboard.png" alt="Upload queue with paused transfers and Google Drive storage"><br><sub><b>Transfers:</b> the upload queue, speed limit and daily budget</sub></td>
+</tr>
+<tr>
+<td valign="top"><img src="docs/drive/setup.png" alt="Desktop setup screen for connecting Google Drive and choosing folders"><br><sub><b>Setup:</b> connect Drive and choose two folders</sub></td>
+<td valign="top"><img src="docs/drive/storage.png" alt="Storage manager with usage by file type and the largest files"><br><sub><b>Storage:</b> usage by type, duplicates and checkpoints</sub></td>
+</tr>
+</table>
+
+<p align="center"><em>Screens from the local Drive simulator with made-up data.</em></p>
 
 Read the [upgrade, retention and device security guide](docs/drive/README.md#upgrading-to-060) before switching agents. Export a recovery kit, keep your keys separate and test a small restore first.
 
 Keep both executables together. Open **jalantol-desktop**, choose your Google Desktop OAuth JSON or reuse a saved sign-in, then choose separate backup and restore folders. The desktop app opens the dashboard, shows progress in the tray and can launch at sign-in.
 
-[Desktop setup preview](docs/drive/setup.png) · [Storage manager preview](docs/drive/storage.png) · [Setup and recovery guide](docs/drive/README.md)
+[Setup and recovery guide](docs/drive/README.md)
 
 **Storage** maps your latest backed-up paths by folder, device or type. Compare duplicates, review older files and protect recent model checkpoints. Optional content reuse lets multiple paths share a verified Drive object. Keep your recovery catalog and keys. Archiving a local copy requires confirmation and a full download check.
-
-![Jalantol Drive dashboard showing paused transfers and storage information from the local simulator](docs/drive/dashboard.png)
 
 Use **Backups** to compare two snapshots or restore a folder to a paired device. **Recovery** checks Drive copies and exports an encrypted catalog. On DGX Spark, you can delay transfers while the GPU is busy and trigger a scheduled backup when training ends.
 
@@ -449,7 +459,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Integration tests run real client and server processes against temporary folders on a random loopback port. `node scripts/drive-ui.cjs <test binary>` drives the Drive dashboard and desktop pages in a headless browser and writes the screenshots used in [docs/drive](docs/drive/README.md).
+Integration tests run real client and server processes against temporary folders on a random loopback port. `node scripts/drive-ui.cjs <test binary>` drives the Drive dashboard and desktop pages in a headless browser and writes the screenshots used in [docs/drive](docs/drive/README.md). The animation and share screenshots on this page come from [`scripts/docs/readme-shots.cjs`](scripts/docs/README.md).
 
 Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml): push a `vX.Y.Z` tag that matches `Cargo.toml` and it attaches the four platform archives to a draft release.
 
