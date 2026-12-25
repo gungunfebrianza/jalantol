@@ -13,7 +13,7 @@ pub(super) fn allowed(grants: &str, op: &str) -> bool {
     match op {
         "status" | "policy" | "receipt" => true,
         "browse" | "thumb" | "inventory" | "diff" | "matches" => has("browse"),
-        "preview" | "queue" | "new_version" => has("upload") && has("browse"),
+        "preview" | "queue" | "new_version" | "allow" => has("upload") && has("browse"),
         "pause" | "resume" | "cancel" | "priority" | "run" | "remove" | "retry_all" | "reserve"
         | "lookup" => has("upload"),
         "manifest" | "version" | "restore" | "receive" | "space" | "verify" | "prove" => {

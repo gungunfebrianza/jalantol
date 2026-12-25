@@ -104,8 +104,11 @@ pub struct Signals {
     /// Changed files of other types whose first bytes now look random, as
     /// encrypted data does.
     pub scrambled: u64,
-    /// Files the scan left out this time (excluded, busy, still being written).
+    /// Files backed up before that the scan left out this time (excluded,
+    /// busy, still being written).
     pub skipped: u64,
+    /// Backed-up files a watch delta found missing.
+    pub gone: u64,
     /// Only some paths were scanned (a watch delta): removals are unknown.
     pub partial: bool,
     typed: Vec<String>,
@@ -114,6 +117,8 @@ pub struct Signals {
     /// day's and the week's totals.
     changed_keys: Vec<String>,
     typed_keys: Vec<String>,
+    /// Keys of new paths: as many of them as files vanished are renames.
+    added_keys: Vec<String>,
     /// New files named like ransom notes: name -> folders.
     notes: BTreeMap<String, BTreeSet<String>>,
 }
@@ -133,6 +138,9 @@ impl Signals {
     ) {
         if !changed {
             self.added += 1;
+            if self.added_keys.len() < REMEMBERED {
+                self.added_keys.push(path_key(path));
+            }
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             if note_like(name) && (self.notes.len() < 64 || self.notes.contains_key(name)) {
                 self.notes
@@ -164,12 +172,23 @@ impl Signals {
             self.edited.push(path.to_owned());
         }
     }
-    /// The note name found in the most folders, and those folders' count.
-    fn spread_note(&self) -> Option<(&str, usize)> {
-        self.notes
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.len()))
-            .max_by_key(|(_, n)| *n)
+    /// A new path whose contents were backed up before: nothing was damaged,
+    /// only its earlier copy on Drive is gone.
+    pub fn unchanged(&mut self) {
+        self.identical += 1;
+    }
+    /// Files of the previous snapshot that are no longer there.
+    fn removed(&self, previous: u64) -> u64 {
+        if self.partial {
+            self.gone
+        } else {
+            previous.saturating_sub(self.identical + self.changed + self.reverted + self.skipped)
+        }
+    }
+    /// A rename shows as one file removed and one added.
+    fn renamed(&self, previous: u64) -> impl Iterator<Item = &String> {
+        let n = self.removed(previous).min(self.added);
+        self.added_keys.iter().take(n as usize)
     }
     /// A few changed files, those that no longer look like their type first.
     pub fn examples(&self) -> Vec<String> {
@@ -186,9 +205,13 @@ impl Signals {
 fn magic(ext: &str) -> Option<&'static [&'static [u8]]> {
     const ZIP: &[&[u8]] = &[b"PK\x03\x04", b"PK\x05\x06"];
     const OLE: &[&[u8]] = &[b"\xD0\xCF\x11\xE0"];
+    const OOXML: &[&[u8]] = &[b"PK\x03\x04", b"PK\x05\x06", b"\xD0\xCF\x11\xE0"];
     Some(match ext {
         "pdf" => &[b"%PDF"],
-        "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "zip" | "epub" | "jar" | "apk" => ZIP,
+        // A password-protected Office file is an OLE container, not a ZIP.
+        "docx" | "xlsx" | "pptx" | "docm" | "xlsm" | "pptm" => OOXML,
+        "odt" | "ods" | "odp" | "zip" | "epub" | "jar" | "apk" => ZIP,
+        "parquet" => &[b"PAR1"],
         "doc" | "xls" | "ppt" | "msg" => OLE,
         "jpg" | "jpeg" => &[b"\xFF\xD8\xFF"],
         "png" => &[b"\x89PNG"],
@@ -230,7 +253,8 @@ const DENSE: &[&str] = &[
     "opus", "flac", "wma", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "3gp", "docx",
     "xlsx", "pptx", "odt", "ods", "odp", "epub", "jar", "apk", "ipa", "whl", "pdf", "gpg", "pgp",
     "age", "enc", "kdbx", "jtkit", "aes", "vc", "hc", "tc", "bin", "dat", "pak", "npz", "pt",
-    "pth", "ckpt", "msi", "pack", "idx", "crypt", "p12", "pfx",
+    "pth", "ckpt", "msi", "docm", "xlsm", "pptm", "xlsb", "parquet", "orc", "pack", "idx", "crypt",
+    "p12", "pfx",
 ];
 
 /// Whether a changed file of this type is worth judging by `looks_random`.
@@ -344,6 +368,25 @@ impl Hub {
         Ok((read("changed", DAY), read("typed", WEEK)))
     }
 
+    /// Folders that received a note-like file within a day: name -> folder -> when.
+    fn seen_notes(
+        &self,
+        source: &str,
+        dest: &str,
+    ) -> Result<BTreeMap<String, BTreeMap<String, i64>>> {
+        let v: Value = self
+            .config(&format!("guard_seen:{}", json!([source, dest])))?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let mut notes: BTreeMap<String, BTreeMap<String, i64>> =
+            serde_json::from_value(v["notes"].clone()).unwrap_or_default();
+        notes.retain(|_, folders| {
+            folders.retain(|_, t| now() - *t < DAY);
+            !folders.is_empty()
+        });
+        Ok(notes)
+    }
+
     /// Adds an upload that went through to the day's and the week's totals,
     /// or forgets them after Upload anyway.
     fn remember(&self, source: &str, dest: &str, s: &Signals, forget: bool) -> Result<()> {
@@ -352,12 +395,18 @@ impl Hub {
             self.db().execute("DELETE FROM meta WHERE k=?", [&k])?;
             return Ok(());
         }
-        if s.changed_keys.is_empty() && s.typed_keys.is_empty() {
+        let previous = self.previous_files(source, dest)?;
+        let renamed: Vec<&String> = s.renamed(previous).collect();
+        if s.changed_keys.is_empty()
+            && s.typed_keys.is_empty()
+            && renamed.is_empty()
+            && s.notes.is_empty()
+        {
             return Ok(());
         }
         let (mut changed, mut typed) = self.seen(source, dest)?;
         let t = now();
-        for key in &s.changed_keys {
+        for key in s.changed_keys.iter().chain(renamed) {
             if changed.len() < REMEMBERED {
                 changed.insert(key.clone(), t);
             }
@@ -367,7 +416,19 @@ impl Hub {
                 typed.insert(key.clone(), t);
             }
         }
-        self.set(&k, &json!({"changed": changed, "typed": typed}).to_string())
+        let mut notes = self.seen_notes(source, dest)?;
+        for (name, folders) in &s.notes {
+            if notes.len() < 64 || notes.contains_key(name) {
+                notes
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(folders.iter().map(|f| (f.clone(), t)));
+            }
+        }
+        self.set(
+            &k,
+            &json!({"changed": changed, "typed": typed, "notes": notes}).to_string(),
+        )
     }
 
     /// Why this upload should wait for a person, or None.
@@ -380,17 +441,17 @@ impl Hub {
         let previous = self.previous_files(source, dest)?;
         // Files of the last snapshot that are gone: renamed by ransomware to
         // `.locked` and the like, or deleted.
-        let removed = if s.partial {
-            0
-        } else {
-            previous.saturating_sub(s.identical + s.changed + s.reverted + s.skipped)
-        };
-        // A rename shows as one file removed and one added.
+        let removed = s.removed(previous);
         let disturbed = s.changed + removed.min(s.added);
         let mass = previous >= least && disturbed >= least && disturbed * share >= previous;
         // The day's and the week's totals, this upload included.
         let (mut day, mut week) = self.seen(source, dest)?;
-        day.extend(s.changed_keys.iter().map(|k| (k.clone(), 0)));
+        day.extend(
+            s.changed_keys
+                .iter()
+                .chain(s.renamed(previous))
+                .map(|k| (k.clone(), 0)),
+        );
         week.extend(s.typed_keys.iter().map(|k| (k.clone(), 0)));
         let (day, week) = (day.len() as u64, week.len() as u64);
         let daily = !mass
@@ -400,7 +461,19 @@ impl Hub {
             && day * share >= previous;
         let wrong_now = s.mismatched + s.scrambled;
         let typed = wrong_now >= wrong_files || (week > wrong_now && week >= wrong_files);
-        let note = s.spread_note().filter(|(_, n)| *n >= note_folders);
+        // The note name found in the most folders, over the last day. Only a
+        // scan that adds one can be held for it.
+        let mut notes = self.seen_notes(source, dest)?;
+        let note = s
+            .notes
+            .iter()
+            .map(|(name, folders)| {
+                let all = notes.entry(name.clone()).or_default();
+                all.extend(folders.iter().map(|f| (f.clone(), 0)));
+                (name.as_str(), all.len())
+            })
+            .max_by_key(|(_, n)| *n)
+            .filter(|(_, n)| *n >= note_folders);
         if !(mass || daily || typed || note.is_some()) {
             return Ok(None);
         }
@@ -565,6 +638,15 @@ impl Hub {
         )?)
     }
 
+    /// Whether any version of this path was ever backed up.
+    pub(super) fn backed_up(&self, path: &str, dest: &str) -> Result<bool> {
+        Ok(self.reader()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE json_extract(data,'$.path')=? AND json_extract(data,'$.dest')=? AND state IN ('done','restoring'))",
+            params![path, dest],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Holds a plan that looks like ransomware, unless someone chose Upload
     /// anyway for it; clears an earlier hold once the folder looks normal.
     pub(super) fn check_guard(&self, p: &scan::Preview) -> Result<()> {
@@ -583,6 +665,11 @@ impl Hub {
                 self.release(source, dest)
             }
             None => {
+                // An unused Upload anyway must not cover a later change. A
+                // watch delta sees too little to say the folder is fine.
+                if !p.signals.partial {
+                    self.take_allowance(source, dest)?;
+                }
                 self.remember(source, dest, &p.signals, false)?;
                 self.release(source, dest)
             }

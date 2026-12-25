@@ -107,7 +107,43 @@ pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usi
     say!("  Backup copies moved to the Drive Trash outside Jalantol: {trashed}");
     say!("  Backup copies deleted from Drive outside Jalantol: {deleted}");
     say!("  Versions that failed a check: {flagged}");
+    let health: String = db
+        .query_row("SELECT v FROM meta WHERE k='health'", [], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    // A held upload also leaves its schedule with an error: counted once.
+    let failing = db
+        .prepare("SELECT source,dest,error FROM schedules WHERE error!=''")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(source, dest, _)| {
+            !held
+                .iter()
+                .any(|h| h["source"] == *source && h["dest"] == *dest)
+        })
+        .collect::<Vec<_>>();
+    if !health.is_empty() {
+        say!("  Last Drive check failed: {health}");
+    }
+    for (source, dest, error) in &failing {
+        say!("  Schedule for {dest} {source} failed: {error}");
+    }
     let mut todo = vec![];
+    if !health.is_empty() {
+        todo.push(
+            "Drive could not be checked: reconnect in the dashboard if the sign-in expired".into(),
+        );
+    }
+    if !failing.is_empty() {
+        todo.push("a schedule is failing: open the dashboard to see why".into());
+    }
     if !held.is_empty() {
         todo.push(format!(
             "{} held: if the files are yours, `jalantol drive holds --device {device} --allow DEST`; if they are damaged, restore the last snapshot",

@@ -23,6 +23,7 @@ fn redact(result: &mut Value) {
     for key in ["events", "snapshots"] {
         result["info"][key] = json!([]);
     }
+    result["info"]["held"] = json!([]);
     result["info"]["source"] = json!("");
     result["info"]["readonly"] = json!(true);
     result["last"] = json!("");
@@ -240,7 +241,8 @@ impl Hub {
                 let token = v["token"].as_str().unwrap_or("");
                 ensure!(op != "queue" || !token.is_empty(), "preview required");
                 // "Upload anyway" on a preview the guard would hold.
-                if op == "queue" && v["allow"] == true {
+                let allow = op == "queue" && v["allow"] == true;
+                if allow {
                     self.allow_changes(field(v, "source")?, field(v, "dest")?)?;
                 }
                 // The guard setting chosen in the upload dialog, kept per folder.
@@ -253,13 +255,17 @@ impl Hub {
                         guard::Mode::parse(mode)?,
                     )?;
                 }
-                return self.scan(
+                let result = self.scan(
                     field(v, "source")?,
                     field(v, "dest")?,
                     field(v, "rule")?,
                     op == "queue",
                     token,
                 );
+                if allow && result.is_err() {
+                    self.take_allowance(field(v, "source")?, field(v, "dest")?)?;
+                }
+                return result;
             }
             "priority" | "pause" | "resume" | "cancel" => self.control(id, op)?,
             "restore" | "verify" => self.restore(id, op == "verify")?,
@@ -268,13 +274,14 @@ impl Hub {
             "allow" => {
                 let (source, dest) = (field(v, "source")?, field(v, "dest")?);
                 self.allow_changes(source, dest)?;
-                self.db().execute(
+                let scheduled = self.db().execute(
                     "UPDATE schedules SET next=min(next,?) WHERE source=? AND dest=?",
                     params![now(), source, dest],
                 )?;
                 if let Some(t) = self.runtime.bridge.scheduler.get() {
                     t.unpark();
                 }
+                return Ok(json!({"scheduled": scheduled}));
             }
             _ => return self.extras(v),
         }

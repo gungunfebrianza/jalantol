@@ -1118,8 +1118,8 @@ $("main").addEventListener(
           " · The files as they are now become the newest snapshot. Earlier snapshots stay, so you can still restore from them.</p>",
         "Upload anyway",
         async () => {
-          await api("allow", { device, source: h.source, dest: h.dest });
-          notify("Upload allowed once · " + h.dest + " runs again shortly");
+          const r = await api("allow", { device, source: h.source, dest: h.dest });
+          notify("Upload allowed once · " + h.dest + (r.scheduled ? " runs again shortly" : " · start the upload again within an hour"));
         },
       );
     }

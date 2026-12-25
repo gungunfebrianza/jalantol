@@ -220,11 +220,16 @@ struct Batch {
     examples: Vec<Value>,
     reasons: Vec<String>,
     signals: guard::Signals,
+    /// Paths left out, to count those that were backed up before.
+    skipped_paths: Vec<String>,
 }
 impl Batch {
     fn skip(&mut self, path: &str, reason: &str) {
         self.deferred |= reason != "excluded";
         self.excluded += 1;
+        if self.skipped_paths.len() < 100_000 {
+            self.skipped_paths.push(path.to_owned());
+        }
         if self.reasons.len() < 12 {
             self.reasons.push(format!("{path} · {reason}"))
         }
@@ -354,6 +359,7 @@ impl Hub {
             examples: vec![],
             reasons: vec![],
             signals: guard::Signals::default(),
+            skipped_paths: vec![],
         });
         // One time for every upload this scan plans: its backup run.
         let run = run_id();
@@ -453,6 +459,7 @@ impl Hub {
                                 "file changed while scanning. Preview again"
                             );
                             let had = last.is_some();
+                            let was_odd = last.as_ref().is_some_and(|(_, j)| j.odd);
                             if let Some((id, j)) = last
                                 && j.hash == hash
                                 && j.size == size
@@ -467,7 +474,7 @@ impl Hub {
                                     Some(id),
                                 );
                             }
-                            let j = Job {
+                            let mut j = Job {
                                 path,
                                 hash,
                                 size,
@@ -490,6 +497,7 @@ impl Hub {
                                 change: st.change,
                                 file_id: st.file_id,
                                 quarantined: 0,
+                                odd: false,
                                 run,
                                 claim: 0,
                             };
@@ -501,8 +509,7 @@ impl Hub {
                             // A changed file that stopped looking like its type,
                             // or one of another type that now looks random:
                             // what encrypting it in place leaves.
-                            let wrong = had
-                                && guard::checked_type(&j.path)
+                            let wrong_type = guard::checked_type(&j.path)
                                 && size >= guard::HEAD as u64
                                 && {
                                     let mut head = [0u8; guard::HEAD];
@@ -510,8 +517,7 @@ impl Hub {
                                     f.read_exact(&mut head)?;
                                     guard::looks_wrong(&j.path, &head)
                                 };
-                            let scrambled = had
-                                && !wrong
+                            let random = !wrong_type
                                 && guard::sampled_type(&j.path)
                                 && size >= guard::SAMPLE_MIN
                                 && {
@@ -520,12 +526,22 @@ impl Hub {
                                     f.read_exact(&mut sample)?;
                                     guard::looks_random(&sample)
                                 };
+                            j.odd = wrong_type || random;
+                            let wrong = had && !was_odd && wrong_type;
+                            let scrambled = had && !was_odd && random;
                             let back = had
                                 && !wrong
                                 && !scrambled
                                 && self.earlier_version(&j.path, dest, &j.hash)?;
+                            // Its copy on Drive was trashed or failed a check,
+                            // but the file itself is what was backed up.
+                            let same = !had && self.earlier_version(&j.path, dest, &j.hash)?;
                             let mut b = batch.lock().unwrap();
-                            b.signals.note(&j.path, had, wrong, scrambled, back);
+                            if same {
+                                b.signals.unchanged();
+                            } else {
+                                b.signals.note(&j.path, had, wrong, scrambled, back);
+                            }
                             b.put(j, None)
                         })();
                         if let Err(e) = result {
@@ -571,9 +587,18 @@ impl Hub {
         let mut b = batch.into_inner().unwrap();
         b.plan.execute_batch("COMMIT")?;
         let mut signals = std::mem::take(&mut b.signals);
-        signals.identical = b.identical;
-        signals.skipped = b.excluded;
-        signals.partial = delta.is_some();
+        signals.identical += b.identical;
+        for path in &b.skipped_paths {
+            signals.skipped += u64::from(self.backed_up(path, dest)?);
+        }
+        if let Some((_, paths)) = &delta {
+            signals.partial = true;
+            for path in paths {
+                if !self.root.join(path).exists() {
+                    signals.gone += u64::from(self.backed_up(path, dest)?);
+                }
+            }
+        }
         let token = hex::encode(auth::random::<24>()?);
         let (reused, avoided) = if prefs.dedup {
             self.reuse_plan(&b.plan)?

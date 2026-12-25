@@ -101,6 +101,10 @@ pub struct Job {
     /// --timeline` groups uploads by backup run without the catalog.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub run: i64,
+    /// This version did not look like its type, or looked encrypted. Such a
+    /// file is only a warning sign when the one before it did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub odd: bool,
     /// Claim generation; every update by the worker must still own it.
     #[serde(skip)]
     pub claim: i64,

@@ -2955,3 +2955,104 @@ fn the_timeline_shows_files_renamed_by_ransomware() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn upload_anyway_is_allowed_to_paired_devices_that_may_upload() {
+    assert!(security::allowed("browse,upload", "allow"));
+    assert!(!security::allowed("browse", "allow"));
+    assert!(!security::allowed("status", "allow"));
+}
+
+#[test]
+fn losing_the_drive_copies_does_not_look_like_ransomware() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    h.db()
+        .execute("INSERT INTO invalid SELECT id,'trashed' FROM jobs", [])?;
+    h.scan("", "archive", "once", true, "")?;
+    assert!(h.holds()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_unused_upload_anyway_does_not_cover_a_later_change() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    h.allow_changes("", "archive")?;
+    h.scan("", "archive", "once", true, "")?;
+    scramble(&h.root, &files)?;
+    assert!(h.scan("", "archive", "once", true, "").is_err());
+    Ok(())
+}
+
+#[test]
+fn excluded_files_do_not_hide_renamed_ones() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    for n in 0..10 {
+        fs::write(h.root.join(format!("Kerja/scratch-{n}.tmp")), b"x")?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    for (rel, _) in &files {
+        fs::rename(h.root.join(rel), h.root.join(format!("{rel}.locked")))?;
+        fs::write(h.root.join(format!("{rel}.locked")), format!("x{rel}"))?;
+    }
+    let held = h
+        .scan("", "archive", "once", true, "")
+        .unwrap_err()
+        .to_string();
+    assert!(held.contains("changed or were renamed"), "{held}");
+    Ok(())
+}
+
+#[test]
+fn ransomware_that_renames_a_few_files_at_a_time_is_held() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = tables(&h.root, 40)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let mut held = None;
+    for (pass, batch) in files.chunks(8).enumerate() {
+        for (rel, bytes) in batch {
+            fs::remove_file(h.root.join(rel))?;
+            fs::write(
+                h.root.join(format!("{rel}.locked")),
+                [bytes.as_slice(), rel.as_bytes()].concat(),
+            )?;
+        }
+        if let Err(e) = h.scan("", "archive", "once", true, "") {
+            held = Some((pass, e.to_string()));
+            break;
+        }
+        while h.work()? {}
+    }
+    let (pass, why) = held.context("never held")?;
+    assert!(pass <= 2 && why.contains("within a day"), "{pass}: {why}");
+    Ok(())
+}
+
+#[test]
+fn files_that_never_matched_their_type_can_be_edited() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    documents(&h.root)?;
+    let exports = ["Kerja/a.xls", "Kerja/b.xls", "Kerja/c.xls"];
+    for (n, rel) in exports.iter().enumerate() {
+        fs::write(h.root.join(rel), format!("<html><table>{n}</table></html>"))?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    for (n, rel) in exports.iter().enumerate() {
+        fs::write(
+            h.root.join(rel),
+            format!("<html><table>{n} edited</table></html>"),
+        )?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    assert!(h.holds()?.is_empty());
+    Ok(())
+}

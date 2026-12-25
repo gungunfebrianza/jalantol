@@ -419,8 +419,18 @@ impl Hub {
     }
     pub fn schedule(&self, id: i64, delete: bool) -> Result<()> {
         if delete {
+            let pair = self
+                .db()
+                .query_row("SELECT source,dest FROM schedules WHERE id=?", [id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?;
             self.db()
                 .execute("DELETE FROM schedules WHERE id=?", [id])?;
+            // Nothing will retry a removed schedule's held upload.
+            if let Some((source, dest)) = pair {
+                self.release(&source, &dest)?;
+            }
         } else {
             self.db()
                 .execute("UPDATE schedules SET next=? WHERE id=?", params![now(), id])?;

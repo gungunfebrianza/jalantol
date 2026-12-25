@@ -98,7 +98,8 @@ impl std::error::Error for TooManyChanges {}
 fn check_change(limit: Option<u8>, side: &str, overwrites: usize, total: usize) -> Result<()> {
     let Some(limit) = limit else { return Ok(()) };
     let total = total.max(1);
-    if overwrites * 100 > usize::from(limit) * total {
+    // One edited file alone is not a sign of damage.
+    if overwrites >= 2 && overwrites * 100 > usize::from(limit) * total {
         return Err(TooManyChanges(format!(
             "stopped before writing anything: this run would overwrite {overwrites} of the {total} files {side} ({}%), more than --max-change {limit}%. A folder that changed this much at once may be damaged, as by ransomware. Open a few of the changed files; if the change is expected, run once without --max-change",
             overwrites * 100 / total
