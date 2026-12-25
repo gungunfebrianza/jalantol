@@ -2,16 +2,22 @@
 // fixture (real agent code, encrypted catalog, simulated Google Drive with real
 // upload times) and the debug CLI pointed at the same simulated Drive.
 // Nothing touches a real Google account, keyring or Jalantol data folder.
-// Usage: node scripts/docs/ransomware-shots.cjs <fixture test exe> <debug jalantol.exe> <out>
+// Usage:
+//   node scripts/docs/ransomware-shots.cjs <fixture test exe> <debug jalantol.exe> <out>
+//   node scripts/docs/ransomware-shots.cjs --extra-only <jalantol.exe> <out>
 const fs = require("node:fs"),
   os = require("node:os"),
+  net = require("node:net"),
   path = require("node:path"),
   crypto = require("node:crypto");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE);
 const { spawn, execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
 
-const [fixtureExe, cli, out] = process.argv.slice(2);
+const extraOnly = process.argv[2] === "--extra-only";
+const [fixtureExe, cli, out] = extraOnly
+  ? [null, process.argv[3], process.argv[4]]
+  : process.argv.slice(2);
 const shot = (name) => path.join(out, name);
 const SHOWN_SOURCE = "D:\\Dokumen Penting", SHOWN_RESTORE = "D:\\Pulihan";
 const HOME = "C:\\Users\\nama\\AppData\\Local\\Programs\\Jalantol";
@@ -96,6 +102,210 @@ function wib(date) {
   return t + "+07:00";
 }
 
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on("error", reject);
+  });
+}
+
+function runCli(cliPath, args, env) {
+  try {
+    const stdout = execFileSync(cliPath, args, {
+      env: { ...process.env, ...env },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    return { code: 0, text: stdout.replace(/\r/g, "").trim() };
+  } catch (e) {
+    const merged = [e.stdout, e.stderr]
+      .filter(Boolean)
+      .map((b) => b.toString("utf8"))
+      .join("\n")
+      .replace(/\r/g, "")
+      .trim();
+    return { code: typeof e.status === "number" ? e.status : 1, text: merged };
+  }
+}
+
+async function waitPort(port) {
+  for (let i = 0; i < 60; i++) {
+    const ok = await new Promise((resolve) => {
+      const sock = net.connect(port, "127.0.0.1");
+      sock.once("connect", () => { sock.destroy(); resolve(true); });
+      sock.once("error", () => { sock.destroy(); resolve(false); });
+    });
+    if (ok) return;
+    await sleep(150);
+  }
+  throw Error("demo share did not start on port " + port);
+}
+
+// Captures supplemental CLI + Desktop screenshots:
+//   12-restore-kit-desktop.png   (Desktop GUI recovery from .jtkit on a clean PC)
+//   13-sync-max-change-berhenti.png (Real CLI sync --max-change 30 exit code 5)
+//   14-desktop-sync-safety-limit.png (Desktop Sync Safety limit + .jalantol-trash)
+//   15-trash-list-restore.png    (Real CLI jalantol trash list + trash restore)
+async function captureExtras(browser, cliPath, work, procs) {
+  const repoRoot = path.resolve(__dirname, "..", "..");
+  const webDir = path.join(repoRoot, "web", "drive");
+  const cleanOut = (s, replacements) => {
+    let outStr = s.replace(/\\\\\?\\/g, "");
+    for (const [from, to] of replacements) {
+      outStr = outStr.split(from).join(to).split(from.replace(/\\/g, "/")).join(to);
+    }
+    if (/[A-Z]:\\Users\\(?!nama\\)|AppData\\Local\\Temp|\.tmp[A-Za-z0-9]{6}/.test(outStr)) {
+      throw Error("private path left in: " + outStr);
+    }
+    return outStr;
+  };
+
+  // 12. Desktop app: Restore from a recovery kit (new computer) selecting Snapshot #1
+  const setupPage = await browser.newPage({ viewport: { width: 1130, height: 860 }, colorScheme: "light" });
+  await setupPage.route("**/*", async (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    const p = path.join(webDir, name);
+    if (!fs.existsSync(p)) return route.abort();
+    await route.fulfill({ path: p });
+  });
+  await setupPage.exposeFunction("invoke", async (cmd, args = {}) => {
+    switch (cmd) {
+      case "diagnostics": return { available: true, device: "studio-baru", signedIn: true, port: 7543, locked: false, startup: true, restarts: 0 };
+      case "keys_status": return "Backup key: stored on this computer · fingerprint 0123456789ab\nRecovery key: stored on this computer · fingerprint 89abcdef0123";
+      case "drive_kits": return [{ device: "studio", at: "2026-12-25T04:08:00Z" }];
+      case "fetch_drive_kit": return "C:\\Users\\nama\\Downloads\\jalantol-studio-2026-12-25.jtkit";
+      case "kit_summary": return {
+        device: "studio", exported: 1798146480, versions: 15, flagged: 0,
+        snapshots: [
+          { snapshot: 2, at: 1798146443, dest: "Archive", source: "", files: 8, bytes: 7_310_000 },
+          { snapshot: 1, at: 1798146420, dest: "Archive", source: "", files: 7, bytes: 7_306_000 },
+        ],
+      };
+      case "pick": return args.purpose === "kit_out" ? SHOWN_RESTORE : "C:\\Users\\nama\\Downloads\\jalantol-studio-2026-12-25.jtkit";
+      case "restore_progress": return "";
+      case "restore_from_kit": return { folder: SHOWN_RESTORE + "\\Restored snapshot 1", summary: "Restored and verified 7 files" };
+      default: return {};
+    }
+  });
+  await setupPage.addInitScript(() => {
+    window.__TAURI__ = { core: { invoke: window.invoke }, webview: { getCurrentWebview: () => ({ onDragDropEvent: () => {} }) } };
+  });
+  await setupPage.goto("http://desktop.test/setup.html");
+  await setupPage.waitForSelector("#running:not([hidden])");
+  await setupPage.evaluate(() => { document.querySelector("#fromKit").open = true; });
+  await setupPage.click("#driveKit");
+  await setupPage.waitForTimeout(200);
+  await setupPage.click("#readKit");
+  await setupPage.waitForSelector("#kitSnapshot:enabled");
+  await setupPage.selectOption("#kitSnapshot", "1");
+  await setupPage.click("#chooseKitInto");
+  await setupPage.click("#runKit");
+  await setupPage.getByText(/Restored and verified 7 files/).waitFor();
+  await setupPage.waitForTimeout(200);
+  await setupPage.screenshot({ path: shot("12-restore-kit-desktop.png"), fullPage: true });
+  await setupPage.close();
+
+  // 13. Real CLI: sync --replace --max-change 30 stopping with exit code 5
+  const isolatedLocalAppData = path.join(work, "localappdata");
+  fs.mkdirSync(isolatedLocalAppData, { recursive: true });
+  const demoToken = "00".repeat(24);
+  const cliEnv = { JALANTOL_TOKEN: demoToken, LOCALAPPDATA: isolatedLocalAppData };
+
+  const share1 = path.join(work, "share-mc");
+  const local1 = path.join(work, "local-mc");
+  const keep1 = path.join(work, "keep-mc");
+  seed(share1, keep1);
+  const port1 = await freePort();
+  const srv1 = spawn(cliPath, ["serve", share1, "--bind", "127.0.0.1", "--port", String(port1)], {
+    env: { ...process.env, ...cliEnv },
+    stdio: ["ignore", "ignore", "ignore"],
+    windowsHide: true,
+  });
+  procs.push(srv1);
+  await waitPort(port1);
+  const initSync = runCli(cliPath, ["sync", `127.0.0.1:${port1}`, local1, "--replace"], cliEnv);
+  if (initSync.code !== 0) throw Error("initial sync failed: " + initSync.text);
+  attack(share1);
+  const blocked = runCli(cliPath, ["sync", `127.0.0.1:${port1}`, local1, "--replace", "--max-change", "30"], cliEnv);
+  if (blocked.code !== 5) throw Error(`expected exit code 5 from --max-change, got ${blocked.code}: ${blocked.text}`);
+  srv1.kill();
+  await terminal(browser, "13-sync-max-change-berhenti.png", HOME, [
+    [`.\\jalantol.exe sync 100.64.0.10:7433 "${SHOWN_SOURCE}" --replace --max-change 30`,
+      cleanOut(blocked.text, [[local1, SHOWN_SOURCE], [`127.0.0.1:${port1}`, "100.64.0.10:7433"]])],
+    ["$LASTEXITCODE", String(blocked.code)],
+  ], 1120);
+
+  // 14. Desktop app: Sync a folder showing Safety limit (30%) + Trash (.jalantol-trash)
+  const syncPage = await browser.newPage({ viewport: { width: 1130, height: 920 }, colorScheme: "light" });
+  await syncPage.route("**/*", async (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    const p = path.join(webDir, name);
+    if (!fs.existsSync(p)) return route.abort();
+    await route.fulfill({ path: p });
+  });
+  await syncPage.exposeFunction("invoke", async (cmd, args = {}) => {
+    switch (cmd) {
+      case "sync_status": return {
+        saved: { host: "100.64.0.10", folder: SHOWN_SOURCE, mode: "two-way", delete: true, replace: false, max_change: 30, interval: "1d" },
+        locked: false, available: true, running: false, progress: "", last: null,
+      };
+      case "sync_key_status": return "Key for 100.64.0.10:7433 stored in Windows Credential Manager (fingerprint 0123456789ab)";
+      case "sync_schedule": return "Jalantol\\Sync 100.64.0.10 to Dokumen Penting\nLast sync: ok at 04:07";
+      case "sync_trash_list": return [
+        "2026-12-25  Administrasi/KTP-scan.pdf  (412.0 kB)",
+        "2026-12-25  Kerja/Laporan-Q3.docx  (184.0 kB)",
+        "2 files in D:\\Dokumen Penting\\.jalantol-trash.",
+      ].join("\n");
+      case "share_activity": return;
+      default: return "";
+    }
+  });
+  await syncPage.addInitScript(() => { window.__TAURI__ = { core: { invoke: window.invoke } }; });
+  await syncPage.goto("http://desktop.test/sync.html");
+  await syncPage.waitForSelector("#viewLog:not([hidden])");
+  await syncPage.click("#trashBox summary");
+  await syncPage.click("#checkTrash");
+  await syncPage.waitForSelector("#trashList li button");
+  await syncPage.waitForTimeout(200);
+  await syncPage.screenshot({ path: shot("14-desktop-sync-safety-limit.png"), fullPage: true });
+  await syncPage.close();
+
+  // 15. Real CLI: two-way --delete moves deleted files to .jalantol-trash, then trash list & restore
+  const share2 = path.join(work, "share-tr");
+  const local2 = path.join(work, "local-tr");
+  const keep2 = path.join(work, "keep-tr");
+  seed(share2, keep2);
+  const port2 = await freePort();
+  const srv2 = spawn(cliPath, ["serve", share2, "--bind", "127.0.0.1", "--port", String(port2), "--write"], {
+    env: { ...process.env, ...cliEnv },
+    stdio: ["ignore", "ignore", "ignore"],
+    windowsHide: true,
+  });
+  procs.push(srv2);
+  await waitPort(port2);
+  const firstTwoWay = runCli(cliPath, ["sync", `127.0.0.1:${port2}`, local2, "--two-way", "--delete"], cliEnv);
+  if (firstTwoWay.code !== 0) throw Error("first two-way sync failed: " + firstTwoWay.text);
+  // Simulate deleting 2 files on the other side, then running two-way --delete.
+  fs.rmSync(path.join(share2, "Administrasi", "KTP-scan.pdf"));
+  fs.rmSync(path.join(share2, "Kerja", "Laporan-Q3.docx"));
+  const delSync = runCli(cliPath, ["sync", `127.0.0.1:${port2}`, local2, "--two-way", "--delete"], cliEnv);
+  if (delSync.code !== 0) throw Error("delete two-way sync failed: " + delSync.text);
+  srv2.kill();
+  const trashList = runCli(cliPath, ["trash", "list", local2], cliEnv);
+  if (trashList.code !== 0) throw Error("trash list failed: " + trashList.text);
+  const trashRestore = runCli(cliPath, ["trash", "restore", local2, "Kerja/Laporan-Q3.docx"], cliEnv);
+  if (trashRestore.code !== 0) throw Error("trash restore failed: " + trashRestore.text);
+  await terminal(browser, "15-trash-list-restore.png", HOME, [
+    [`.\\jalantol.exe trash list "${SHOWN_SOURCE}"`, cleanOut(trashList.text, [[local2, SHOWN_SOURCE]])],
+    [`.\\jalantol.exe trash restore "${SHOWN_SOURCE}" Kerja/Laporan-Q3.docx`, cleanOut(trashRestore.text, [[local2, SHOWN_SOURCE]])],
+  ], 1120);
+}
+
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
@@ -104,6 +314,11 @@ function wib(date) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "jalantol-shots-"));
   const result = {};
   try {
+    if (extraOnly) {
+      await captureExtras(browser, cli, work, procs);
+      log("extra shots done");
+      return;
+    }
     const fixture = spawn(fixtureExe, ["dashboard_fixture", "--ignored", "--nocapture"], {
       env: { ...process.env, JALANTOL_FIXTURE_ENCRYPTED: "1", JALANTOL_FIXTURE_SECONDS: "1200", JALANTOL_FIXTURE_REAL_TIME: "1", JALANTOL_RECOVERY_KEY: "0a".repeat(32) },
       stdio: ["ignore", "pipe", "inherit"],
@@ -273,6 +488,7 @@ function wib(date) {
     await hideNotice();
     await page.screenshot({ path: shot("11-recovery-siap.png") });
     await page.close();
+    await captureExtras(browser, cli, work, procs);
     fs.writeFileSync(path.join(out, "result.json"), JSON.stringify(result, null, 2));
     log("shots done");
   } finally {

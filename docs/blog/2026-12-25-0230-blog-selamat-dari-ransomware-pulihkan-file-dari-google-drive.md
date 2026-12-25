@@ -2,7 +2,7 @@
 title: "Selamat dari Ransomware: Mencegah, Menyadari, dan Memulihkan File dari Backup Google Drive"
 date: 2026-12-25 02:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.5 (ditulis dengan build 0.8.4, yang tidak pernah dirilis)
+version: Jalantol 0.8.6 (bagian 🆕 untuk tampilan Desktop Sync terbaru di main)
 tags: [tutorial, ransomware, keamanan, google-drive, backup, restore, windows, pemula]
 ---
 
@@ -18,14 +18,14 @@ Di [artikel backup Google Drive](2026-12-24-2047-blog-backup-google-drive-dan-re
 
 Yang akan kita bahas:
 
-- Kenapa backup biasa bisa ikut "tertular", dan kenapa backup Jalantol tidak.
-- Bagaimana Jalantol **menahan** backup yang terlihat seperti hasil ransomware, dan apa artinya peringatan itu.
-- Langkah pertama saat sadar kena: apa yang harus dilakukan dan apa yang **jangan**.
-- Kalau backup teracak sudah terlanjur masuk: memulihkan dari **snapshot sebelum serangan**, lewat dashboard dan lewat terminal.
+- Kenapa backup biasa bisa ikut "tertular", dan kenapa backup berversi Jalantol tidak (lengkap dengan diagram alurnya).
+- Bagaimana **Ransomware Guard** di Jalantol **menahan** backup yang terlihat seperti hasil ransomware, 4 aturan deteksinya, dan kode keluar untuk monitoring.
+- Pohon keputusan tanggap darurat: apa yang harus dilakukan pertama kali, apa yang **jangan**, dan jalur pemulihan mana yang cocok dengan kondisimu.
+- Kalau backup teracak sudah terlanjur masuk: memulihkan dari **snapshot sebelum serangan**, lewat dashboard, lewat **Recovery Kit** (Aplikasi Desktop maupun terminal), dan lewat `restore-drive` tanpa katalog.
 - **Membuktikan** bahwa file yang kembali benar-benar file yang lama, dengan satu perintah.
-- Pencegahan: pengaturan yang membuat serangan berikutnya tidak berbahaya.
+- Pencegahan berlapis (3-2-1): mulai dari rem `--max-change` & `.jalantol-trash` di sinkronisasi hingga jebakan token Google 7 hari.
 
-Semua screenshot di artikel ini **asli**: serangan simulasi, backup, peringatan, dan pemulihan yang benar-benar dijalankan. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
+Semua screenshot di artikel ini **asli**: serangan simulasi, backup, peringatan, rem `--max-change`, pemulihan `.jalantol-trash`, dan restore yang benar-benar dijalankan. Di bagian akhir saya jelaskan bagaimana semua screenshot-nya dibuat.
 
 > ⚠️ **Artikel ini bukan pengganti antivirus atau tim keamanan.** Kalau komputer kantor yang kena, laporkan dulu ke tim IT sebelum melakukan apa pun. Mereka mungkin perlu menyimpan bukti.
 
@@ -59,6 +59,21 @@ Ada dua jenis "backup" yang sering tertukar:
 | **Backup berversi** (Jalantol ke Google Drive) | Setiap perubahan disimpan sebagai **versi baru**, versi lama tetap ada | File teracak menjadi versi terbaru, tetapi **versi sebelum serangan masih utuh** di Drive. |
 
 Jalantol termasuk jenis kedua. Saat sebuah file berubah, Jalantol meng-upload **objek baru di samping objek lama**, tidak menimpanya. Setiap backup dicatat sebagai **snapshot** bertanggal. Jadi pertanyaan setelah serangan bukan "masih ada salinan atau tidak?", tetapi "**snapshot mana yang terakhir masih bersih?**"
+
+```mermaid
+flowchart LR
+    subgraph S1["Sinkronisasi Biasa (Tanpa Versi)"]
+        direction LR
+        A1["Laptop Terinfeksi<br/>file teracak"] -- "Timpa langsung" --> B1["Salinan Tujuan<br/>ikut teracak ❌"]
+    end
+
+    subgraph S2["Backup Berversi Jalantol + Ransomware Guard"]
+        direction LR
+        A2["Laptop Terinfeksi<br/>file teracak"] --> G["Ransomware Guard<br/>cek pola & header"]
+        G -- "Mencurigakan" --> H["Upload DITAHAN 🛑<br/>Snapshot #1 tetap terbaru"]
+        G -- "Jika dipaksa<br/>Upload anyway" --> B2["Google Drive<br/>Snapshot #1 (bersih) ✅<br/>Snapshot #2 (teracak) ⚠️"]
+    end
+```
 
 Ada tiga hal yang membuat ini bisa diandalkan:
 
@@ -95,6 +110,19 @@ Sebelum meng-upload, Jalantol membandingkan folder dengan backup terakhir. Uploa
 - **Tiga file atau lebih tidak lagi cocok dengan jenisnya.** PDF yang tidak dimulai dengan `%PDF`, JPG tanpa tanda JPEG, DOCX atau XLSX yang bukan lagi arsip ZIP, dan seterusnya. Jalantol hanya membaca 16 byte pertama dari file yang berubah, jadi pemeriksaan ini tidak memperlambat backup. File yang jenisnya tidak punya tanda seperti itu (`.csv`, `.txt`, file model `.safetensors`) diperiksa dari 4 KiB pertamanya: kalau isinya **seacak data terenkripsi**, file itu ikut dihitung. Jenis yang memang selalu terlihat acak (ZIP, video, file yang sudah terenkripsi) tidak diperiksa dengan cara ini. File yang berubah jenis ini dijumlahkan selama seminggu, jadi satu file per malam pun akhirnya ketahuan.
 - **Catatan tebusan yang sama muncul di tiga folder**, misalnya `HOW_TO_DECRYPT.txt` atau `_readme.txt` yang baru ada di banyak folder sekaligus.
 
+```mermaid
+flowchart TD
+    START["Jadwal / Upload Manual Dimulai"] --> C1{"≥ 50% file berubah/rename/hilang<br/>dalam 1 run? (min. 5 file)"}
+    C1 -- "Ya" --> HOLD
+    C1 -- "Tidak" --> C2{"≥ 50% file berubah<br/>dalam 24 jam? (min. 20 file)"}
+    C2 -- "Ya" --> HOLD
+    C2 -- "Tidak" --> C3{"≥ 3 file dalam 7 hari<br/>rusak magic-byte / entropi 4 KiB?"}
+    C3 -- "Ya" --> HOLD
+    C3 -- "Tidak" --> C4{"Catatan tebusan identik<br/>muncul di ≥ 3 folder?"}
+    C4 -- "Ya" --> HOLD["🛑 TAHAN UPLOAD (Hold)<br/>0 byte dikirim · Snapshot lama utuh<br/>Notifikasi + Alerts + exit code 6"]
+    C4 -- "Tidak" --> OK["✅ Lanjutkan Upload<br/>Buat snapshot baru terenkripsi"]
+```
+
 Perubahan yang wajar tidak ditahan: mengedit satu-dua dokumen, menambah foto baru, atau menghapus beberapa file lama. File yang kembali ke isi yang pernah di-backup (misalnya kamu membatalkan perubahan) juga tidak dihitung.
 
 Malam itu, jadwal 01:00 berjalan, dan inilah yang terlihat di tab **Schedules**:
@@ -118,6 +146,15 @@ Kamu tidak perlu sedang membuka dashboard untuk tahu. Saat sebuah upload ditahan
 
 `drive status --check` cocok dipasang di cron atau sistem monitoring: kode keluar 6 berarti ada upload yang ditahan, backup yang dibuang dari luar Jalantol, atau versi yang gagal diperiksa.
 
+Ringkasan **kode keluar (exit code)** Jalantol yang paling penting untuk monitoring atau skrip otomatis:
+
+| Perintah | Kode keluar | Artinya |
+|---|---|---|
+| Semua perintah | `0` | Normal, tidak ada masalah |
+| `jalantol sync --max-change N` | `5` | Sinkronisasi **berhenti sebelum menulis apa pun** karena perubahan melebihi batas `--max-change` |
+| `jalantol drive status --check` | `6` | Ada yang perlu diperiksa: upload ditahan (**Upload held**), salinan Drive dipindah ke Trash dari luar, atau versi gagal verifikasi |
+| `jalantol sync --two-way` | `7` | Ada konflik dua sisi yang perlu dipilih (`--keep-local` / `--keep-remote`) |
+
 Beberapa hal penting tentang penahanan ini:
 
 - **Penahanan bertahan.** Jadwal berikutnya akan ditahan lagi selama folder masih terlihat seperti tadi. Kalau kamu sedang liburan seminggu, tujuh malam backup tidak akan menumpuk snapshot teracak.
@@ -138,6 +175,21 @@ Melihat kartu **Upload held** dan file-file yang benar-benar tidak bisa dibuka? 
 4. **Jangan menghapus apa pun di Drive.** Jangan merapikan riwayat (**Review history**), jangan mengosongkan Trash Google Drive. Riwayat itu justru penyelamatmu.
 5. **Jangan memulihkan ke komputer yang masih terinfeksi.** Ransomware yang masih berjalan akan mengacak file pulihanmu juga. Pulihkan dari komputer lain yang bersih, atau setelah komputer ini dibersihkan (lihat [bagian 9](#9-setelah-pulih-bersihkan-dulu-baru-kembalikan)).
 6. **Catat kira-kira kapan serangan terjadi.** Waktu ubah file yang teracak (kolom `LastWriteTime` di screenshot tadi) memberi petunjuk. Kalau nanti perlu, `restore-drive --timeline` di [bagian 7](#7-pulihkan-lewat-terminal) menunjukkannya juga.
+
+Alur keputusan cepat dari detik pertama sadar terkena sampai memilih metode pemulihan:
+
+```mermaid
+flowchart TD
+    A["🚨 Sadar File Teracak / Kartu Upload Held"] --> B["1. Putuskan Wi-Fi & Kabel LAN<br/>2. JANGAN klik Upload anyway<br/>3. Pause all & matikan jadwal sync"]
+    B --> C{"Apakah PC ini masih<br/>terinfeksi?"}
+    C -- "Ya" --> D["Pindah ke PC bersih<br/>atau instal ulang Windows dulu"]
+    C -- "Sudah bersih /<br/>pakai PC lain" --> E{"Katalog & dashboard<br/>Jalantol masih ada?"}
+    D --> F{"Punya Recovery Kit (.jtkit)<br/>lokal atau di Drive?"}
+    E -- "Ya" --> R1["✅ Jalur 1: Dashboard<br/>Backups → Compare → Restore folder<br/>(Bagian 6)"]
+    E -- "Tidak" --> F
+    F -- "Ya" --> R2["✅ Jalur 2: Recovery Kit<br/>Aplikasi Desktop / CLI restore-kit<br/>Pilih --snapshot sebelum serangan<br/>(Bagian 7.4)"]
+    F -- "Tidak" --> R3["✅ Jalur 3: Tanpa Katalog<br/>restore-drive --timeline<br/>lalu --before WAKTU<br/>(Bagian 7.1–7.3)"]
+```
 
 > ⚠️ **Hati-hati dengan sinkronisasi antar perangkat.** Kalau kamu memakai `jalantol sync --replace` atau `--two-way` (misalnya dari artikel [DGX Spark ke Windows](2026-12-24-1828-blog-sync-hasil-training-dgx-spark-ke-windows.md)), hentikan jadwalnya dulu dengan `jalantol sync ... --unschedule`, atau `jalantol schedules` untuk melihat daftarnya. Sinkronisasi menyamakan isi kedua sisi; dari perangkat yang terinfeksi, ia bisa menyebarkan file teracak ke perangkat yang sehat. Sejak 0.8.5, `sync --max-change 30` menghentikan sinkronisasi **sebelum menulis apa pun** kalau ia akan menimpa lebih dari 30% file di sisi tujuan (lihat [bagian 10.6](#106-jangan-beri-tulis-kalau-tidak-perlu)). Share Jalantol **read-only** secara default (tanpa `--write`), jadi perangkat lain tidak bisa menulis ke share-mu. Pertahankan begitu kecuali benar-benar perlu.
 
@@ -175,7 +227,13 @@ Tanda lain yang patut dicurigai:
 - File dengan **ekstensi aneh** muncul di Compare sebagai `Added`, sementara file aslinya muncul sebagai `Removed`. Banyak ransomware mengganti nama `laporan.docx` menjadi `laporan.docx.locked` atau serupa, lalu menghapus yang asli. Dua-duanya tetap aman: file asli ada di snapshot lama. (Penjaga Jalantol menghitung penggantian nama seperti ini sebagai perubahan juga.)
 - File catatan dengan nama seperti `README`, `DECRYPT`, `RESTORE`, atau `BACA-INI` muncul di banyak folder sekaligus.
 
-Snapshot teracak tidak merusak apa pun: snapshot #1 masih utuh. Kita tinggal memulihkannya.
+Snapshot teracak tidak merusak apa pun: snapshot #1 masih utuh. Kita tinggal memulihkannya. Sebelum mulai, tabel ini membantumu memilih jalur pemulihan yang paling pas:
+
+| Jalur pemulihan | Kapan dipakai | Yang dibutuhkan | Kelebihan |
+|---|---|---|---|
+| **Dashboard → Restore folder** ([Bagian 6](#6-pulihkan-lewat-dashboard-restore-snapshot-lama)) | Katalog lokal masih utuh dan dashboard bisa diakses dengan aman | Login dashboard + kunci backup (jika terenkripsi) | Paling cepat, tinggal klik **Compare** lalu **Restore folder** |
+| **Recovery Kit `.jtkit`** ([Bagian 7.4](#74-punya-recovery-kit-lebih-baik-lagi)) | Laptop diinstal ulang / pindah ke PC baru, kit tersimpan di Drive atau HDD offline | Akun Google + kunci recovery + kunci backup (jika terenkripsi) | Bisa lewat **Aplikasi Desktop (tanpa terminal)** maupun CLI; struktur & nomor snapshot persis seperti aslinya |
+| **CLI `restore-drive`** ([Bagian 7.1–7.3](#7-pulihkan-lewat-terminal)) | Katalog hilang **dan** tidak punya recovery kit sama sekali | Akun Google + kunci backup (jika terenkripsi) | Membaca langsung dari folder Drive; `--timeline` otomatis menandai run yang mencurigakan |
 
 ---
 
@@ -255,7 +313,21 @@ Mau melihat daftar file di suatu titik tanpa mengunduh? Ganti folder tujuan deng
 
 ### 7.4 Punya recovery kit? Lebih baik lagi
 
-Kalau kamu mengikuti [artikel backup](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md) dan menyalakan **Keep a recovery kit on Drive**, kamu bisa memulihkan **snapshot tertentu** dengan nama dan struktur aslinya, termasuk file yang sempat dipindah:
+Kalau kamu mengikuti [artikel backup](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md) dan menyalakan **Keep a recovery kit on Drive**, kamu bisa memulihkan **snapshot tertentu** dengan nama dan struktur aslinya, termasuk file yang sempat dipindah — **tanpa perlu mengetik perintah terminal sekalipun**.
+
+**Cara termudah (lewat Aplikasi Desktop di PC bersih):**
+
+1. Instal Jalantol di komputer yang bersih, hubungkan akun Google yang sama di langkah 1, lalu buka bagian **Restore from a recovery kit (new computer)**.
+2. Klik **Find on Drive** (atau **Browse** kalau kit `.jtkit` disimpan di hard disk offline).
+3. Masukkan **Recovery key** (kosongkan jika sudah tersimpan di komputer ini), lalu klik **Show snapshots**.
+4. Di dropdown **Snapshot**, pilih **#1** (snapshot terakhir sebelum serangan — lihat tanggal dan jumlah filenya, 7 file alih-alih 8 file).
+5. Masukkan **Backup key** (untuk backup terenkripsi), pilih folder tujuan **baru** di **Restore into**, lalu klik **Restore snapshot**.
+
+![Aplikasi Desktop Jalantol tab Drive backup dengan panel Restore from a recovery kit (new computer) terbuka: kit dari Drive dimuat, Snapshot #1 (7 files) dipilih, tujuan D:\Pulihan, status Restored and verified 7 files](images/2026-12-25-selamat-dari-ransomware/12-restore-kit-desktop.png)
+
+*Semua proses dekripsi dan verifikasi checksum berjalan otomatis dengan indikator progres. Kalau perlu berhenti di tengah jalan, ada tombol **Stop restore**.*
+
+**Cara lewat terminal (PowerShell / SSH):**
 
 ```powershell
 .\jalantol.exe drive fetch-kit --device studio .\jalantol-studio.jtkit
@@ -293,7 +365,32 @@ File sudah kembali, tapi **jangan buru-buru menyalinnya ke komputer lama**.
 
 ## 10. Pencegahan: supaya serangan berikutnya tidak berbahaya
 
-Kita tidak bisa menjamin ransomware tidak akan pernah masuk. Yang bisa kita jamin: **kalau masuk, kerugiannya kecil**. Ini daftar yang saya sarankan, dari yang paling penting.
+Kita tidak bisa menjamin ransomware tidak akan pernah masuk. Yang bisa kita jamin: **kalau masuk, kerugiannya kecil**. Gambaran arsitektur pertahanan berlapis 3-2-1 dengan Jalantol:
+
+```mermaid
+flowchart LR
+    subgraph L1["Lapisan 1 · Perangkat Kerja (Windows / Mac / Linux)"]
+        PC["Akun Standar +<br/>Controlled Folder Access"]
+        SYNC["Sync antar-PC:<br/>--max-change 30% +<br/>.jalantol-trash (30 hari)"]
+    end
+
+    subgraph L2["Lapisan 2 · Google Drive (Off-site)"]
+        GUARD["Ransomware Guard<br/>(Normal / Strict)"]
+        SNAP["Backup Berversi Terenkripsi<br/>+ Recovery Kit (.jtkit)<br/>+ Drive Trash (30 hari)"]
+        GUARD --> SNAP
+    end
+
+    subgraph L3["Lapisan 3 · Offline (Air-gapped)"]
+        HDD["Hard Disk Eksternal<br/>(dicabut setelah dipakai)<br/>+ salinan .jtkit"]
+        PM["Password Manager / Kertas<br/>Kunci Backup & Recovery"]
+    end
+
+    PC --> GUARD
+    PC -. "Salin bulanan<br/>lalu cabut" .-> HDD
+    SYNC -. "Berhenti (exit 5)<br/>jika > 30% berubah" .-> PC
+```
+
+Ini daftar pengaturan yang saya sarankan, dari yang paling penting.
 
 ### 10.1 Backup sesering pekerjaanmu berubah
 
@@ -337,10 +434,25 @@ Simpan juga kunci backup dan kunci recovery di luar komputer: di **password mana
 - **Pasang rem di sinkronisasi dengan `--max-change`.** Contoh:
 
   ```powershell
-  .\jalantol.exe sync 100.64.0.10:7433 "D:\Hasil Training" --replace --max-change 30 --schedule 24h
+  .\jalantol.exe sync 100.64.0.10:7433 "D:\Dokumen Penting" --replace --max-change 30 --schedule 24h
   ```
 
-  Kalau sinkronisasi itu akan **menimpa lebih dari 30%** file di sisi tujuan, ia berhenti **sebelum menulis apa pun**, menjelaskan alasannya, dan keluar dengan kode **5**. `--schedule 24h` menjalankannya sekali sehari dan ikut menyimpan `--max-change`, jadi rem ini juga berlaku untuk jadwal yang berjalan tanpa ditunggui. `jalantol schedules` menampilkan hasil terakhirnya (`exit code 5 (stopped by --max-change)`) dan letak file log yang berisi alasannya. Pilih angka yang sedikit di atas perubahan normalmu: kalau biasanya hanya beberapa file berubah per malam, 30% sudah longgar.
+  Kalau sinkronisasi itu akan **menimpa atau menghapus lebih dari 30%** file di sisi tujuan, ia berhenti **sebelum menulis apa pun**, menjelaskan alasannya, dan keluar dengan kode **5**:
+
+  ![Output PowerShell jalantol.exe sync 100.64.0.10:7433 "D:\Dokumen Penting" --replace --max-change 30: Error stopped before writing anything: this run would overwrite or delete 7 of the 7 files in this folder (100%), more than --max-change 30%, dengan $LASTEXITCODE bernilai 5](images/2026-12-25-selamat-dari-ransomware/13-sync-max-change-berhenti.png)
+
+  *Perhatikan tidak ada satu pun baris transfer yang dicetak sebelum pesan error: seluruh 7 file sehat di `D:\Dokumen Penting` sama sekali tidak disentuh.*
+
+  `--schedule 24h` menjalankannya sekali sehari dan ikut menyimpan `--max-change`, jadi rem ini juga berlaku untuk jadwal yang berjalan tanpa ditunggui. `jalantol schedules` menampilkan hasil terakhirnya (`exit code 5 (stopped by --max-change)`) dan letak file log yang berisi alasannya. Pilih angka yang sedikit di atas perubahan normalmu: kalau biasanya hanya beberapa file berubah per malam, 30% sudah longgar.
+
+- **🆕 Di Aplikasi Desktop (tab *Sync a folder*), rem ini sudah aktif otomatis di 30%** melalui pilihan **Safety limit: stop if more than `30% (default)` of files would change** (bisa diubah ke `10%`, `30%`, `50%`, `80%`, atau `Off`), lengkap dengan tombol **View log** untuk jadwal latar belakang dan panel **Trash (`.jalantol-trash`)** untuk memulihkan file terhapus dalam satu klik:
+
+  ![Aplikasi Desktop Jalantol tab Sync a folder: mode Two-way dengan Sync deletions aktif, Safety limit stop if more than 30% (default), jadwal latar belakang once a day dengan tombol View log, dan panel Trash (.jalantol-trash) menampilkan dua file terhapus dengan tombol Restore](images/2026-12-25-selamat-dari-ransomware/14-desktop-sync-safety-limit.png)
+
+- **Jaring pengaman `.jalantol-trash` untuk sinkronisasi dua arah (`--two-way --delete`).** Kalau ransomware menghapus file di salah satu perangkat (di bawah batas `--max-change`) lalu sinkronisasi berjalan, versi di perangkat lain **tidak langsung lenyap** — Jalantol memindahkannya ke `.jalantol-trash/YYYY-MM-DD/` selama 30 hari. Kamu bisa mengembalikannya lewat tombol **Restore** di Aplikasi Desktop di atas, atau lewat terminal:
+
+  ![Output PowerShell jalantol.exe trash list dan jalantol.exe trash restore mengembalikan Kerja/Laporan-Q3.docx dari folder .jalantol-trash](images/2026-12-25-selamat-dari-ransomware/15-trash-list-restore.png)
+
 - **Bekerja dengan akun Windows standar**, bukan Administrator, untuk kegiatan sehari-hari. Banyak ransomware butuh hak admin untuk menghapus *shadow copy* Windows dan menyebar.
 
 ### 10.7 Lapisan dasar lainnya
@@ -349,6 +461,22 @@ Simpan juga kunci backup dan kunci recovery di luar komputer: di **password mana
 - **Update Windows dan aplikasi** secara rutin. Banyak ransomware masuk lewat celah lama yang sebenarnya sudah ditambal.
 - **Waspadai lampiran dan "crack"**. Pintu masuk ransomware yang paling sering adalah file yang kita buka sendiri: invoice palsu di email, installer bajakan, atau dokumen dengan makro.
 - Nyalakan **verifikasi dua langkah** di akun Google.
+
+### 10.8 Waspadai token Google kadaluarsa 7 hari (OAuth Testing Mode)
+
+Satu jebakan yang sering membuat orang baru sadar backup-nya sudah berhenti berminggu-minggu **setelah** kena ransomware: kalau aplikasi OAuth Google Cloud kamu masih berada di status **Testing**, Google **otomatis mencabut refresh token setiap 7 hari** dengan error `invalid_grant`.
+
+- Cek secara berkala di tab **Overview** / **Recovery** (atau lewat `jalantol drive status --device NAMA --check`) bahwa backup terakhir memang baru berjalan.
+- Kalau muncul `invalid_grant`, klik **Reconnect** di dashboard (atau jalankan `jalantol drive login ...` lagi), lalu pertimbangkan memindahkan status aplikasi OAuth di Google Cloud Console → **Google Auth Platform → Audience** dari *Testing* ke *In production* (untuk akun pribadi dengan scope `drive.file`, tidak perlu verifikasi publik selama hanya kamu yang memakainya).
+
+### 10.9 Checklist kesiapan 15 menit (kerjakan sebelum insiden)
+
+- [ ] Backup terenkripsi berjalan terjadwal minimal sekali sehari, dan tidak berhenti karena token OAuth 7 hari.
+- [ ] **Ransomware guard** aktif (`Normal` untuk folder kerja, `Strict` untuk arsip scan/foto lama).
+- [ ] **Monthly test restore** menyala dan **Keep a recovery kit on Drive** aktif di tab **Recovery**.
+- [ ] **Backup key** dan **Recovery key** tersimpan di password manager atau kertas (bukan hanya di laptop ini).
+- [ ] Ada minimal satu **hard disk eksternal offline** (dicabut setelah dipakai) berisi salinan penting + file `.jtkit`.
+- [ ] Sinkronisasi antar-perangkat memakai `--max-change 30` (atau **Safety limit 30%** di Aplikasi Desktop), dan share tetap read-only kecuali benar-benar perlu `--write`.
 
 ---
 
@@ -400,6 +528,12 @@ Tidak masalah. Nama asli ada di snapshot lama. `--before` mengabaikan file berna
 **`sync` berhenti dengan `stopped before writing anything: this run would overwrite ...`.**
 Itu rem `--max-change` bekerja, dan kode keluarnya 5. Periksa folder sumbernya dulu. Kalau perubahannya memang benar, jalankan sekali dengan angka yang lebih tinggi (misalnya `--max-change 100`) atau tanpa `--max-change`.
 
+**Backup malam tiba-tiba gagal dengan error `invalid_grant` setelah 7 hari.**
+Aplikasi OAuth di Google Cloud Console masih berada di mode **Testing**, yang memang membatasi masa berlaku token hanya 7 hari. Jalankan `jalantol drive login ...` lagi (atau klik **Reconnect** di dashboard), lalu ubah status aplikasi OAuth di Google Cloud Console ke *In production* supaya token tidak mati setiap minggu (lihat [bagian 10.8](#108-waspadai-token-google-kadaluarsa-7-hari-oauth-testing-mode)).
+
+**Ransomware menghapus sebagian file dan sinkronisasi `--two-way --delete` sempat jalan.**
+Jangan panik — file yang terhapus di sisi tujuan dipindahkan dulu ke folder `.jalantol-trash/YYYY-MM-DD/` selama 30 hari. Buka panel **Trash (`.jalantol-trash`)** di tab **Sync a folder** Aplikasi Desktop lalu klik **Check trash → Restore**, atau jalankan `jalantol trash list "<folder>"` dan `jalantol trash restore "<folder>" <path>` di terminal.
+
 **Saya sudah terlanjur merapikan riwayat lewat Review history.**
 Cek **Trash** Google Drive. Objek yang dihapus Jalantol masuk ke sana dan bertahan 30 hari. Kembalikan objeknya (Restore di Trash), lalu jalankan `restore-drive` lagi.
 
@@ -443,6 +577,10 @@ Kalau backup-mu sehat, tidak perlu. Membayar tidak menjamin kunci dikirim, dan p
 #    + hard disk eksternal yang dicabut + kunci di password manager
 #    + rem di sinkronisasi:
 .\jalantol.exe sync <alamat> "<folder>" --replace --max-change 30 --schedule 24h
+
+# 6. Pulihkan file terhapus dari .jalantol-trash (saat memakai --two-way --delete):
+.\jalantol.exe trash list "<folder>"
+.\jalantol.exe trash restore "<folder>" <path-file>
 ```
 
 ---
@@ -451,4 +589,4 @@ Ransomware menakutkan karena membuat kita merasa tidak punya pilihan. Backup ber
 
 ---
 
-*Ditulis untuk Jalantol 0.8.4. "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) dijalankan terhadap server Drive simulasi yang sama. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Jam di screenshot adalah saat simulasi dijalankan, sedikit setelah artikel ini mulai ditulis. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat screenshot ada di `scripts/docs/`. Versi 0.8.4 tidak pernah dirilis; semua isinya ikut di 0.8.5.*
+*Diperbarui untuk Jalantol 0.8.6 (dengan pratinjau fitur Desktop Sync terbaru yang ditandai 🆕). "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard (`02`–`06`, `10`, `11`) diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell (`01`, `07`–`09`, `13`, `15`) berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) terhadap server Drive simulasi, serta `sync --replace --max-change 30` (kode keluar `5`) dan `trash list`/`trash restore` terhadap share demo lokal di `127.0.0.1` yang ditulis ulang menjadi `100.64.0.10:7433`. Screenshot Aplikasi Desktop (`12`, `14`) diambil dari halaman web asli `setup.html` dan `sync.html` dengan bridge demo. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat semua screenshot ada di `scripts/docs/ransomware-shots.cjs`.*

@@ -14,7 +14,7 @@ install and two-way sync scripts run on a Mac.
 | `spark-share-shots.cjs` | Always-on DGX Spark share | A release build serving a demo share on `127.0.0.1:7533`, `sync --every`, the scheduled-sync script, `key save`, `--schedule`, `--schedule-status` (ok and unreachable log), and the desktop **Sync a folder** page |
 | `mac-install-shots.cjs` | Installing Jalantol on a Mac | The macOS release archive in a throwaway home folder (`shasum`, `xattr`, PATH, `--help`), a demo share on `127.0.0.1:7533` with its browser page, and the desktop pages of a git tag with a stubbed app |
 | `two-way-sync-shots.cjs` | Two-way sync between a Mac and Windows | The macOS release binary serving a demo share on `127.0.0.1:7533` with `--write`, then `sync --two-way` from a throwaway home: dry run, edits on both sides, a deleted file coming back, a conflict and both ways to resolve it, `--keep-local`, `--delete` with `jalantol trash`, `--max-change`, `--every`, and the desktop **Sync a folder** page with a stubbed app (0.8.5 or later) |
-| `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, then `restore-drive --timeline`, `--compare` and a restore |
+| `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, `restore-drive --timeline`/`--compare`/restore, plus (`--extra-only`) Desktop recovery kit restore, real CLI `sync --max-change 30` (exit 5), Desktop Sync Safety limit + `.jalantol-trash`, and real CLI `trash list`/`restore` |
 
 ## The main README
 
@@ -51,6 +51,7 @@ node scripts/docs/windows-install-shots.cjs <Jalantol-X.Y.Z-windows-x64.zip> <ou
 node scripts/docs/spark-sync-shots.cjs <release jalantol.exe> <out dir>
 node scripts/docs/drive-backup-shots.cjs <test binary> <jalantol.exe> . <out dir>
 node scripts/docs/ransomware-shots.cjs <test binary> target\debug\jalantol.exe <out dir>
+node scripts/docs/ransomware-shots.cjs --extra-only target\debug\jalantol.exe <out dir>
 node scripts/docs/spark-share-shots.cjs <release jalantol.exe> <out dir>
 ```
 
