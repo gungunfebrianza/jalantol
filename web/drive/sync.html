@@ -13,7 +13,7 @@
 <section>
 <div id="setup">
 <h2><b>1</b> Choose the share</h2>
-<label for="host">Share address</label><input id="host" placeholder="100.64.0.10, or the computer's Tailscale name" autocomplete="off" spellcheck="false">
+<label for="host">Share address</label><input id="host" list="tailscaleHosts" placeholder="100.64.0.10, or the computer's Tailscale name" autocomplete="off" spellcheck="false"><datalist id="tailscaleHosts"></datalist>
 <small>The other computer shares its folder with <strong>Share a folder</strong> (allow uploads for two-way sync) or <code>jalantol serve</code>. Add <code>:port</code> if it is not 7433.</small>
 <label for="key">Access key</label><div class="path"><input id="key" type="password" autocomplete="off" placeholder="Only once: it is kept in this computer's credential store"><button id="saveKey">Save key</button></div>
 <small id="keyState" aria-live="polite"></small>

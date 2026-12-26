@@ -95,9 +95,29 @@ fn discover() -> Result<Vec<Device>> {
     Ok(devices)
 }
 
-pub fn show() -> Result<()> {
+fn format_devices_json(devices: &[Device]) -> Result<String> {
+    let items: Vec<serde_json::Value> = devices
+        .iter()
+        .filter_map(|peer| {
+            let ip = peer.address()?.to_string();
+            Some(serde_json::json!({
+                "name": peer.name(),
+                "ip": ip,
+                "online": peer.online,
+            }))
+        })
+        .collect();
+    Ok(serde_json::to_string(&items)?)
+}
+
+pub fn show(json: bool) -> Result<()> {
+    let devices = discover()?;
+    if json {
+        println!("{}", format_devices_json(&devices)?);
+        return Ok(());
+    }
     println!("Tailscale peers (online status does not check whether Jalantol is running)");
-    for peer in discover()? {
+    for peer in devices {
         println!(
             "{:8} {:16} {}",
             if peer.online { "online" } else { "offline" },
@@ -164,6 +184,10 @@ mod tests {
         }
         assert!(lookup("lab", &[peer(), peer()]).is_err());
         assert!(resolve("192.168.1.1").is_err());
+        let json: serde_json::Value =
+            serde_json::from_str(&format_devices_json(&[peer()]).unwrap()).unwrap();
+        assert_eq!(json[0]["name"], "spark");
+        assert_eq!(json[0]["ip"], "100.64.1.2");
     }
 
     /// PATH wins; without one (launchd), the known places are tried in order.

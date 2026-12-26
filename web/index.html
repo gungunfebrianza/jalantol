@@ -47,7 +47,10 @@
       <h1>Open shared folder</h1>
       <p>Enter the access key from the Jalantol terminal on <strong class="host"></strong>.</p>
       <label for="key">Access key</label>
-      <input id="key" type="password" autocomplete="off" required placeholder="Paste access key">
+      <div class="key-field">
+        <input id="key" type="password" autocomplete="off" required placeholder="Paste access key">
+        <button type="button" id="toggleKey" aria-label="Show access key">Show</button>
+      </div>
       <p id="error" role="alert"></p>
       <button class="primary">Connect <svg class="icon"><use href="#arrow"/></svg></button>
     </form>

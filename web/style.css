@@ -12,8 +12,11 @@ main{width:min(92%,940px);margin:auto}
 #gate{max-width:460px;margin:clamp(24px,10vh,120px) auto;overflow:hidden;border:1px solid var(--line);border-radius:var(--radius-l);background:var(--card);box-shadow:var(--shadow)}
 .scene{width:100%;display:block}
 #connect{padding:clamp(24px,5vw,38px)}
+.key-field{display:flex;gap:var(--space-2);align-items:stretch}
+.key-field input{flex:1;min-width:0}
+#connect .key-field button{width:auto;margin-top:0;min-height:0;padding:0 14px;flex:none}
 #connect input{width:100%}
-#connect button{width:100%;margin-top:var(--space-4);min-height:46px}
+#connect button.primary{width:100%;margin-top:var(--space-4);min-height:46px}
 .host{font:600 14px var(--mono);color:var(--accent)}
 #error{margin:var(--space-2) 0 0;color:var(--danger)}
 #error:empty,#status:empty,#rate:empty{display:none}

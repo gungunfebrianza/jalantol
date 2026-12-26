@@ -327,21 +327,82 @@ fn finish(
     }
 }
 
-/// Stream a response body into `out`, hashing it.
-fn receive(response: &mut Response, out: &mut impl Write, digest: &mut Sha256) -> Result<u64> {
+fn eta_text(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn receive_with_progress(
+    response: &mut Response,
+    out: &mut impl Write,
+    digest: &mut Sha256,
+    total: Option<u64>,
+    offset: u64,
+    show: bool,
+) -> Result<u64> {
     let mut buf = vec![0; 256 * 1024];
-    let mut count = 0;
+    let mut count = 0u64;
+    let started = Instant::now();
+    let mut last_print: Option<Instant> = None;
+    let mut printed = false;
     loop {
         let n = match response.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(anyhow!(e).context("transfer interrupted")),
+            Err(e) => {
+                if printed {
+                    eprintln!();
+                }
+                return Err(anyhow!(e).context("transfer interrupted"));
+            }
         };
         digest.update(&buf[..n]);
         out.write_all(&buf[..n])?;
         count += n as u64;
         MOVED.fetch_add(n as u64, Ordering::Relaxed);
+        if show && last_print.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+            let done = offset + count;
+            let elapsed = started.elapsed().as_secs_f64();
+            let rate = if elapsed >= 0.25 {
+                count as f64 / elapsed
+            } else {
+                0.0
+            };
+            let line = match total.filter(|&t| t > 0) {
+                Some(t) => {
+                    let pct = (done.min(t) * 100) / t;
+                    let eta = if rate > 1.0 && t > done {
+                        format!(
+                            " · {} left",
+                            eta_text(((t - done) as f64 / rate).ceil() as u64)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let speed = if rate > 0.0 {
+                        format!(" · {}/s", size(rate as u64))
+                    } else {
+                        String::new()
+                    };
+                    format!("  {pct:>3}%  {} / {}{speed}{eta}", size(done), size(t))
+                }
+                None => format!("  {}", size(done)),
+            };
+            eprint!("\r{line:<72}");
+            let _ = io::stderr().flush();
+            last_print = Some(Instant::now());
+            printed = true;
+        }
+    }
+    if printed {
+        eprint!("\r{:72}\r", "");
+        let _ = io::stderr().flush();
     }
     Ok(count)
 }
@@ -677,11 +738,13 @@ impl Peer {
         Ok(out)
     }
 
-    pub fn ls(&self, path: &str) -> Result<()> {
+    pub fn ls(&self, path: &str, human: bool) -> Result<()> {
         let list = self.list(path, false)?;
         for e in list.entries {
             if e.dir {
                 println!("{:>12}  {}/", "<DIR>", e.path)
+            } else if human {
+                println!("{:>12}  {}", size(e.size), e.path)
             } else {
                 println!("{:>12}  {}", e.size, e.path)
             }
@@ -696,16 +759,31 @@ impl Peer {
     }
 
     pub fn get(&self, path: &str, output: Option<PathBuf>) -> Result<()> {
+        use std::io::IsTerminal;
         files::validate(path)?;
-        let dest = output.unwrap_or_else(|| PathBuf::from(path.rsplit('/').next().unwrap()));
+        let leaf = path.rsplit('/').next().unwrap();
+        let dest = match output {
+            Some(out) if out.is_dir() => out.join(leaf),
+            Some(out) => out,
+            None => PathBuf::from(leaf),
+        };
         ensure!(!dest.try_exists()?, "destination already exists");
+        let show_progress = io::stderr().is_terminal();
         let (hash, size) = if self.features().range {
+            if show_progress {
+                eprint!("Checking {path}…\r");
+                let _ = io::stderr().flush();
+            }
             let head = checked(
                 self.client
                     .head(format!("{}/file", self.url))
                     .bearer_auth(&self.token)
                     .query(&[("path", path)]),
             )?;
+            if show_progress {
+                eprint!("\r{:72}\r", "");
+                let _ = io::stderr().flush();
+            }
             (
                 header_str(&head, "x-jalantol-sha256").map(str::to_owned),
                 // content_length() reports the (empty) body of a HEAD response.
@@ -716,7 +794,16 @@ impl Peer {
         };
         let cache = HashCache::memory();
         let rel = dest.to_string_lossy().into_owned();
-        self.download(path, &dest, hash.as_deref(), size, None, &rel, &cache)?;
+        self.download_with_progress(
+            path,
+            &dest,
+            hash.as_deref(),
+            size,
+            None,
+            &rel,
+            &cache,
+            show_progress,
+        )?;
         println!("Saved {}", dest.display());
         Ok(())
     }
@@ -732,13 +819,28 @@ impl Peer {
         rel: &str,
         cache: &HashCache,
     ) -> Result<()> {
+        self.download_with_progress(path, dest, expected, size, old, rel, cache, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn download_with_progress(
+        &self,
+        path: &str,
+        dest: &Path,
+        expected: Option<&str>,
+        size: Option<u64>,
+        old: Option<&str>,
+        rel: &str,
+        cache: &HashCache,
+        progress: bool,
+    ) -> Result<()> {
         ensure!(
             old.is_some() || !dest.try_exists()?,
             "destination already exists"
         );
         let features = self.features();
         let Some(hash) = expected else {
-            return self.download_plain(path, dest, None, old, rel, cache);
+            return self.download_plain(path, dest, None, old, rel, cache, progress);
         };
         if let Some(old) = old
             && features.delta
@@ -753,12 +855,13 @@ impl Peer {
             }
         }
         if features.range && size.is_none_or(|s| s >= RESUME_MIN) {
-            self.download_resumable(path, dest, hash, old, rel, cache)
+            self.download_resumable(path, dest, hash, old, rel, cache, progress)
         } else {
-            self.download_plain(path, dest, Some(hash), old, rel, cache)
+            self.download_plain(path, dest, Some(hash), old, rel, cache, progress)
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn download_plain(
         &self,
         path: &str,
@@ -767,6 +870,7 @@ impl Peer {
         old: Option<&str>,
         rel: &str,
         cache: &HashCache,
+        progress: bool,
     ) -> Result<()> {
         let mut response = retrying(|| Ok(self.get_file(path)))?;
         let size = response.content_length().context("missing file size")?;
@@ -778,7 +882,14 @@ impl Peer {
         let mut digest = Sha256::new();
         let count = {
             let mut out = BufWriter::with_capacity(1 << 20, tmp.as_file_mut());
-            let count = receive(&mut response, &mut out, &mut digest)?;
+            let count = receive_with_progress(
+                &mut response,
+                &mut out,
+                &mut digest,
+                Some(size),
+                0,
+                progress,
+            )?;
             out.flush()?;
             count
         };
@@ -794,6 +905,7 @@ impl Peer {
 
     /// Download into `.jalantol-<hash16>.part` beside the target, continuing a
     /// previous attempt with a `Range` request guarded by the content ETag.
+    #[allow(clippy::too_many_arguments)]
     fn download_resumable(
         &self,
         path: &str,
@@ -802,6 +914,7 @@ impl Peer {
         old: Option<&str>,
         rel: &str,
         cache: &HashCache,
+        progress: bool,
     ) -> Result<()> {
         ensure!(hash.len() == 64, "invalid hash");
         if let Some(parent) = dest.parent() {
@@ -854,7 +967,7 @@ impl Peer {
                     // there is no range request, so this cannot repeat).
                     drop(file);
                     fs::remove_file(&part)?;
-                    return self.download_resumable(path, dest, hash, old, rel, cache);
+                    return self.download_resumable(path, dest, hash, old, rel, cache, progress);
                 }
                 have
             }
@@ -888,7 +1001,14 @@ impl Peer {
         file.seek(SeekFrom::Start(have))?;
         let received = {
             let mut out = BufWriter::with_capacity(1 << 20, &mut file);
-            let received = receive(&mut response, &mut out, &mut digest);
+            let received = receive_with_progress(
+                &mut response,
+                &mut out,
+                &mut digest,
+                Some(total),
+                have,
+                progress,
+            );
             // Keep whatever arrived for the next attempt.
             out.flush()?;
             received?

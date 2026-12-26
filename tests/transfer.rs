@@ -1431,3 +1431,40 @@ fn the_trash_lists_restores_and_empties() {
     trash(&["empty", remote.to_str().unwrap()]);
     assert!(!remote.join(".jalantol-trash").exists());
 }
+
+#[test]
+fn get_into_existing_directory_and_ls_human() {
+    let host = tempdir().unwrap();
+    fs::create_dir_all(host.path().join("sub")).unwrap();
+    fs::write(host.path().join("sub/weights.bin"), vec![0x5a; 4096]).unwrap();
+    let dest = tempdir().unwrap();
+    let server = Server::start(host.path(), false);
+
+    // `ls --human` formats sizes cleanly while keeping default raw byte output intact.
+    let human_out = server.run(dest.path(), "ls", &["sub", "--human"], true);
+    assert!(
+        human_out.contains("4.1 kB") && human_out.contains("sub/weights.bin"),
+        "{human_out}"
+    );
+
+    // Passing an existing destination directory saves as `<dir>/<leaf>` automatically.
+    let stdout = server.run(
+        dest.path(),
+        "get",
+        &["sub/weights.bin", dest.path().to_str().unwrap()],
+        true,
+    );
+    assert!(stdout.contains("weights.bin"), "{stdout}");
+    assert_eq!(
+        fs::read(dest.path().join("weights.bin")).unwrap(),
+        vec![0x5a; 4096]
+    );
+
+    // Running it again still refuses to overwrite the existing file.
+    server.run(
+        dest.path(),
+        "get",
+        &["sub/weights.bin", dest.path().to_str().unwrap()],
+        false,
+    );
+}

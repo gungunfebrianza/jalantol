@@ -302,4 +302,17 @@ for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
   invoke("share_activity").catch(() => {});
 }, { passive: true });
 addEventListener("focus", () => { if (!busy) refresh().catch(() => {}); });
+// Populate Tailscale device suggestions without blocking the page.
+if (el("tailscaleHosts")) {
+  invoke("tailscale_devices").then(list => {
+    if (!Array.isArray(list)) return;
+    const dl = el("tailscaleHosts");
+    dl.replaceChildren(...list.filter(d => d && d.name && d.ip).map(d => {
+      const opt = document.createElement("option");
+      opt.value = d.name;
+      opt.label = `${d.name} (${d.ip})${d.online ? "" : " · offline"}`;
+      return opt;
+    }));
+  }).catch(() => {});
+}
 task("", refresh);

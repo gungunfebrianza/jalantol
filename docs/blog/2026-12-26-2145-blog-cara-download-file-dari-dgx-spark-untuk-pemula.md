@@ -142,9 +142,12 @@ jalantol serve ~/hasil-spark --tailscale
 Di layar terminal Spark akan muncul:
 
 ```text
-Serving: /home/nama/hasil-spark (read-only)
-Open:    http://100.64.0.10:7433/
+Jalantol  |  read only
+Folder: /home/nama/hasil-spark
+Open: http://100.64.0.10:7433/
 Access key: 0123456789abcdef0123456789abcdef0123456789abcdef
+Client: jalantol ls 100.64.0.10  |  jalantol sync 100.64.0.10 <folder>
+Press Ctrl+C to stop.
 ```
 
 Perhatikan 2 hal ini:
@@ -204,7 +207,7 @@ Tempel access key dari Spark saat diminta (ketikan tidak muncul di layar — itu
 
 ### 5.3 Lihat isi folder Spark lalu download file yang kamu mau
 
-Lihat daftar file di Spark dengan `jalantol ls`:
+Lihat daftar file di Spark dengan `jalantol ls` (tambahkan `-H` / `--human` bila ingin melihat ukuran yang ramah baca seperti `4.6 MB`):
 
 ```powershell
 .\jalantol.exe ls 100.64.0.10
@@ -220,13 +223,13 @@ Output asli Jalantol:
           98  metrics.csv
 ```
 
-Sekarang download satu file saja, misalnya `checkpoint-epoch30.safetensors`, ke `D:\Download-Spark\checkpoint-epoch30.safetensors`:
+Sekarang download satu file saja, misalnya `checkpoint-epoch30.safetensors`, ke folder `D:\Download-Spark` (cukup sebutkan foldernya saja, atau nama file lengkapnya):
 
 ```powershell
-.\jalantol.exe get 100.64.0.10 checkpoint-epoch30.safetensors D:\Download-Spark\checkpoint-epoch30.safetensors
+.\jalantol.exe get 100.64.0.10 checkpoint-epoch30.safetensors D:\Download-Spark
 ```
 
-Output asli saat selesai:
+Saat berjalan di terminal interaktif, Jalantol menampilkan progres persen, kecepatan transfer, dan sisa waktu. Output saat selesai:
 
 ```text
 Saved D:\Download-Spark\checkpoint-epoch30.safetensors

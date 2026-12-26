@@ -4,7 +4,15 @@ let key = sessionStorage.getItem('jtKey') || '', current = '', request = 0;
 let listing, page = 0;
 const perPage = 100;
 // Paths ticked in the current folder or search, for one ZIP download.
-const picked = new Set();
+const picked = new Map();
+let statusTimer = null;
+function flashStatus(text, ms = 3500) {
+  clearTimeout(statusTimer);
+  el('status').textContent = text;
+  statusTimer = setTimeout(() => {
+    if (el('status').textContent === text) el('status').textContent = '';
+  }, ms);
+}
 const dates = new Intl.DateTimeFormat(undefined, {dateStyle:'medium',timeStyle:'short'});
 document.querySelectorAll('.host').forEach(node => node.textContent = location.host);
 
@@ -18,10 +26,15 @@ function icon(id) {
 }
 
 async function api(url) {
-  const res = await fetch(url, {
-    headers: {Authorization: 'Bearer ' + key},
-    redirect: 'error'
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: {Authorization: 'Bearer ' + key},
+      redirect: 'error'
+    });
+  } catch {
+    throw new Error('Cannot reach ' + location.host + ' — check that Tailscale is connected and jalantol serve is still running.');
+  }
   if (res.status === 401) forget();
   if (!res.ok) throw new Error(await res.text() || 'Connection failed');
   return res;
@@ -36,6 +49,7 @@ function forget() {
 }
 
 function download(path) {
+  flashStatus('Starting download…');
   const form = el('save');
   form.elements.key.value = key;
   form.elements.path.value = path;
@@ -83,7 +97,7 @@ function draw() {
     pick.checked = picked.has(file.path);
     pick.setAttribute('aria-label', 'Select ' + name);
     pick.onchange = () => {
-      pick.checked ? picked.add(file.path) : picked.delete(file.path);
+      pick.checked ? picked.set(file.path, {dir: !!file.dir, size: file.size || 0}) : picked.delete(file.path);
       selection();
     };
     const row = document.createElement('button');
@@ -127,7 +141,15 @@ function draw() {
 
 function selection() {
   el('selection').hidden = !picked.size;
-  el('selected').textContent = picked.size + ' selected';
+  let bytes = 0, dirs = 0;
+  for (const meta of picked.values()) {
+    if (meta.dir) dirs++;
+    else bytes += meta.size;
+  }
+  const extra = [];
+  if (bytes > 0) extra.push(size(bytes));
+  if (dirs > 0) extra.push((bytes > 0 ? '+ ' : '') + dirs + (dirs === 1 ? ' folder' : ' folders'));
+  el('selected').textContent = picked.size + ' selected' + (extra.length ? ' · ' + extra.join(' ') : '');
 }
 
 function clearSelection() {
@@ -138,13 +160,14 @@ function clearSelection() {
 el('clear').onclick = clearSelection;
 el('all').onclick = () => {
   const every = listing.entries.every(f => picked.has(f.path));
-  for (const f of listing.entries) every ? picked.delete(f.path) : picked.add(f.path);
+  for (const f of listing.entries) every ? picked.delete(f.path) : picked.set(f.path, {dir: !!f.dir, size: f.size || 0});
   draw();
 };
 el('zip').onclick = () => {
+  flashStatus('Preparing ZIP download…', 5000);
   const form = el('archive');
   form.elements.key.value = key;
-  form.elements.paths.value = JSON.stringify([...picked]);
+  form.elements.paths.value = JSON.stringify([...picked.keys()]);
   form.submit();
   form.reset();
 };
@@ -197,6 +220,15 @@ async function load(path) {
   }
 }
 
+if (el('toggleKey')) {
+  el('toggleKey').onclick = () => {
+    const input = el('key');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    el('toggleKey').textContent = show ? 'Hide' : 'Show';
+    el('toggleKey').setAttribute('aria-label', show ? 'Hide access key' : 'Show access key');
+  };
+}
 el('connect').onsubmit = async event => {
   event.preventDefault();
   key = el('key').value.trim();

@@ -43,7 +43,11 @@ enum Action {
     #[command(subcommand)]
     Drive(Box<drive::Action>),
     /// Discover peers by name using the Tailscale CLI.
-    Devices,
+    Devices {
+        /// Print as JSON (for scripts and the desktop app).
+        #[arg(long)]
+        json: bool,
+    },
     /// Store, check or forget the access key for a share on this computer.
     #[command(subcommand)]
     Key(KeyAction),
@@ -93,6 +97,9 @@ enum Action {
         host: String,
         #[arg(default_value = "")]
         path: String,
+        /// Show human-readable file sizes (e.g. 4.6 MB).
+        #[arg(short = 'H', long)]
+        human: bool,
     },
     /// Download a file to a new local file.
     Get {
@@ -429,7 +436,7 @@ fn run(action: Action) -> Result<()> {
     match action {
         #[cfg(feature = "drive")]
         Action::Drive(action) => drive::run(*action),
-        Action::Devices => devices::show(),
+        Action::Devices { json } => devices::show(json),
         Action::Key(action) => key_command(action),
         Action::Schedules => list_schedules(),
         Action::Trash(action) => match action {
@@ -575,7 +582,7 @@ fn run(action: Action) -> Result<()> {
             drop(_stop_event);
             result
         }
-        Action::Ls { host, path } => Peer::new(host)?.ls(&path),
+        Action::Ls { host, path, human } => Peer::new(host)?.ls(&path, human),
         Action::Get { host, path, output } => Peer::new(host)?.get(&path, output),
         Action::Send { host, file, remote } => Peer::new(host)?.send(&file, remote),
         Action::Sync {

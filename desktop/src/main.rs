@@ -1472,6 +1472,46 @@ async fn store_key(
     }
     Ok(o.out.trim().to_owned())
 }
+/// Tailscale peers discovered via `jalantol devices --json` for autocomplete.
+/// Returns an empty list gracefully when Tailscale is unavailable.
+#[tauri::command]
+async fn tailscale_devices() -> Vec<Value> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Ok(mut cmd) = executable() else {
+            return vec![];
+        };
+        cmd.args(["devices", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let Ok(mut child) = cmd.spawn() else {
+            return vec![];
+        };
+        job::assign(&child);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return vec![];
+                    }
+                    let mut out = String::new();
+                    if let Some(stdout) = child.stdout.take() {
+                        let _ = stdout.take(128 * 1024).read_to_string(&mut out);
+                    }
+                    return serde_json::from_str::<Vec<Value>>(&out).unwrap_or_default();
+                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return vec![];
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
 /// Removes a stored backup, recovery or pairing key from this computer.
 #[tauri::command]
 async fn forget_key(
@@ -2831,6 +2871,7 @@ fn main() {
             keys_status,
             store_key,
             forget_key,
+            tailscale_devices,
             save_kit,
             kit_summary,
             restore_from_kit,

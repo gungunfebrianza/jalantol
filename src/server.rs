@@ -161,8 +161,9 @@ pub async fn serve(
         ),
         None => state.token.clone(),
     };
+    let cli_host = state.host.strip_suffix(":7433").unwrap_or(&state.host);
     println!(
-        "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {key}\nPress Ctrl+C to stop.",
+        "Jalantol  |  {mode}\nFolder: {}\nOpen: http://{}/\nAccess key: {key}\nClient: jalantol ls {cli_host}  |  jalantol sync {cli_host} <folder>\nPress Ctrl+C to stop.",
         shown(&state.root),
         state.host,
     );
