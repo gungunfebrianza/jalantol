@@ -29,7 +29,7 @@ pub(super) struct Identity {
     acceptor: TlsAcceptor,
     trusted: BTreeMap<Vec<u8>, String>,
     pub fingerprint: String,
-    pub certs: Vec<CertSummary>,
+    certs: Vec<(String, String, Option<i64>)>,
 }
 fn digest(der: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -108,18 +108,26 @@ pub(super) fn cert_not_after(der: &[u8]) -> Option<i64> {
     parse_asn1_time(tag, not_after)
 }
 
-fn summarize_cert(name: String, der: &[u8], now_ts: i64) -> CertSummary {
-    let expires_at = cert_not_after(der);
+fn summarize_fields(
+    name: String,
+    fingerprint: String,
+    expires_at: Option<i64>,
+    now_ts: i64,
+) -> CertSummary {
     let expired = expires_at.is_some_and(|exp| exp <= now_ts);
     let expiring_soon =
         expires_at.is_some_and(|exp| exp > now_ts && exp - now_ts <= CERT_WARN_SECS);
     CertSummary {
         name,
-        fingerprint: digest(der),
+        fingerprint,
         expires_at,
         expiring_soon,
         expired,
     }
+}
+
+fn summarize_cert(name: String, der: &[u8], now_ts: i64) -> CertSummary {
+    summarize_fields(name, digest(der), cert_not_after(der), now_ts)
 }
 
 /// Reads local `public.pem` and every `peers/*.pem` certificate in a TLS identity directory.
@@ -137,12 +145,15 @@ pub(super) fn inspect_dir(path: &Path) -> Result<Vec<CertSummary>> {
             .collect();
         entries.sort();
         for file in entries {
-            let label = file
+            let stem = file
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("peer")
-                .trim_end_matches(".pem")
-                .to_owned();
+                .trim_end_matches(".pem");
+            let label = match stem.strip_suffix(".next") {
+                Some(base) => format!("{base} (next)"),
+                None => stem.to_owned(),
+            };
             let der = CertificateDer::from_pem_file(&file)
                 .with_context(|| format!("Malformed peer certificate {}", file.display()))?;
             certs.push(summarize_cert(label, &der, now_ts));
@@ -231,8 +242,8 @@ impl Identity {
         let identity =
             reqwest::Identity::from_pem(&[cert.as_slice(), b"\n", key.as_slice()].concat())?;
         let own = CertificateDer::from_pem_slice(&cert)?;
-        let now_ts = now();
-        let mut certs = vec![summarize_cert("local".into(), &own, now_ts)];
+        let fingerprint = digest(&own);
+        let mut certs = vec![("local".into(), fingerprint.clone(), cert_not_after(&own))];
         let mut roots = RootCertStore::empty();
         let mut clients = BTreeMap::new();
         let mut trusted = BTreeMap::new();
@@ -262,7 +273,7 @@ impl Identity {
                 } else {
                     name.clone()
                 };
-                certs.push(summarize_cert(label, &der, now_ts));
+                certs.push((label, digest(&der), cert_not_after(&der)));
                 roots.add(der.clone())?;
                 client = client.add_root_certificate(reqwest::Certificate::from_der(&der)?);
             }
@@ -279,7 +290,6 @@ impl Identity {
             provider.clone(),
         )
         .build()?;
-        let fingerprint = digest(&own);
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_client_cert_verifier(verifier)
@@ -291,6 +301,19 @@ impl Identity {
             fingerprint,
             certs,
         })
+    }
+
+    /// Evaluates certificate expiry against `now_ts` dynamically so long-running
+    /// agents surface upcoming expirations without needing a restart.
+    pub fn cert_summaries_at(&self, now_ts: i64) -> Vec<CertSummary> {
+        self.certs
+            .iter()
+            .map(|(name, fp, exp)| summarize_fields(name.clone(), fp.clone(), *exp, now_ts))
+            .collect()
+    }
+
+    pub fn cert_summaries(&self) -> Vec<CertSummary> {
+        self.cert_summaries_at(now())
     }
 }
 #[derive(Clone)]

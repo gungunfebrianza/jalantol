@@ -3003,6 +3003,19 @@ fn peer_tls_restricts_key_and_flags_expiring_certs() -> Result<()> {
     assert_eq!(v["needs_attention"], true);
     assert_eq!(v["tls_certs"].as_array().unwrap().len(), 2);
     assert_eq!(v["tls_certs"][0]["expiring_soon"], true);
+    let todo_msg = v["todo"][0].as_str().unwrap_or_default();
+    assert!(
+        todo_msg.contains("peers/studio.next.pem") && !todo_msg.contains("peers/local.next.pem"),
+        "{todo_msg}"
+    );
+    // Identity evaluates expiry dynamically against the current clock, not only at load time.
+    let loaded = peer_tls::Identity::load(&tls_dir, &["spark".into()])?;
+    let now_ts = now();
+    let far_future = now_ts + 40 * 86400;
+    let at_now = loaded.cert_summaries_at(now_ts);
+    let at_future = loaded.cert_summaries_at(far_future);
+    assert!(at_now[0].expiring_soon && !at_now[0].expired);
+    assert!(at_future[0].expired && !at_future[0].expiring_soon);
     Ok(())
 }
 

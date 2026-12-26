@@ -213,17 +213,29 @@ pub fn status_with(
     }
     if let Some(certs) = &tls_certs {
         for c in certs {
-            if c.expired {
-                todo.push(format!(
-                    "mTLS certificate '{}' has expired: rotate with `jalantol drive identity` and place it at peers/{}.next.pem",
-                    c.name, c.name
-                ));
-            } else if c.expiring_soon {
-                todo.push(format!(
-                    "mTLS certificate '{}' expires within 30 days: rotate with `jalantol drive identity` and place it at peers/{}.next.pem",
-                    c.name, c.name
-                ));
+            if !c.expired && !c.expiring_soon {
+                continue;
             }
+            let state = if c.expired {
+                "has expired"
+            } else {
+                "expires within 30 days"
+            };
+            let action = if c.name == "local" {
+                format!(
+                    "generate a new identity with `jalantol drive identity`, copy its public.pem to peers/{device}.next.pem on each peer, then replace local key.pem and public.pem"
+                )
+            } else if let Some(peer) = c.name.strip_suffix(" (next)") {
+                format!(
+                    "replace or remove peers/{peer}.next.pem with a fresh public.pem from {peer}"
+                )
+            } else {
+                format!(
+                    "generate a new identity on {} with `jalantol drive identity` and place its public.pem at peers/{}.next.pem",
+                    c.name, c.name
+                )
+            };
+            todo.push(format!("mTLS certificate '{}' {state}: {action}", c.name));
         }
     }
     if !health.is_empty() {

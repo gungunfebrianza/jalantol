@@ -29,7 +29,7 @@
 <small id="keyStatus">Checking stored keys…</small>
 <label for="backupKey">Backup key</label><div class="path"><input id="backupKey" type="password" autocomplete="off" spellcheck="false" placeholder="64 characters from jalantol drive keygen"><button id="storeBackup">Store</button></div>
 <label for="recoveryKey">Recovery key</label><div class="path"><input id="recoveryKey" type="password" autocomplete="off" spellcheck="false" placeholder="A second, different key for recovery kits"><button id="storeRecovery">Store</button></div>
-<label for="pairKey">Pairing key</label><div class="path"><input id="pairKey" type="password" autocomplete="off" spellcheck="false" placeholder="Shared pairing key for paired agents (optional)"><button id="storePair">Store</button></div>
+<label for="pairKey">Pairing key</label><div class="path"><input id="pairPeer" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Peer (optional)" style="flex:0 0 142px;min-width:0"><input id="pairKey" type="password" autocomplete="off" spellcheck="false" placeholder="Shared or per-peer pairing key"><button id="storePair">Store</button><button id="forgetPair">Forget</button></div>
 <small>Stored keys are sealed in this computer's vault, so backups and paired agents also run when Jalantol starts at sign-in. Keep copies in your password manager: without the backup key, encrypted backups cannot be opened. Keys set in the environment take precedence.</small>
 <label for="peers">Paired agents, separated by commas</label><input id="peers" placeholder="spark=spark:7440, mac=mac:7440">
 <small>Adding agents enables paired requests on Tailscale port 7440. Leave empty for one computer.</small>

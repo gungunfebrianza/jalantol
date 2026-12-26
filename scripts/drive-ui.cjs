@@ -199,7 +199,7 @@ const { createInterface } = require("node:readline");
       if (!/^((setup|share|sync)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|(storage|qr)\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
-    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, restores=0, stopRestore=null, cliServices=[], stoppedCli="";
+    let signedIn=false, port=0, locked=false, startup=false, sharing=null, opened=false, saved=null, stored=false, pairStored=false, restores=0, stopRestore=null, cliServices=[], stoppedCli="";
     // The sync page: its settings, the running sync and its last result.
     let syncSaved=null, syncing=false, progress="", lastSync=null, stopSync=null, syncRuns=0, scheduled=false, keySaved=false;
     const syncOptions={host:"100.64.0.10",folder:"/project",mode:"two-way",delete:true,replace:false,max_change:30,interval:"1h"};
@@ -217,10 +217,19 @@ const { createInterface } = require("node:readline");
           assert.equal(args.purpose,["source","restore","share"][3-paths.length]); return paths.shift();
         case "connect_google": assert.equal(args.path,"/test.json"); signedIn=true; return {first:true};
         case "recovery_code": return "0000aaaa-1111bbbb-2222cccc-3333dddd-4444eeee-5555ffff-66667777-88889999";
-        case "keys_status": return "Backup key: "+(stored?"stored on this computer · fingerprint 0123456789ab":"not set")+"\nRecovery key: not set";
+        case "keys_status": return "Backup key: "+(stored?"stored on this computer · fingerprint 0123456789ab":"not set")+"\nRecovery key: not set\nPairing key: not set"+(pairStored?"\nPairing key (spark): stored on this computer · fingerprint 89abcdef0123":"");
         case "store_key":
+          if(args.name==="pair"){
+            assert.deepEqual(args,{name:"pair",value:"cd".repeat(32),replace:false,peer:"spark"});
+            pairStored=true;
+            return "Pairing key for spark stored on this computer (fingerprint 89abcdef0123).";
+          }
           assert.deepEqual(args,{name:"backup",value:"ab".repeat(32),replace:false});
           stored=true; return "Backup key stored on this computer (fingerprint 0123456789ab).";
+        case "forget_key":
+          assert.deepEqual(args,{name:"pair",peer:"spark"});
+          pairStored=false;
+          return "Pairing key for spark removed from this computer.";
         case "kit_summary":
           assert.deepEqual(args,{kit:"/lost-laptop.jtkit",recovery:""});
           return {device:"studio",exported:1798119907,versions:14,flagged:0,snapshots:[
@@ -239,7 +248,7 @@ const { createInterface } = require("node:readline");
           }
           return {folder:"/recovered/Restored snapshot 1 (2)",summary:"Restored and verified 11 files"};
         case "start_drive":
-          assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[]});
+          assert.deepEqual(args.config,{device:"studio",source:"/source",restore:"/restore",encrypt:false,peers:[],tls_dir:null,individual_keys:false});
           port=7543;return;
         case "unlock":locked=false;return;
         case "share_status": {
@@ -344,6 +353,18 @@ const { createInterface } = require("node:readline");
     await desktop.click("#storeBackup");
     await desktop.getByText(/Backup key: stored on this computer/).waitFor();
     assert.equal(await desktop.inputValue("#backupKey"), "");
+    // A per-peer pairing key can be stored and forgotten from the desktop setup form.
+    await desktop.fill("#pairPeer", "spark");
+    await desktop.fill("#pairKey", "cd".repeat(32));
+    await desktop.click("#storePair");
+    await desktop.getByText(/Pairing key \(spark\): stored on this computer/).waitFor();
+    assert.equal(await desktop.inputValue("#pairKey"), "");
+    assert.equal(await desktop.inputValue("#pairPeer"), "");
+    await desktop.fill("#pairPeer", "spark");
+    desktop.once("dialog", d => d.accept());
+    await desktop.click("#forgetPair");
+    await desktop.waitForFunction(() => !document.getElementById("keyStatus").textContent.includes("Pairing key (spark)"));
+    assert.equal(await desktop.inputValue("#pairPeer"), "");
     // A recovery kit restores a chosen snapshot into a new folder.
     await desktop.evaluate(() => (document.querySelector("#fromKit").open = true));
     // Kits kept on Drive: with two computers, the person picks one.

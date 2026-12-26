@@ -170,7 +170,17 @@ impl Config {
                 return Err(format!("Duplicate peer name '{name}'."));
             }
         }
+        if self.individual_keys && self.peers.is_empty() {
+            return Err(
+                "Add at least one paired agent to require individual per-peer keys.".into(),
+            );
+        }
         if let Some(tls_dir) = &self.tls_dir {
+            if self.peers.is_empty() {
+                return Err(
+                    "Add at least one paired agent when using a mutual TLS identity folder.".into(),
+                );
+            }
             if !tls_dir.is_absolute() || !tls_dir.is_dir() {
                 return Err("Choose an existing mutual TLS identity folder.".into());
             }
@@ -1459,6 +1469,46 @@ async fn store_key(
     .map_err(error)??;
     if !o.ok {
         return Err(o.failure("Authenticate locally to store the key."));
+    }
+    Ok(o.out.trim().to_owned())
+}
+/// Removes a stored backup, recovery or pairing key from this computer.
+#[tauri::command]
+async fn forget_key(
+    state: tauri::State<'_, Shared>,
+    name: String,
+    peer: Option<String>,
+) -> Result<String> {
+    let name = key_name(&name)?;
+    let peer = match peer.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        Some(p) => {
+            if name != "pair" {
+                return Err("A peer name can only be given for a pairing key.".into());
+            }
+            if !valid_device_name(&p) {
+                return Err(
+                    "Use a short peer name with letters, digits, underscores or dashes (not starting with '-').".into(),
+                );
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    let shared = state.inner().clone();
+    let busy = claim(&shared, "key removal", false)?;
+    let mut cmd = agent()?;
+    cmd.args(["keys", "forget", name]);
+    if let Some(p) = &peer {
+        cmd.args(["--peer", p]);
+    }
+    let o = tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        run_capture(&shared, cmd, None, Duration::from_secs(300))
+    })
+    .await
+    .map_err(error)??;
+    if !o.ok {
+        return Err(o.failure("Authenticate locally to remove the key."));
     }
     Ok(o.out.trim().to_owned())
 }
@@ -2780,6 +2830,7 @@ fn main() {
             recovery_code,
             keys_status,
             store_key,
+            forget_key,
             save_kit,
             kit_summary,
             restore_from_kit,
@@ -3407,6 +3458,23 @@ mod tests {
         std::fs::write(tls.join("public.pem"), "cert").unwrap();
         std::fs::write(tls.join("key.pem"), "key").unwrap();
         assert!(cfg.check().is_ok());
+
+        // TLS dir and individual_keys require at least one peer.
+        cfg.peers.clear();
+        assert!(
+            cfg.check()
+                .unwrap_err()
+                .contains("at least one paired agent")
+        );
+        cfg.tls_dir = None;
+        cfg.individual_keys = true;
+        assert!(
+            cfg.check()
+                .unwrap_err()
+                .contains("at least one paired agent")
+        );
+        cfg.individual_keys = false;
+        cfg.peers = vec!["spark=100.64.0.10:7440".into()];
 
         // TLS dir inside source is rejected.
         let bad_tls = src.join("tls");

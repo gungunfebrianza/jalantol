@@ -69,19 +69,36 @@ async function keyStatus(){
 for(const [name,id,btn] of [["backup","backupKey","storeBackup"],["recovery","recoveryKey","storeRecovery"],["pair","pairKey","storePair"]])
   el(btn).onclick=()=>task("Authenticate to store the key…",async()=>{
     const value=el(id).value;
+    const peer=name==="pair"?el("pairPeer").value.trim():"";
+    const payload=replace=>{
+      const args={name,value,replace};
+      if(peer)args.peer=peer;
+      return args;
+    };
     let done;
-    try{done=await invoke("store_key",{name,value,replace:false});}
+    try{done=await invoke("store_key",payload(false));}
     catch(e){
       // A different stored key, or not the key this computer's backups use.
       const why=String(e);
       if(!why.includes("--replace"))throw e;
       if(!confirm(why.replace(/\.? ?(Add --replace|Check it in your password manager, or add --replace).*$/,".")+"\n\nStore this key anyway?"))return;
-      done=await invoke("store_key",{name,value,replace:true});
+      done=await invoke("store_key",payload(true));
     }
     el(id).value="";
+    if(name==="pair")el("pairPeer").value="";
     el("message").textContent=done;
     await keyStatus();
   });
+el("forgetPair").onclick=()=>task("Authenticate to remove the pairing key…",async()=>{
+  const peer=el("pairPeer").value.trim();
+  const label=peer?"the stored pairing key for "+peer:"the stored shared pairing key";
+  if(!confirm("Remove "+label+" from this computer?"))return;
+  const done=await invoke("forget_key",peer?{name:"pair",peer}:{name:"pair"});
+  el("pairKey").value="";
+  el("pairPeer").value="";
+  el("message").textContent=done;
+  await keyStatus();
+});
 el("chooseTlsDir").onclick=()=>task("",async()=>{
   const path=await invoke("pick",{client:false,purpose:"tls_dir"});
   if(path)el("tlsDir").value=path;
