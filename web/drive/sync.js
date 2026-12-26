@@ -302,17 +302,35 @@ for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
   invoke("share_activity").catch(() => {});
 }, { passive: true });
 addEventListener("focus", () => { if (!busy) refresh().catch(() => {}); });
-// Populate Tailscale device suggestions without blocking the page.
-if (el("tailscaleHosts")) {
+// Populate Tailscale device suggestions without blocking the page, and retry
+// on host focus if Tailscale connected after Jalantol Desktop opened.
+let loadingDevices = false;
+function loadTailscaleDevices() {
+  const dl = el("tailscaleHosts");
+  if (!dl || loadingDevices) return;
+  loadingDevices = true;
   invoke("tailscale_devices").then(list => {
     if (!Array.isArray(list)) return;
-    const dl = el("tailscaleHosts");
-    dl.replaceChildren(...list.filter(d => d && d.name && d.ip).map(d => {
+    const valid = list.filter(d => d && d.name && d.ip);
+    const counts = new Map();
+    for (const d of valid) {
+      const k = d.name.toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    dl.replaceChildren(...valid.map(d => {
       const opt = document.createElement("option");
-      opt.value = d.name;
+      const dup = (counts.get(d.name.toLowerCase()) || 0) > 1;
+      // Use the IP directly when two Tailscale peers share the same short name.
+      opt.value = dup ? d.ip : d.name;
       opt.label = `${d.name} (${d.ip})${d.online ? "" : " · offline"}`;
       return opt;
     }));
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => { loadingDevices = false; });
 }
+if (el("host")) {
+  el("host").addEventListener("focus", () => {
+    if (el("tailscaleHosts") && !el("tailscaleHosts").children.length) loadTailscaleDevices();
+  });
+}
+loadTailscaleDevices();
 task("", refresh);

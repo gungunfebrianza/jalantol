@@ -394,14 +394,14 @@ fn receive_with_progress(
                 }
                 None => format!("  {}", size(done)),
             };
-            eprint!("\r{line:<72}");
+            eprint!("\r\x1b[2K{line}");
             let _ = io::stderr().flush();
             last_print = Some(Instant::now());
             printed = true;
         }
     }
     if printed {
-        eprint!("\r{:72}\r", "");
+        eprint!("\r\x1b[2K");
         let _ = io::stderr().flush();
     }
     Ok(count)
@@ -764,6 +764,10 @@ impl Peer {
         let leaf = path.rsplit('/').next().unwrap();
         let dest = match output {
             Some(out) if out.is_dir() => out.join(leaf),
+            Some(out) if out.to_string_lossy().ends_with(['/', '\\']) => {
+                fs::create_dir_all(&out)?;
+                out.join(leaf)
+            }
             Some(out) => out,
             None => PathBuf::from(leaf),
         };
@@ -771,19 +775,20 @@ impl Peer {
         let show_progress = io::stderr().is_terminal();
         let (hash, size) = if self.features().range {
             if show_progress {
-                eprint!("Checking {path}…\r");
+                eprint!("\r\x1b[2KChecking {path}…");
                 let _ = io::stderr().flush();
             }
-            let head = checked(
+            let head_res = checked(
                 self.client
                     .head(format!("{}/file", self.url))
                     .bearer_auth(&self.token)
                     .query(&[("path", path)]),
-            )?;
+            );
             if show_progress {
-                eprint!("\r{:72}\r", "");
+                eprint!("\r\x1b[2K");
                 let _ = io::stderr().flush();
             }
+            let head = head_res?;
             (
                 header_str(&head, "x-jalantol-sha256").map(str::to_owned),
                 // content_length() reports the (empty) body of a HEAD response.

@@ -1467,4 +1467,12 @@ fn get_into_existing_directory_and_ls_human() {
         &["sub/weights.bin", dest.path().to_str().unwrap()],
         false,
     );
+
+    // Passing a non-existent destination with a trailing slash creates the directory and saves inside it.
+    let new_dir = format!("{}/", dest.path().join("fresh-dir").to_string_lossy());
+    server.run(dest.path(), "get", &["sub/weights.bin", &new_dir], true);
+    assert_eq!(
+        fs::read(dest.path().join("fresh-dir/weights.bin")).unwrap(),
+        vec![0x5a; 4096]
+    );
 }

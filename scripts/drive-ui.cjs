@@ -230,6 +230,12 @@ const { createInterface } = require("node:readline");
           assert.deepEqual(args,{name:"pair",peer:"spark"});
           pairStored=false;
           return "Pairing key for spark removed from this computer.";
+        case "tailscale_devices":
+          return [
+            {name:"spark",ip:"100.64.0.10",online:true},
+            {name:"lab",ip:"100.64.0.11",online:true},
+            {name:"lab",ip:"100.64.1.2",online:false},
+          ];
         case "kit_summary":
           assert.deepEqual(args,{kit:"/lost-laptop.jtkit",recovery:""});
           return {device:"studio",exported:1798119907,versions:14,flagged:0,snapshots:[
@@ -473,6 +479,11 @@ const { createInterface } = require("node:readline");
     // page, a conflict settled with "Keep mine", the hourly schedule, the lock.
     await desktop.goto("http://desktop.test/sync.html");
     await desktop.waitForSelector("#setup:not([hidden])");
+    await desktop.waitForFunction(() => document.querySelectorAll("#tailscaleHosts option").length === 3);
+    assert.deepEqual(
+      await desktop.evaluate(() => Array.from(document.querySelectorAll("#tailscaleHosts option"), o => o.value)),
+      ["spark", "100.64.0.11", "100.64.1.2"],
+    );
     assert(await desktop.locator("#result").isHidden());
     assert(await desktop.locator("#run").isDisabled());
     await desktop.fill("#host", "100.64.0.10");

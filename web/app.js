@@ -40,10 +40,21 @@ async function api(url) {
   return res;
 }
 
+function hideKey() {
+  const input = el('key');
+  if (input) input.type = 'password';
+  const toggle = el('toggleKey');
+  if (toggle) {
+    toggle.textContent = 'Show';
+    toggle.setAttribute('aria-label', 'Show access key');
+  }
+}
+
 // The key lives in this tab only, so a refresh does not ask for it again.
 function forget() {
   key = '';
   sessionStorage.removeItem('jtKey');
+  hideKey();
   el('gate').hidden = false;
   el('browser').hidden = el('leave').hidden = true;
 }
@@ -128,6 +139,8 @@ function draw() {
   }
   el('rows').replaceChildren(rows);
   el('all').hidden = !listing.entries.length;
+  el('all').textContent = listing.entries.length && listing.entries.every(f => picked.has(f.path))
+    ? 'Unselect page' : 'Select page';
   el('pages').hidden = n <= perPage;
   el('previous').disabled = page === 0;
   el('next').disabled = start + perPage >= n;
@@ -150,6 +163,10 @@ function selection() {
   if (bytes > 0) extra.push(size(bytes));
   if (dirs > 0) extra.push((bytes > 0 ? '+ ' : '') + dirs + (dirs === 1 ? ' folder' : ' folders'));
   el('selected').textContent = picked.size + ' selected' + (extra.length ? ' · ' + extra.join(' ') : '');
+  if (listing) {
+    el('all').textContent = listing.entries.length && listing.entries.every(f => picked.has(f.path))
+      ? 'Unselect page' : 'Select page';
+  }
 }
 
 function clearSelection() {
@@ -213,6 +230,7 @@ async function load(path) {
     render(data);
     el('gate').hidden = true;
     el('key').value = '';
+    hideKey();
     el('browser').hidden = el('leave').hidden = false;
     el('status').textContent = '';
   } catch (error) {

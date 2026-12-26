@@ -1487,27 +1487,32 @@ async fn tailscale_devices() -> Vec<Value> {
             return vec![];
         };
         job::assign(&child);
+        // Drain stdout concurrently on a reader thread so a large peer list
+        // never fills the OS pipe buffer and deadlocks `try_wait`.
+        let reader = child.stdout.take().map(|stdout| {
+            thread::spawn(move || {
+                let mut out = String::new();
+                let _ = stdout.take(128 * 1024).read_to_string(&mut out);
+                out
+            })
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        let ok = loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return vec![];
-                    }
-                    let mut out = String::new();
-                    if let Some(stdout) = child.stdout.take() {
-                        let _ = stdout.take(128 * 1024).read_to_string(&mut out);
-                    }
-                    return serde_json::from_str::<Vec<Value>>(&out).unwrap_or_default();
-                }
+                Ok(Some(status)) => break status.success(),
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return vec![];
+                    break false;
                 }
             }
+        };
+        let out = reader.and_then(|h| h.join().ok()).unwrap_or_default();
+        if !ok {
+            return vec![];
         }
+        serde_json::from_str::<Vec<Value>>(&out).unwrap_or_default()
     })
     .await
     .unwrap_or_default()
