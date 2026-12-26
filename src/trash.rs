@@ -69,6 +69,21 @@ pub fn list(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes empty parent directories inside `.jalantol-trash` after restoring
+/// a file, stopping before `.jalantol-trash` itself.
+fn prune_empty_trash_parents(trash_root: &Path, restored_from: &Path) {
+    let mut dir = restored_from.parent();
+    while let Some(d) = dir {
+        if d == trash_root || !d.starts_with(trash_root) {
+            break;
+        }
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}
+
 /// Puts `path` back from the newest day that has it. Never replaces a file:
 /// move the current one away first, or restore a numbered copy (`name (2).ext`).
 pub fn restore(folder: &Path, path: &str) -> Result<()> {
@@ -99,8 +114,10 @@ pub fn restore(folder: &Path, path: &str) -> Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::rename(root.join(TRASH).join(day).join(&rel), &to)?;
+    let from = root.join(TRASH).join(day).join(&rel);
+    fs::rename(&from, &to)?;
     files::sync_parent(&to)?;
+    prune_empty_trash_parents(&root.join(TRASH), &from);
     println!("Restored {target} from the trash of {day}.");
     Ok(())
 }
@@ -160,8 +177,10 @@ pub fn restore_many(folder: &Path, day: Option<&str>) -> Result<()> {
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::rename(root.join(TRASH).join(d).join(rel), &to)?;
+        let from = root.join(TRASH).join(d).join(rel);
+        fs::rename(&from, &to)?;
         files::sync_parent(&to)?;
+        prune_empty_trash_parents(&root.join(TRASH), &from);
         restored += 1;
     }
     let scope = match day {
@@ -257,11 +276,17 @@ mod tests {
         restore_many(dir.path(), Some("2026-12-25")).unwrap();
         assert_eq!(fs::read(dir.path().join("sub/a.txt")).unwrap(), b"from-25");
         assert_eq!(fs::read(dir.path().join("keep.txt")).unwrap(), b"live-copy");
+        assert!(
+            !d1.join("sub").exists(),
+            "empty trash subdir should be pruned"
+        );
+        assert!(d1.exists(), "day dir with skipped file stays");
         assert!(!dir.path().join("older.txt").exists());
         assert!(restore_many(dir.path(), Some("../bad")).is_err());
 
-        // --all restores the remaining day too.
+        // --all restores the remaining day too and prunes its now-empty day dir.
         restore_many(dir.path(), None).unwrap();
         assert_eq!(fs::read(dir.path().join("older.txt")).unwrap(), b"from-24");
+        assert!(!d2.exists(), "empty restored day dir should be pruned");
     }
 }

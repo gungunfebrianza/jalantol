@@ -2551,7 +2551,7 @@ fn monitor(
             }
             probed = Some(Instant::now());
             let body = json!({"op":"status","device":device});
-            let (msg, alerts) = match request(port, &key, &body, Duration::from_secs(5)) {
+            match request(port, &key, &body, Duration::from_secs(5)) {
                 Ok(v) => {
                     let alerts = drive_alerts(&v);
                     let base = format!(
@@ -2567,31 +2567,33 @@ fn monitor(
                     } else {
                         base
                     };
-                    (msg, alerts)
+                    let _ = label.set_text(msg);
+                    let open_text = if alerts > 0 {
+                        format!(
+                            "Open Jalantol ({alerts} {})",
+                            if alerts == 1 { "alert" } else { "alerts" }
+                        )
+                    } else {
+                        "Open Jalantol".into()
+                    };
+                    if open.text().ok().as_deref() != Some(open_text.as_str()) {
+                        let _ = open.set_text(open_text);
+                    }
+                    let tip = if alerts > 0 {
+                        format!(
+                            "Jalantol Drive · {alerts} {}",
+                            if alerts == 1 { "alert" } else { "alerts" }
+                        )
+                    } else {
+                        "Jalantol Drive".into()
+                    };
+                    set_tip(&tip);
                 }
-                Err(_) => ("Checking connection…".into(), 0),
-            };
-            let _ = label.set_text(msg);
-            let open_text = if alerts > 0 {
-                format!(
-                    "Open Jalantol ({alerts} {})",
-                    if alerts == 1 { "alert" } else { "alerts" }
-                )
-            } else {
-                "Open Jalantol".into()
-            };
-            if open.text().ok().as_deref() != Some(open_text.as_str()) {
-                let _ = open.set_text(open_text);
+                Err(_) => {
+                    // Keep the previous alert badge & tooltip across transient timeouts.
+                    let _ = label.set_text("Checking connection…");
+                }
             }
-            let tip = if alerts > 0 {
-                format!(
-                    "Jalantol Drive · {alerts} {}",
-                    if alerts == 1 { "alert" } else { "alerts" }
-                )
-            } else {
-                "Jalantol Drive".into()
-            };
-            set_tip(&tip);
         } else {
             let _ = label.set_text("Open setup to connect");
             if open.text().ok().as_deref() != Some("Open Jalantol") {

@@ -3088,3 +3088,46 @@ fn files_that_never_matched_their_type_can_be_edited() -> Result<()> {
     assert!(h.holds()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn slow_rename_encrypt_is_held_while_benign_archives_are_not() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = tables(&h.root, 40)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // Compressing or encrypting 3 files with legitimate outer extensions is not held.
+    for (i, ext) in ["gz", "gpg", "age"].iter().enumerate() {
+        let rel = &files[i].0;
+        fs::remove_file(h.root.join(rel))?;
+        let mut bytes = noise(4096, (i + 1) as u8);
+        if *ext == "gz" {
+            bytes[0] = 0x1F;
+            bytes[1] = 0x8B;
+        }
+        fs::write(h.root.join(format!("{rel}.{ext}")), bytes)?;
+    }
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert!(h.holds()?.is_empty());
+    // Slowly renaming 3 files to .locked with encrypted bytes (1 per scan) is held on the 3rd.
+    let mut held = None;
+    for (i, (rel, _)) in files.iter().enumerate().take(6).skip(3) {
+        fs::remove_file(h.root.join(rel))?;
+        fs::write(
+            h.root.join(format!("{rel}.locked")),
+            noise(4096, (i + 10) as u8),
+        )?;
+        if let Err(e) = h.scan("", "archive", "once", true, "") {
+            held = Some((i, e.to_string()));
+            break;
+        }
+        while h.work()? {}
+    }
+    let (at, why) = held.context("slow rename-encrypt was never held")?;
+    assert_eq!(at, 5, "expected hold on 3rd file: {why}");
+    assert!(
+        why.contains("looks encrypted") || why.contains("stopped looking like their type"),
+        "{why}"
+    );
+    Ok(())
+}
