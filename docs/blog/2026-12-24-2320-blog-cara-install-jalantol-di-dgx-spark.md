@@ -2,7 +2,7 @@
 title: "Panduan Install Jalantol di DGX Spark (Ubuntu ARM64), dari Unduh sampai Aplikasi Desktop"
 date: 2026-12-24 23:20
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.1 (rilis) dan 0.8.2 (source); bagian 🆕 untuk 0.8.5
+version: Jalantol 0.8.6 (catatan build dari source berlaku juga untuk 0.8.5+)
 tags: [tutorial, dgx-spark, linux, ubuntu, arm64, instalasi, tailscale, google-drive]
 ---
 
@@ -32,23 +32,24 @@ Jawabannya bisa, dan ada. Hanya jalurnya dua, jadi saya jelaskan keduanya di art
 
 ## 1. Pilih jalur yang mana?
 
-| | Jalur A: build rilis | Jalur B: dari source |
+| | Jalur A: arsip rilis (disarankan) | Jalur B: bangun dari source |
 | --- | --- | --- |
-| Isi | Program terminal `jalantol` | `jalantol` dan `jalantol-desktop` |
-| Aplikasi desktop dan menu tray | Tidak ada | Ada |
-| Perlu Rust | Tidak | Ya |
-| Cocok untuk | Spark yang diakses lewat SSH | Spark yang dipakai dengan monitor |
+| Isi | `jalantol` **dan** `jalantol-desktop` (sejak 0.8.5+) | `jalantol` dan `jalantol-desktop` (commit terbaru) |
+| Aplikasi desktop dan menu tray | **Sudah termasuk** di `linux-arm64.tar.gz` | Ada |
+| Perlu Rust & paket dev | Tidak | Ya |
+| Cocok untuk | Semua pengguna Spark (SSH maupun monitor) | Pengembang atau mencoba fitur sebelum rilis |
 
-> 📝 **Mulai 0.8.5**, arsip rilis `linux-arm64` juga berisi `jalantol-desktop`, jadi aplikasi desktop tidak lagi harus dibangun dari source. Program `jalantol` di arsip itu tetap jalan di server tanpa desktop.
+> 📝 **Sejak 0.8.5–0.8.6**, arsip rilis `linux-arm64` **sudah berisi `jalantol` dan `jalantol-desktop` sekaligus**, jadi kamu tidak perlu lagi kompilasi dari source hanya untuk mendapatkan aplikasi desktop. Program `jalantol` di arsip yang sama tetap berjalan di Spark headless lewat SSH tanpa desktop.
 
 ```mermaid
 flowchart TD
-    Q{"Spark dipakai dengan<br/>monitor dan desktop?"}
-    Q -- "Tidak, lewat SSH" --> A["Jalur A<br/>unduh arsip linux-arm64"]
-    Q -- "Ya, mau jendela dan tray" --> B["Jalur B<br/>cargo build dari source"]
-    A --> C["jalantol serve / sync / drive"]
+    Q{"Mau pakai rilis stabil<br/>atau coba source terbaru?"}
+    Q -- "Rilis stabil (disarankan)" --> A["Jalur A<br/>unduh Jalantol-0.8.6-linux-arm64.tar.gz"]
+    Q -- "Fitur terbaru / kontribusi" --> B["Jalur B<br/>cargo build dari source"]
+    A --> C["jalantol (SSH / systemd / sync / drive)"]
+    A --> D["jalantol-desktop (jika pakai monitor)"]
     B --> C
-    B --> D["jalantol-desktop"]
+    B --> D
 ```
 
 ---
@@ -83,7 +84,7 @@ Unduh arsip ARM64 beserta file `.sha256`-nya dari [halaman rilis](https://github
 
 ```bash
 cd ~/Downloads
-U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.1/Jalantol-0.8.1-linux-arm64.tar.gz
+U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.6/Jalantol-0.8.6-linux-arm64.tar.gz
 curl -LO "$U"
 curl -LO "$U.sha256"
 ```
@@ -91,20 +92,20 @@ curl -LO "$U.sha256"
 Periksa dulu, baru ekstrak:
 
 ```bash
-sha256sum -c Jalantol-0.8.1-linux-arm64.tar.gz.sha256
-tar -xzf Jalantol-0.8.1-linux-arm64.tar.gz
-cd Jalantol-0.8.1-linux-arm64
+sha256sum -c Jalantol-0.8.6-linux-arm64.tar.gz.sha256
+tar -xzf Jalantol-0.8.6-linux-arm64.tar.gz
+cd Jalantol-0.8.6-linux-arm64
 ./jalantol --version
 ```
 
 ![Terminal: sha256sum menjawab OK, arsip diekstrak berisi Guide, jalantol, org.jalantol.policy, START-HERE.txt, lalu jalantol 0.8.1](images/2026-12-24-install-jalantol-di-dgx-spark/02-unduh-dan-ekstrak.png)
 
-*`OK` berarti file utuh. Kalau muncul `FAILED`, hapus dan unduh ulang. Tidak perlu `chmod`, karena `.tar.gz` menyimpan izin eksekusi.*
+*`OK` berarti file utuh. Di rilis 0.8.6 isi arsipnya juga sudah menyertakan `jalantol-desktop`. Kalau muncul `FAILED`, hapus dan unduh ulang. Tidak perlu `chmod`, karena `.tar.gz` menyimpan izin eksekusi.*
 
-Supaya bisa dipanggil dari folder mana saja:
+Supaya bisa dipanggil dari folder mana saja (taruh keduanya di folder yang sama kalau memakai aplikasi desktop):
 
 ```bash
-sudo install ./jalantol /usr/local/bin/jalantol
+sudo install -m 755 ./jalantol ./jalantol-desktop /usr/local/bin/
 jalantol --version
 ```
 
@@ -165,7 +166,7 @@ source ~/.cargo/env
 ```bash
 git clone https://github.com/gungunfebrianza/jalantol
 cd jalantol
-git checkout v0.8.2
+git checkout v0.8.6
 cargo build --release --locked --features tray
 cargo build --release --locked --manifest-path desktop/Cargo.toml
 cp desktop/target/release/jalantol-desktop desktop/org.jalantol.policy target/release/
@@ -203,10 +204,12 @@ Ikon tray butuh dukungan AppIndicator di GNOME. Ubuntu desktop sudah menyertakan
 
 Untuk Spark yang jarang disentuh, jalankan share sebagai *systemd user service* dengan key tetap.
 
-🆕 Mulai Jalantol 0.8.5, cukup satu perintah. Key dicetak sekali, dan `jalantol service status` menunjukkan keadaannya:
+🆕 Sejak 0.8.5–0.8.6, cukup satu perintah. Key dicetak sekali, `jalantol service status` menampilkan status systemd beserta pengecekan live port (`Listening: yes/no`), dan `jalantol service list` menampilkan semua share service yang terpasang di Spark:
 
 ```bash
 jalantol service install ~/hasil-training
+jalantol service status
+jalantol service list
 ```
 
 Pasang dulu Jalantol ke `/usr/local/bin` (Jalur A langkah terakhir, atau `sudo install target/release/jalantol /usr/local/bin/jalantol` untuk Jalur B), lalu jalankan `service install` dari situ. Service menjalankan file `jalantol` yang kamu pakai saat memasangnya; kalau file itu ada di folder unduhan dan nanti terhapus, share-nya ikut berhenti. Mulai 0.8.5 Jalantol memperingatkan hal ini.
@@ -290,11 +293,17 @@ Pasang juga polkit policy sekali, supaya operasi sensitif bisa meminta otorisasi
 sudo install -m 0644 org.jalantol.policy /usr/share/polkit-1/actions/org.jalantol.policy
 ```
 
-Sebelum memakai enkripsi dan jadwal, baca [backup dan restore setelah laptop hilang](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md).
+Sebelum memakai enkripsi dan jadwal, baca [backup dan restore setelah laptop hilang](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md). Untuk memantau backup Spark lewat SSH/cron tanpa membuka dashboard, gunakan:
+
+```bash
+jalantol drive status --device spark --check --max-age 48h --json   # 🆕 kode keluar 6 jika ada hold/error/macet > 48 jam
+```
 
 ---
 
 ## 8. Update dan uninstall
+
+**Cek versi terbaru (🆕):** jalankan `jalantol update` untuk melihat versi rilis terbaru di GitHub beserta tautan arsip `linux-arm64.tar.gz` dan `.sha256`-nya.
 
 **Update:** hentikan share dan agent yang sedang jalan. Kalau sudah memakai Drive, ekspor **recovery kit** dulu. Lalu ulangi Jalur A dengan versi baru, atau di Jalur B:
 
@@ -332,4 +341,4 @@ Sekarang Spark kamu sudah bisa berbagi hasil training ke perangkat mana pun di t
 
 ---
 
-*Tentang screenshot: Jalur A memakai arsip rilis 0.8.1 linux-arm64, Jalur B memakai source 0.8.2, keduanya di DGX Spark. Screenshot terminal adalah output asli yang dirender ulang dengan gaya terminal. Share dan sync demo dijalankan dari Spark ke dirinya sendiri lewat `127.0.0.1`, dengan data acak; alamat, folder, dan key di screenshot terminal diganti dengan contoh. Karena lewat loopback, angka kecepatan transfer **bukan** kecepatan jaringan. Screenshot browser masih menampilkan `127.0.0.1`. Screenshot desktop diambil di layar virtual dengan profil kosong. Perintah yang memerlukan `sudo`, pemasangan paket, service systemd, dan login Google headless mengikuti dokumentasi proyek dan tidak dijalankan ulang untuk artikel ini.*
+*Diperbarui untuk Jalantol 0.8.6 (sejak 0.8.5 arsip rilis `linux-arm64` sudah menyertakan `jalantol-desktop`). Screenshot awal diambil di DGX Spark menggunakan arsip 0.8.1 dan source 0.8.2; alur perintah dan tampilannya tetap konsisten di 0.8.6. Share dan sync demo dijalankan dari Spark ke dirinya sendiri lewat `127.0.0.1`, dengan data acak; alamat, folder, dan key di screenshot terminal diganti dengan contoh. Karena lewat loopback, angka kecepatan transfer **bukan** kecepatan jaringan. Screenshot browser masih menampilkan `127.0.0.1`. Screenshot desktop diambil di layar virtual dengan profil kosong. Perintah yang memerlukan `sudo`, pemasangan paket, service systemd, dan login Google headless mengikuti dokumentasi proyek.*

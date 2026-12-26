@@ -2,7 +2,7 @@
 title: "Sync Dua Arah Mac dan Windows Tanpa Drama: Konflik, File yang Dihapus, dan --dry-run"
 date: 2026-12-25 10:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.5
+version: Jalantol 0.8.6 (fitur terbaru pasca-0.8.5 ditandai 🆕)
 tags: [tutorial, macos, windows, sync, two-way, tailscale, konflik]
 ---
 
@@ -231,12 +231,14 @@ File yang dihapus di satu mesin, dan **tidak diubah** di mesin lain sejak sync t
 Folder trash diawali titik, jadi tidak pernah ikut tersinkron, dan Finder menyembunyikannya (tekan **⌘ Shift .** untuk menampilkannya). Lebih mudah lewat Terminal:
 
 ```bash
-jalantol trash list ~/Proyek                            # isi trash, hari terbaru dulu
-jalantol trash restore ~/Proyek Desain/logo-lama.png    # kembalikan; sync berikutnya mengirimnya lagi
-jalantol trash empty ~/Proyek                           # kosongkan permanen
+jalantol trash list ~/Proyek                                # isi trash, hari terbaru dulu
+jalantol trash restore ~/Proyek Desain/logo-lama.png        # kembalikan satu file; sync berikutnya mengirimnya lagi
+jalantol trash restore ~/Proyek --day 2026-12-25            # 🆕 kembalikan semua file di hari itu tanpa menimpa file yang ada
+jalantol trash restore ~/Proyek --all                       # 🆕 kembalikan semua hari sekaligus (terbaru dulu)
+jalantol trash empty ~/Proyek                               # kosongkan permanen
 ```
 
-Isi trash yang sudah **30 hari** dihapus sendiri: di PC saat share berjalan, di Mac setelah sync dengan `--delete`. Perintah `jalantol trash` dijalankan di komputer yang menyimpan trash itu. Untuk trash di PC, jalankan di PowerShell PC, misalnya `jalantol trash list D:\Proyek`.
+Isi trash yang sudah **30 hari** dihapus sendiri: di PC saat share berjalan, di Mac setelah sync dengan `--delete`. Perintah `jalantol trash` dijalankan di komputer yang menyimpan trash itu. Untuk trash di PC, jalankan di PowerShell PC, misalnya `jalantol trash list D:\Proyek`. 🆕 Di Aplikasi Desktop, tab **Sync a folder** kini juga punya panel **Trash (`.jalantol-trash`)** dengan tombol **Restore** per file maupun **Restore all from YYYY-MM-DD**.
 
 ---
 
@@ -311,7 +313,11 @@ Tidak suka Terminal? Aplikasi desktop punya halaman **Sync a folder**. Isi alama
 
 *Hasil sync yang konflik di aplikasi desktop. Satu klik memilih versi yang dipakai di kedua komputer.*
 
-Selama sync berjalan, halaman itu menampilkan barisnya yang terakhir dan tombol **Stop the sync**. File yang sudah selesai tetap ada, dan sync berikutnya melanjutkan dari situ. Centang **Sync every hour in the background** untuk menjadwalkannya, sama seperti `--schedule 1h`.
+Selama sync berjalan, halaman itu menampilkan barisnya yang terakhir dan tombol **Stop the sync**. File yang sudah selesai tetap ada, dan sync berikutnya melanjutkan dari situ. 🆕 Di build terbaru, halaman **Sync a folder** juga sudah menyertakan:
+
+- **Safety limit (`--max-change`)** aktif otomatis di `30%` (bisa diubah ke `10%`, `30%`, `50%`, `80%`, atau `Off`) dengan banner peringatan kuning khusus bila sync berhenti karena batas pengaman (kode keluar `5`).
+- **Sync in the background** dengan pilihan interval `15m`, `30m`, `1h`, `6h`, atau `1d` beserta tombol **View log**.
+- Panel **Trash (`.jalantol-trash`)** untuk melihat dan memulihkan file terhapus per file maupun per hari.
 
 ---
 
@@ -345,10 +351,10 @@ Angka 30 cocok untuk folder proyek sehari-hari. Kalau kamu sering mengubah hampi
 
 Daripada mengetik sync setiap kali, biarkan berjalan sendiri. Ada tiga cara.
 
-**Selama Terminal terbuka**, dengan `--every` (dalam detik):
+**Selama Terminal terbuka**, dengan `--every` (bisa angka detik seperti `300`, atau 🆕 format durasi seperti `5m`, `30m`, `1h` — sama dengan `--schedule`):
 
 ```bash
-jalantol sync 100.64.0.10 ~/Proyek --two-way --max-change 30 --every 300
+jalantol sync 100.64.0.10 ~/Proyek --two-way --max-change 30 --every 5m
 ```
 
 ![sync --two-way --max-change 30 --every 300: Sync: 0 sent, 0 received, 0 conflicts, lalu Next sync at dengan jam putaran berikutnya](images/2026-12-25-sync-dua-arah-mac-dan-windows/10-every.png)
@@ -428,7 +434,8 @@ jalantol sync 100.64.0.10 ~/Proyek --two-way --max-change 30 --every 300   # tia
 jalantol sync 100.64.0.10 ~/Proyek --two-way --max-change 30 --schedule 1h # tiap jam, tanpa Terminal
 jalantol sync 100.64.0.10 ~/Proyek --schedule-status                       # hasil sync terjadwal terakhir
 jalantol trash list ~/Proyek                                               # isi trash di Mac
-jalantol trash restore ~/Proyek PATH                                       # kembalikan dari trash
+jalantol trash restore ~/Proyek PATH                                       # kembalikan satu file dari trash
+jalantol trash restore ~/Proyek --day 2026-12-25                           # 🆕 kembalikan semua file di hari itu
 ```
 
 ---
@@ -437,4 +444,4 @@ Sekarang folder proyekmu bisa ikut ke mana pun MacBook pergi, tanpa takut ada pe
 
 ---
 
-*Ditulis untuk Jalantol 0.8.5. Semua screenshot terminal berisi output asli dari build rilis macOS 0.8.5 (`Jalantol-0.8.5-macos-universal.tar.gz`), dijalankan di Mac Apple silicon dalam folder rumah sementara. Supaya alamat Tailscale dan key sungguhan tidak tersebar, "PC Windows" untuk screenshot adalah share dari build yang sama di Mac itu, di `127.0.0.1` dengan access key contoh, dan edit "di PC" dilakukan langsung pada folder share-nya. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10`, dan folder rumah sebagai `/Users/nama`. Key diberikan lewat `JALANTOL_TOKEN`, bukan `key save`, jadi tidak ada yang tersimpan di Keychain; output sync-nya sama. Isi file adalah data acak dengan ukuran yang wajar, dan "serangan" di bagian 11 hanyalah skrip yang menimpa file demo. Karena share berjalan di komputer yang sama, kecepatan transfer di screenshot jauh lebih tinggi daripada lewat Tailscale. Output `serve` di bagian 3 mengikuti format yang dicetak program yang sama di Windows. Halaman aplikasi desktop adalah halaman aplikasi itu sendiri dengan keadaan aplikasi simulasi yang menampilkan konflik yang sama. Screenshot dibuat dengan `scripts/docs/two-way-sync-shots.cjs`.*
+*Diperbarui untuk Jalantol 0.8.6 (fitur terbaru pasca-0.8.5 ditandai 🆕; screenshot awal diambil dengan arsip rilis macOS 0.8.5).* Semua screenshot terminal berisi output asli dari build rilis macOS 0.8.5 (`Jalantol-0.8.5-macos-universal.tar.gz`), dijalankan di Mac Apple silicon dalam folder rumah sementara. Supaya alamat Tailscale dan key sungguhan tidak tersebar, "PC Windows" untuk screenshot adalah share dari build yang sama di Mac itu, di `127.0.0.1` dengan access key contoh, dan edit "di PC" dilakukan langsung pada folder share-nya. Di screenshot, alamat `127.0.0.1:7533` ditampilkan sebagai alamat contoh `100.64.0.10`, dan folder rumah sebagai `/Users/nama`. Key diberikan lewat `JALANTOL_TOKEN`, bukan `key save`, jadi tidak ada yang tersimpan di Keychain; output sync-nya sama. Isi file adalah data acak dengan ukuran yang wajar, dan "serangan" di bagian 11 hanyalah skrip yang menimpa file demo. Karena share berjalan di komputer yang sama, kecepatan transfer di screenshot jauh lebih tinggi daripada lewat Tailscale. Output `serve` di bagian 3 mengikuti format yang dicetak program yang sama di Windows. Halaman aplikasi desktop adalah halaman aplikasi itu sendiri dengan keadaan aplikasi simulasi yang menampilkan konflik yang sama. Screenshot dibuat dengan `scripts/docs/two-way-sync-shots.cjs`.*

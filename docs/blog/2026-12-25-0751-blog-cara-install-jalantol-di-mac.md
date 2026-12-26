@@ -2,7 +2,7 @@
 title: "Panduan Lengkap Install Jalantol di Mac (Apple Silicon dan Intel) untuk Pemula"
 date: 2026-12-25 07:51
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.5
+version: Jalantol 0.8.6 (fitur terbaru pasca-0.8.5 ditandai 🆕)
 tags: [tutorial, macos, mac, apple-silicon, intel, pemula, instalasi, tailscale, google-drive]
 ---
 
@@ -135,12 +135,12 @@ Keduanya masuk ke folder **Downloads** (`/Users/nama/Downloads`).
 
 ```bash
 cd ~/Downloads
-U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.5/Jalantol-0.8.5-macos-universal.tar.gz
+U=https://github.com/gungunfebrianza/jalantol/releases/download/v0.8.6/Jalantol-0.8.6-macos-universal.tar.gz
 curl -LO "$U"
 curl -LO "$U.sha256"
 ```
 
-> 📝 **Catatan versi:** artikel ini ditulis untuk **Jalantol 0.8.5**. Kalau saat kamu membaca sudah ada versi lebih baru, langkahnya tetap sama. Ganti saja angka `0.8.5` pada nama file.
+> 📝 **Catatan versi:** artikel ini diperbarui untuk **Jalantol 0.8.6** (screenshot diambil pada 0.8.5 dengan alur yang sama persis). Untuk pengguna Homebrew, manifest cask resmi kini tersedia di `packaging/homebrew/jalantol.rb` (dan ikut dilampirkan di setiap rilis baru) sebagai alternatif pemasangan.
 
 ---
 
@@ -442,11 +442,11 @@ Tidak mau berurusan dengan Terminal? Tab **Share a folder** melakukan hal yang s
 
 Selama share aktif, aplikasi mencegah Mac tidur (memakai `caffeinate` bawaan macOS), tetapi **menutup lid tetap membuat MacBook tidur**. Ada juga kunci otomatis setelah 15 menit tidak dipakai. Klik **Unlock** lalu Touch ID atau password Mac untuk melihat key lagi. Penjelasan lengkapnya ada di [Bagikan Folder dalam Dua Klik](2026-12-25-0230-blog-bagikan-folder-dua-klik-aplikasi-desktop.md).
 
-Untuk share yang dipakai komputer lain secara terjadwal, centang **Keep the same access key next time**. Centang juga **Share this folder again when Jalantol starts**, bersama **Launch Jalantol when I sign in** di tab Drive backup, supaya share-nya menyala lagi setelah Mac restart, dengan key yang sama. Key-nya disembunyikan sampai kamu klik **Unlock**.
+Untuk share yang dipakai komputer lain secara terjadwal, centang **Keep the same access key next time**. Centang juga **Share this folder again when Jalantol starts**, bersama **Launch Jalantol when I sign in** (🆕 kini tersedia langsung di tab Share a folder), supaya share-nya menyala lagi setelah Mac restart dengan key yang sama. 🆕 Tombol **QR** di sebelah alamat juga menampilkan QR code offline untuk dibuka cepat dari kamera HP (URL saja, tanpa key).
 
 ### 12.4 Tab Sync a folder
 
-Tab **Sync a folder** menjalankan `jalantol sync` tanpa Terminal: isi alamat share komputer lain, simpan key-nya sekali, pilih folder di Mac, lalu **Two-way**, **Copy from the share**, atau **Send to the share**. **Preview** menunjukkan rencananya dulu. File yang diedit di kedua komputer muncul dengan tombol **Keep mine** dan **Keep theirs**. Contoh lengkapnya ada di [Sync Dua Arah Mac dan Windows](2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md).
+Tab **Sync a folder** menjalankan `jalantol sync` tanpa Terminal: isi alamat share komputer lain, simpan key-nya sekali, pilih folder di Mac, lalu **Two-way**, **Copy from the share**, atau **Send to the share**. **Preview** menunjukkan rencananya dulu. File yang diedit di kedua komputer muncul dengan tombol **Keep mine** dan **Keep theirs**. 🆕 Tersedia juga pilihan **Safety limit (`--max-change`)**, pilihan interval jadwal latar belakang (`15m`/`30m`/`1h`/`6h`/`1d`), tombol **View log**, dan panel **Trash (`.jalantol-trash`)** dengan tombol **Restore** per file maupun per hari. Contoh lengkapnya ada di [Sync Dua Arah Mac dan Windows](2026-12-25-1030-blog-sync-dua-arah-mac-dan-windows.md).
 
 ---
 
@@ -498,13 +498,16 @@ Kalau Mac ini yang membagikan folder ke komputer lain yang sync terjadwal, jalan
 ```bash
 jalantol service install ~/Berbagi --write
 jalantol service status
+jalantol service list   # 🆕 daftar semua share service yang terpasang beserta port & status Listening
 ```
 
-Share itu menyala setiap kamu login dan dinyalakan lagi kalau berhenti. Key-nya dicetak **sekali**, saat dibuat, lalu disimpan di file yang hanya bisa dibaca akunmu. `service status --show-key` menampilkannya lagi, dan `jalantol service uninstall` menghapus share-nya. Pasang dulu Jalantol di `~/Applications/Jalantol` ([Langkah 5](#8-langkah-5-pindahkan-ke-folder-permanen-dan-tambahkan-ke-path)), karena share-nya menjalankan program dari situ.
+Share itu menyala setiap kamu login dan dinyalakan lagi kalau berhenti. Key-nya dicetak **sekali**, saat dibuat, lalu disimpan di file yang hanya bisa dibaca akunmu. `service status` juga mengecek apakah port-nya benar-benar aktif (`Listening: yes/no`), `service status --show-key` menampilkan key-nya lagi, dan `jalantol service uninstall` menghapus share-nya. Pasang dulu Jalantol di `~/Applications/Jalantol` ([Langkah 5](#8-langkah-5-pindahkan-ke-folder-permanen-dan-tambahkan-ke-path)), karena share-nya menjalankan program dari situ.
 
 ---
 
 ## 15. Update ke versi baru
+
+🆕 Jalankan `jalantol update` untuk mengecek rilis terbaru di GitHub dan langsung mendapatkan tautan unduhan arsip `macos-universal.tar.gz` beserta `.sha256`-nya.
 
 Karena Jalantol portable, update berarti **mengganti isi folder** `~/Applications/Jalantol`:
 
@@ -590,4 +593,4 @@ Kalau ada langkah yang membingungkan di Mac kamu, kabari kami lewat Issues supay
 
 ---
 
-*Ditulis untuk Jalantol 0.8.5. Screenshot terminal adalah output asli arsip rilis `Jalantol-0.8.5-macos-universal.tar.gz` dari GitHub, dijalankan di Mac Apple silicon dalam folder rumah sementara, lalu dirender ulang dengan gaya jendela Terminal; nama user dan folder ditampilkan sebagai `nama` dan `/Users/nama`. Tanda karantina pada arsip dipasang oleh script, sama seperti yang dipasang Safari saat mengunduh. Share dan halaman browser berasal dari build rilis yang sama, dengan data contoh di `127.0.0.1`, dan port ditampilkan sebagai 7433. Screenshot aplikasi desktop adalah halaman aplikasi itu sendiri (dari tag v0.8.5) dengan keadaan aplikasi simulasi, dibingkai jendela Mac; alamat Tailscale dan key di dalamnya contoh. Jendela "Not Opened", Privacy & Security, Keychain, dan izin firewall dijelaskan dengan teks dan tidak difoto. Screenshot dibuat dengan `scripts/docs/mac-install-shots.cjs`.*
+*Diperbarui untuk Jalantol 0.8.6 (fitur terbaru pasca-0.8.5 ditandai 🆕; screenshot awal diambil dengan arsip rilis `Jalantol-0.8.5-macos-universal.tar.gz`).* Screenshot terminal adalah output asli arsip rilis `Jalantol-0.8.5-macos-universal.tar.gz` dari GitHub, dijalankan di Mac Apple silicon dalam folder rumah sementara, lalu dirender ulang dengan gaya jendela Terminal; nama user dan folder ditampilkan sebagai `nama` dan `/Users/nama`. Tanda karantina pada arsip dipasang oleh script, sama seperti yang dipasang Safari saat mengunduh. Share dan halaman browser berasal dari build rilis yang sama, dengan data contoh di `127.0.0.1`, dan port ditampilkan sebagai 7433. Screenshot aplikasi desktop adalah halaman aplikasi itu sendiri (dari tag v0.8.5) dengan keadaan aplikasi simulasi, dibingkai jendela Mac; alamat Tailscale dan key di dalamnya contoh. Jendela "Not Opened", Privacy & Security, Keychain, dan izin firewall dijelaskan dengan teks dan tidak difoto. Screenshot dibuat dengan `scripts/docs/mac-install-shots.cjs`.*

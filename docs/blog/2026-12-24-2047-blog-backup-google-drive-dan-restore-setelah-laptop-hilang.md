@@ -2,7 +2,7 @@
 title: "Backup ke Google Drive yang Benar-Benar Bisa Dipulihkan: Enkripsi, Jadwal, Uji Restore, dan Recovery Kit"
 date: 2026-12-24 20:47
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.2 (bagian yang butuh 0.8.2 diberi tanda 🆕)
+version: Jalantol 0.8.6 (fitur terbaru pasca-0.8.2 ditandai 🆕)
 tags: [tutorial, google-drive, backup, restore, enkripsi, windows, pemula]
 ---
 
@@ -28,7 +28,7 @@ Yang akan kita bahas:
 
 Semua screenshot di artikel ini **asli**: dashboard dan perintah yang benar-benar dijalankan. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
 
-> 🆕 **Artikel ini ditulis untuk Jalantol 0.8.2.** Fitur yang baru hadir di 0.8.2 diberi tanda 🆕: tombol **Test restore**, penyimpanan kunci di vault (`drive keys`), unduh recovery kit dari dashboard, **recovery kit otomatis di Drive**, `drive unpack --summary`, `restore-kit --path`, wizard restore di aplikasi desktop, dan `drive restore-drive`. Di 0.8.1, bagian itu memakai cara lama yang saya sebutkan di tempatnya.
+> 🆕 **Diperbarui untuk Jalantol 0.8.6.** Semua langkah utama dari 0.8.2 (tombol **Test restore**, `drive keys`, **Keep a recovery kit on Drive**, wizard restore desktop, dan `drive restore-drive`) tetap berlaku, ditambah pengaman baru sejak 0.8.5–0.8.6: **Ransomware Guard** otomatis, `--timeline` & `--compare` di `restore-drive` (termasuk format waktu lokal di `--before`), monitoring headless `drive status --check --max-age --json`, penjelasan token OAuth 7 hari, serta indikator alert di ikon tray.
 
 ---
 
@@ -76,7 +76,7 @@ Poin kedua di kolom kanan justru fitur penyelamat: kalau kamu tidak sengaja meng
 
 ### 1.3 Yang perlu disiapkan
 
-- Jalantol **0.8.2** atau lebih baru (0.8.1 juga bisa, dengan cara lama di bagian bertanda 🆕), sudah terpasang seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
+- Jalantol **0.8.6** (atau minimal 0.8.5 untuk fitur Ransomware Guard & `--timeline`), sudah terpasang seperti di [panduan install Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md).
 - **Google OAuth client** (file JSON *Desktop app*) dan login Google yang sudah berhasil, juga dari panduan itu (bagian 12.2).
 - **Password manager**, misalnya Bitwarden, 1Password, KeePassXC, atau yang bawaan browser. Kita akan menyimpan beberapa kunci di sana.
 - Satu media di luar laptop untuk recovery kit, misalnya flashdisk, harddisk eksternal, atau akun cloud lain.
@@ -86,7 +86,18 @@ Poin kedua di kolom kanan justru fitur penyelamat: kalau kamu tidak sengaja meng
 
 ## 2. Peta kunci: siapa membuka apa
 
-Ini bagian yang paling sering membingungkan, jadi kita bahas di awal. Jalantol memakai beberapa kunci, dan masing-masing punya tugas berbeda:
+Ini bagian yang paling sering membingungkan, jadi kita bahas di awal. Visualisasi hubungan antar kunci:
+
+```mermaid
+flowchart LR
+    OAUTH["OAuth Client JSON<br/>(Google Cloud Console)"] --> DRIVE["Akun Google Drive<br/>My Drive / Jalantol"]
+    VAULT["Vault Recovery Code<br/>(buka ulang keyring lokal)"] --> CAT["Katalog & Token Lokal<br/>catalog.jtdb + oauth.bin"]
+    BKEY["JALANTOL_BACKUP_KEY<br/>(enkripsi isi file)"] --> ENC["Objek .jtenc di Drive"]
+    RKEY["JALANTOL_RECOVERY_KEY<br/>(enkripsi katalog portabel)"] --> KIT["Recovery Kit (.jtkit)"]
+    KIT -. "Peta ID Drive + Snapshot" .-> ENC
+```
+
+Jalantol memakai beberapa kunci, dan masing-masing punya tugas berbeda:
 
 | Kunci | Gunanya | Siapa yang membuat | Simpan di |
 | --- | --- | --- | --- |
@@ -514,7 +525,7 @@ Hasilnya berbentuk ringkasan seperti `Restored and verified 12 of 12 files into 
 
 - File yang sudah kamu hapus di laptop tetap ikut kembali, karena salinannya masih ada di Drive.
 - Tanpa pilihan lain, hanya versi **terbaru** yang diambil. Ringkasan menyebutkan berapa versi lama yang tertinggal (`older versions left on Drive`).
-- Kena ransomware tanggal 20 dan file di laptop terlanjur ter-backup dalam keadaan teracak? Ambil kondisi sebelum hari itu: `--before 2026-12-20` (tengah malam waktu lokal), atau jam tertentu seperti `--before 2026-12-20T08:00:00+07:00`. Langkah lengkapnya, dari mengenali serangan sampai membuktikan file yang kembali, ada di [Selamat dari ransomware](2026-12-25-0230-blog-selamat-dari-ransomware-pulihkan-file-dari-google-drive.md).
+- Kena ransomware tanggal 20 dan file di laptop terlanjur ter-backup dalam keadaan teracak? Ambil kondisi sebelum hari itu: `--before 2026-12-20` (tengah malam waktu lokal), jam lokal 🆕 `--before "2026-12-20 08:00"`, atau RFC 3339 seperti `--before 2026-12-20T08:00:00+07:00`. Kamu juga bisa menjalankan `--timeline` untuk melihat daftar run dan `--compare FOLDER` untuk membuktikan file pulihan. Langkah lengkapnya ada di [Selamat dari ransomware](2026-12-25-0230-blog-selamat-dari-ransomware-pulihkan-file-dari-google-drive.md).
 - Koneksi putus di tengah jalan? Jalankan perintah yang sama dengan `--resume` ke folder yang sama. File yang sudah terverifikasi dilewati.
 - Kalau ada file yang gagal diperiksa, misalnya kuncinya salah atau objek di Drive berubah, semua file lain tetap dipulihkan dan file yang gagal disebutkan satu per satu di bawah `Failed:`.
 - File yang namanya diubah atau dipindah lewat website Google Drive ditandai `renamed or moved in Drive after upload` dan tidak dipulihkan dengan nama barunya. Recovery kit memulihkannya dengan path aslinya.
@@ -552,7 +563,8 @@ Pelajarannya tetap sama: **simpan recovery kit**, paling mudah dengan **Keep a r
 
 Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 
-- [ ] **Recovery → Backup health**: jumlah *flagged versions* `0`, *Last proven restore* belum lewat sebulan, dan **Monthly test restore on**.
+- [ ] **Recovery → Backup health**: jumlah *flagged versions* `0`, *Last proven restore* belum lewat sebulan, dan **Monthly test restore on**. (🆕 Ikon tray Jalantol di Windows/Mac/Linux juga menampilkan jumlah alert seperti `Open Jalantol (1 alert)` jika ada upload ditahan, OAuth kadaluarsa, atau salinan rusak.)
+- [ ] Pastikan jadwal backup tidak diam-diam berhenti karena aplikasi OAuth Google masih berstatus **Testing** (refresh token otomatis mati setiap 7 hari dengan error `invalid_grant`). Di komputer tanpa layar, jalankan `jalantol drive status --device NAMA --check --max-age 48h` (🆕) untuk deteksi otomatis.
 - [ ] Klik **Test restore**, tunggu **Test restore passed**, lalu buka file hasilnya.
 - [ ] Klik **Verify contents** satu kali.
 - [ ] **Backups**: snapshot terbaru bertanggal kemarin atau hari ini (kalau jadwal harian).
@@ -572,7 +584,7 @@ Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 | `a different backup key is already stored` | Komputer ini sudah menyimpan kunci backup lain. Cocokkan sidik jarinya dengan `drive keys status`. Ganti dengan `--replace` hanya kalau backup lama tidak lagi butuh kunci lamanya, atau kunci lamanya tetap ada di password manager. |
 | `set JALANTOL_RECOVERY_KEY or run jalantol drive keys set recovery` saat `unpack` | Kunci recovery belum tersedia. Simpan dengan `drive keys set recovery`, atau isi variabelnya. |
 | `No verified file to restore yet` saat Test restore | Belum ada upload yang selesai dan terverifikasi. Jalankan backup dulu. |
-| Backup tiba-tiba berhenti dan diminta login ulang | Untuk aplikasi Google berstatus *Testing*, Google membatasi login sekitar tujuh hari. Jalankan `drive login` lagi, lalu **Recovery → Reconnect**. |
+| Backup tiba-tiba berhenti dan diminta login ulang (`invalid_grant`) | Untuk aplikasi Google Cloud berstatus **Testing**, Google otomatis mencabut refresh token setelah **7 hari**. Jalankan `drive login` lagi lalu **Recovery → Reconnect**, dan pertimbangkan memindahkan aplikasi OAuth di Google Cloud Console → *Audience* ke *In production* supaya tidak kadaluarsa tiap minggu. |
 | `sign into the original Google account` saat `restore-kit` | Kamu login dengan akun Google lain. Backup terikat ke akun aslinya. Jalankan `drive logout`, lalu `drive login` dengan akun yang benar. |
 | `catalog mismatch. Keep the same account, source, encryption mode and backup key or choose a new device name` | Akun, folder sumber, mode enkripsi, atau kunci backup berbeda dari yang dipakai sejak awal untuk nama perangkat ini. Kembalikan pengaturan aslinya, atau mulai dengan nama perangkat baru. |
 | `choose a new output folder` | `restore-kit` dan `restore-drive` hanya menulis ke folder yang belum ada. Pilih nama folder baru. |
@@ -630,6 +642,10 @@ Simpan daftar ini di kalender, misalnya setiap tanggal 1:
 
 # 8. Tanpa login: satu file .jtenc yang diunduh dari Drive
 .\jalantol.exe drive recover --drive-id <ID> .\file.jtenc .\file-asli
+
+# 9. Monitoring otomatis tanpa buka dashboard (kode keluar 6 jika ada masalah / backup macet)
+.\jalantol.exe drive status --device pc-rumah --check --max-age 48h
+.\jalantol.exe drive status --device pc-rumah --json
 ```
 
 ---
@@ -638,4 +654,4 @@ Backup yang baik bukan yang paling canggih, tapi yang **sudah pernah kamu coba p
 
 ---
 
-*Ditulis untuk Jalantol 0.8.2. Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**. Karena itu, angka kapasitas, nama perangkat `studio`, dan isi folder adalah data demo, bukan akun sungguhan. Semua langkah benar-benar dijalankan: upload, jadwal, snapshot, compare, restore folder, test restore, verifikasi, ekspor dan unduh kit, serta pemeriksaan bulanan. Screenshot PowerShell berisi output asli build Windows Jalantol, termasuk `drive keygen` dan `drive unpack --summary` pada kit hasil ekspor tadi. Screenshot aplikasi desktop adalah halaman setup aslinya yang dibuka di browser, dengan jawaban dari aplikasi desktop diganti data uji; daftar snapshot di wizard restore diambil dari kit yang sama. Kunci dan kode di gambar hanya contoh. Di screenshot, folder kerja ditampilkan sebagai `D:\Jalantol-Restores` dan `D:\Arsip-Aman`. Di komputer sungguhan, menyimpan kunci, menampilkan vault recovery code, ekspor kit, dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. `drive restore-kit`, `drive restore-drive`, `drive fetch-kit`, dan `drive recover` hanya ditampilkan bantuannya karena membutuhkan akun Google dan file Drive sungguhan; semuanya diuji otomatis terhadap server Drive simulasi di repository, termasuk `restore-drive` dan `fetch-kit` lewat program `jalantol` hasil build.*
+*Diperbarui untuk Jalantol 0.8.6 (bagian 🆕 tambahan dari 0.8.5–main; screenshot awal diambil pada build 0.8.2 dengan dashboard asli Jalantol dan **server Google Drive simulasi**).* Screenshot dashboard diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**. Karena itu, angka kapasitas, nama perangkat `studio`, dan isi folder adalah data demo, bukan akun sungguhan. Semua langkah benar-benar dijalankan: upload, jadwal, snapshot, compare, restore folder, test restore, verifikasi, ekspor dan unduh kit, serta pemeriksaan bulanan. Screenshot PowerShell berisi output asli build Windows Jalantol, termasuk `drive keygen` dan `drive unpack --summary` pada kit hasil ekspor tadi. Screenshot aplikasi desktop adalah halaman setup aslinya yang dibuka di browser, dengan jawaban dari aplikasi desktop diganti data uji; daftar snapshot di wizard restore diambil dari kit yang sama. Kunci dan kode di gambar hanya contoh. Di screenshot, folder kerja ditampilkan sebagai `D:\Jalantol-Restores` dan `D:\Arsip-Aman`. Di komputer sungguhan, menyimpan kunci, menampilkan vault recovery code, ekspor kit, dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. `drive restore-kit`, `drive restore-drive`, `drive fetch-kit`, dan `drive recover` hanya ditampilkan bantuannya karena membutuhkan akun Google dan file Drive sungguhan; semuanya diuji otomatis terhadap server Drive simulasi di repository, termasuk `restore-drive` dan `fetch-kit` lewat program `jalantol` hasil build.*
