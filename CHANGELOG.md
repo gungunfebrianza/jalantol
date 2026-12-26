@@ -22,7 +22,14 @@ Release notes for each tagged version. Older releases are described on the
   prefer `jalantol-desktop.exe --run-hidden` when present so Task Scheduler
   receives the real sync exit code with zero console flash.
 - Google Drive: `invalid_grant` token errors explain Google Cloud Testing
-  mode's 7-day expiry and how to reconnect.
+  mode's 7-day expiry and how to reconnect; ransomware guard now flags slow
+  rename-encrypt attacks (`doc.pdf` → `doc.pdf.locked` with encrypted bytes);
+  `drive status` gained `--json` and `--max-age DURATION` (for silent-failure
+  monitoring), `drive holds` gained `--json`, and `restore-drive --before` now
+  accepts local wall-clock timestamps (`YYYY-MM-DD HH:MM[:SS]`).
+- `jalantol trash list` strips the Windows `\\?\` verbatim prefix, and
+  `jalantol trash restore` gained `--day YYYY-MM-DD` and `--all` for
+  conflict-safe bulk recovery.
 
 ### Desktop app
 
@@ -30,10 +37,14 @@ Release notes for each tagged version. Older releases are described on the
   on lock, with a local-preview hint when Tailscale is off), synced
   **Launch Jalantol when I sign in** right on the Share page, and detects
   conflicting CLI share services on port 7433 with one-click uninstall.
-- **Sync a folder:** exposed configurable **Safety limit (`--max-change`)**,
-  selectable background schedule intervals (`15m`, `30m`, `1h`, `6h`, `1d`),
-  a **View log** button, and a collapsible **Trash (`.jalantol-trash`)**
-  viewer with one-click **Restore**.
+- **Sync a folder:** exposed configurable **Safety limit (`--max-change`)**
+  with a dedicated warning banner when stopped (exit code 5), selectable
+  background schedule intervals (`15m`, `30m`, `1h`, `6h`, `1d`), a **View
+  log** button, and a collapsible **Trash (`.jalantol-trash`)** viewer with
+  per-file and per-day bulk **Restore**.
+- **System tray:** surfaces active Drive alert counts (held uploads, Drive
+  health/OAuth errors, damaged copies, failing schedules) in the tray menu
+  without needing to open the dashboard first.
 
 ### Packaging, licensing & docs
 

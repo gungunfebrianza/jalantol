@@ -65,13 +65,29 @@ pub struct Pick<'a> {
     pub before: Option<DateTime<Utc>>,
 }
 
-/// `--before`: a day (local midnight) or an RFC 3339 time.
+/// `--before`: a day (local midnight), a local time (`2026-12-20 08:00`), or an RFC 3339 time.
 pub fn parse_before(text: &str) -> Result<DateTime<Utc>> {
+    let text = text.trim();
     if let Ok(t) = DateTime::parse_from_rfc3339(text) {
         return Ok(t.with_timezone(&Utc));
     }
-    let day = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .context("give a date like 2026-12-20, or a time like 2026-12-20T08:00:00+07:00")?;
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(text, fmt) {
+            return Ok(dt
+                .and_local_timezone(chrono::Local)
+                .earliest()
+                .context("that local time does not exist")?
+                .with_timezone(&Utc));
+        }
+    }
+    let day = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").context(
+        "give a date like 2026-12-20, a local time like \"2026-12-20 08:00\", or an RFC 3339 time like 2026-12-20T08:00:00+07:00",
+    )?;
     let midnight = day.and_hms_opt(0, 0, 0).context("bad date")?;
     Ok(midnight
         .and_local_timezone(chrono::Local)

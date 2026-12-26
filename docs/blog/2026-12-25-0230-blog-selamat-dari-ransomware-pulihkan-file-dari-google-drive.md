@@ -105,14 +105,14 @@ Skenario terburuknya: **jadwal backup malam berjalan beberapa menit kemudian**. 
 
 Sebelum meng-upload, Jalantol membandingkan folder dengan backup terakhir. Upload **ditahan** kalau salah satu dari ini terjadi:
 
-- **Separuh atau lebih file** dari backup terakhir (minimal 5 file) berubah, berganti nama, atau hilang **dalam satu kali jalan**. Pekerjaan sehari-hari jarang mengubah separuh isi folder sekaligus; ransomware selalu begitu.
+- **Separuh atau lebih file** dari backup terakhir (minimal 5 file) berubah atau berganti nama **dalam satu kali jalan**. Pekerjaan sehari-hari jarang mengubah separuh isi folder sekaligus; ransomware selalu begitu. (Penghapusan biasa tanpa penambahan file tidak perlu ditahan karena backup Drive bersifat append-only — versi lama tetap aman di Drive.)
 - **Separuh atau lebih file berubah dalam sehari**, di folder berisi minimal 20 file. Ini untuk ransomware yang sabar, yang mengacak sedikit demi sedikit setiap kali backup berjalan supaya tidak terlihat.
 - **Tiga file atau lebih tidak lagi cocok dengan jenisnya.** PDF yang tidak dimulai dengan `%PDF`, JPG tanpa tanda JPEG, DOCX atau XLSX yang bukan lagi arsip ZIP, dan seterusnya. Jalantol hanya membaca 16 byte pertama dari file yang berubah, jadi pemeriksaan ini tidak memperlambat backup. File yang jenisnya tidak punya tanda seperti itu (`.csv`, `.txt`, file model `.safetensors`) diperiksa dari 4 KiB pertamanya: kalau isinya **seacak data terenkripsi**, file itu ikut dihitung. Jenis yang memang selalu terlihat acak (ZIP, video, file yang sudah terenkripsi) tidak diperiksa dengan cara ini. File yang berubah jenis ini dijumlahkan selama seminggu, jadi satu file per malam pun akhirnya ketahuan.
 - **Catatan tebusan yang sama muncul di tiga folder**, misalnya `HOW_TO_DECRYPT.txt` atau `_readme.txt` yang baru ada di banyak folder sekaligus.
 
 ```mermaid
 flowchart TD
-    START["Jadwal / Upload Manual Dimulai"] --> C1{"≥ 50% file berubah/rename/hilang<br/>dalam 1 run? (min. 5 file)"}
+    START["Jadwal / Upload Manual Dimulai"] --> C1{"≥ 50% file berubah/rename<br/>dalam 1 run? (min. 5 file)"}
     C1 -- "Ya" --> HOLD
     C1 -- "Tidak" --> C2{"≥ 50% file berubah<br/>dalam 24 jam? (min. 20 file)"}
     C2 -- "Ya" --> HOLD
@@ -140,8 +140,10 @@ Peringatan yang sama muncul paling atas di tab **Overview**, dan dihitung di tom
 Kamu tidak perlu sedang membuka dashboard untuk tahu. Saat sebuah upload ditahan, Jalantol memunculkan **notifikasi desktop** (di Windows, balon di pojok kanan bawah). Di komputer tanpa layar, misalnya DGX Spark yang diakses lewat SSH, ada dua perintah:
 
 ```bash
-./jalantol drive status --device spark --check   # kode keluar 6 kalau ada yang perlu dilihat
-./jalantol drive holds --device spark            # upload mana yang ditahan, dan kenapa
+./jalantol drive status --device spark --check                 # kode keluar 6 kalau ada yang perlu dilihat
+./jalantol drive status --device spark --check --max-age 48h   # 🆕 juga keluar 6 kalau backup macet > 48 jam
+./jalantol drive status --device spark --json                  # 🆕 output JSON untuk sistem monitoring
+./jalantol drive holds --device spark                          # upload mana yang ditahan, dan kenapa
 ```
 
 `drive status --check` cocok dipasang di cron atau sistem monitoring: kode keluar 6 berarti ada upload yang ditahan, backup yang dibuang dari luar Jalantol, atau versi yang gagal diperiksa.
@@ -581,6 +583,7 @@ Kalau backup-mu sehat, tidak perlu. Membayar tidak menjamin kunci dikirim, dan p
 # 6. Pulihkan file terhapus dari .jalantol-trash (saat memakai --two-way --delete):
 .\jalantol.exe trash list "<folder>"
 .\jalantol.exe trash restore "<folder>" <path-file>
+.\jalantol.exe trash restore "<folder>" --day 2026-12-25   # 🆕 pulihkan semua file hari itu (tidak menimpa file yang ada)
 ```
 
 ---

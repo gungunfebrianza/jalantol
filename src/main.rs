@@ -189,8 +189,22 @@ enum KeyAction {
 enum TrashAction {
     /// What is in FOLDER's trash, newest day first.
     List { folder: PathBuf },
-    /// Put PATH back where it was, from the newest day that has it.
-    Restore { folder: PathBuf, path: String },
+    /// Put PATH back where it was, from the newest day that has it,
+    /// or restore every non-conflicting file from --day YYYY-MM-DD or --all.
+    Restore {
+        folder: PathBuf,
+        #[arg(
+            required_unless_present_any = ["day", "all"],
+            conflicts_with_all = ["day", "all"]
+        )]
+        path: Option<String>,
+        /// Restore every non-conflicting file deleted on YYYY-MM-DD.
+        #[arg(long, value_name = "YYYY-MM-DD", conflicts_with = "all")]
+        day: Option<String>,
+        /// Restore every non-conflicting file from all days in the trash (newest first).
+        #[arg(long)]
+        all: bool,
+    },
     /// Delete what is in the trash for good. Days older than 30 go on their own.
     Empty {
         folder: PathBuf,
@@ -415,7 +429,18 @@ fn run(action: Action) -> Result<()> {
         Action::Schedules => list_schedules(),
         Action::Trash(action) => match action {
             TrashAction::List { folder } => trash::list(&folder),
-            TrashAction::Restore { folder, path } => trash::restore(&folder, &path),
+            TrashAction::Restore {
+                folder,
+                path,
+                day,
+                all,
+            } => {
+                if all || day.is_some() {
+                    trash::restore_many(&folder, day.as_deref())
+                } else {
+                    trash::restore(&folder, path.as_deref().unwrap_or_default())
+                }
+            }
             TrashAction::Empty { folder, older_than } => trash::empty(&folder, older_than),
         },
         Action::Service(action) => match action {

@@ -1325,6 +1325,9 @@ fn restore_drive_follows_reuse_dates_and_renames() -> Result<()> {
         );
     }
     assert!(rescue::parse_before("2026-12-20").is_ok());
+    assert!(rescue::parse_before("2026-12-20 08:00").is_ok());
+    assert!(rescue::parse_before("2026-12-20 08:00:15").is_ok());
+    assert!(rescue::parse_before("2026-12-20T08:00").is_ok());
     assert!(rescue::parse_before("2026-12-20T08:00:00+07:00").is_ok());
     assert!(rescue::parse_before("yesterday").is_err());
     Ok(())
@@ -2920,6 +2923,35 @@ fn status_and_holds_work_from_the_command_line() -> Result<()> {
     while h.work()? {}
     let (text, todo) = status::status(&h.dir, &vault, "studio")?;
     assert_eq!(todo, 0, "{text}");
+    let (json_text, todo) = status::status_with(&h.dir, &vault, "studio", None, true)?;
+    assert_eq!(todo, 0, "{json_text}");
+    let parsed: Value = serde_json::from_str(&json_text)?;
+    assert_eq!(parsed["device"], "studio");
+    assert_eq!(parsed["needs_attention"], false);
+    assert_eq!(parsed["stale"], false);
+    // Backdate snapshots and confirm --max-age flags a stale backup without overflowing on huge durations.
+    h.db().execute("UPDATE snapshots SET at=at-7200", [])?;
+    let (stale_json, stale_todo) = status::status_with(
+        &h.dir,
+        &vault,
+        "studio",
+        Some(std::time::Duration::from_secs(3600)),
+        true,
+    )?;
+    assert_eq!(stale_todo, 1, "{stale_json}");
+    let stale_val: Value = serde_json::from_str(&stale_json)?;
+    assert_eq!(stale_val["stale"], true);
+    assert_eq!(stale_val["needs_attention"], true);
+    let (_, huge_todo) = status::status_with(
+        &h.dir,
+        &vault,
+        "studio",
+        Some(std::time::Duration::from_secs(u64::MAX)),
+        false,
+    )?;
+    assert_eq!(huge_todo, 0);
+    let holds_json = status::holds_command_with(&h.dir, &vault, "studio", None, "", true)?;
+    assert_eq!(holds_json, "[]");
     Ok(())
 }
 

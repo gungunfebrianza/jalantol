@@ -42,7 +42,19 @@ fn when(at: i64) -> String {
 /// The device's state, and how many things need a person: an upload held,
 /// backups trashed or deleted outside Jalantol, versions that failed a check,
 /// uploads waiting for review.
+#[cfg(test)]
 pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usize)> {
+    status_with(dir, vault, device, None, false)
+}
+
+/// Same as `status`, with optional backup freshness limit (`max_age`) and JSON output.
+pub fn status_with(
+    dir: &Path,
+    vault: &[u8; 32],
+    device: &str,
+    max_age: Option<std::time::Duration>,
+    json_out: bool,
+) -> Result<(String, usize)> {
     let db = catalog(dir, vault)?;
     let mut out = String::new();
     macro_rules! say {
@@ -78,8 +90,8 @@ pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usi
     let flagged = flagged - trashed - deleted;
     let held = holds(&db)?;
     say!("{device}");
-    match last {
-        Some((at, dest, files)) => say!("  Last backup: {} ({dest}, {files} files)", when(at)),
+    match &last {
+        Some((at, dest, files)) => say!("  Last backup: {} ({dest}, {files} files)", when(*at)),
         None => say!("  Last backup: none yet"),
     }
     say!("  Uploads: {uploading} uploading, {queued} waiting, {review} need review");
@@ -135,7 +147,28 @@ pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usi
     for (source, dest, error) in &failing {
         say!("  Schedule for {dest} {source} failed: {error}");
     }
+    let mut stale = false;
+    if let Some(limit) = max_age {
+        let limit_secs = i64::try_from(limit.as_secs()).unwrap_or(i64::MAX);
+        match &last {
+            Some((at, _, _)) if now().saturating_sub(*at) > limit_secs => {
+                stale = true;
+                say!("  Last backup is older than the --max-age limit");
+            }
+            None => {
+                stale = true;
+                say!("  No backup has completed yet (--max-age check)");
+            }
+            _ => {}
+        }
+    }
     let mut todo = vec![];
+    if stale {
+        todo.push(
+            "last backup is older than the --max-age limit: check schedules and Google sign-in"
+                .into(),
+        );
+    }
     if !health.is_empty() {
         todo.push(
             "Drive could not be checked: reconnect in the dashboard if the sign-in expired".into(),
@@ -161,18 +194,40 @@ pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usi
     if review > 0 {
         todo.push("uploads wait for review in Transfers".into());
     }
+    let todo_count = todo.len();
+    if json_out {
+        let payload = json!({
+            "device": device,
+            "last_backup": last.as_ref().map(|(at, dest, files)| json!({"at": at, "dest": dest, "files": files})),
+            "stale": stale,
+            "uploads": {"uploading": uploading, "queued": queued, "review": review},
+            "held": held,
+            "trashed_outside": trashed,
+            "deleted_outside": deleted,
+            "flagged": flagged,
+            "health_error": if health.is_empty() { Value::Null } else { Value::String(health) },
+            "failing_schedules": failing
+                .iter()
+                .map(|(source, dest, error)| json!({"source": source, "dest": dest, "error": error}))
+                .collect::<Vec<_>>(),
+            "todo": todo,
+            "needs_attention": todo_count > 0,
+        });
+        return Ok((serde_json::to_string(&payload)?, todo_count));
+    }
     if todo.is_empty() {
         say!("Nothing needs attention.");
     }
     for t in &todo {
         say!("To do: {t}");
     }
-    Ok((out.trim_end().to_owned(), todo.len()))
+    Ok((out.trim_end().to_owned(), todo_count))
 }
 
 /// Lists held uploads, or lets one through once, as Upload anyway does: the
 /// next upload of that folder within an hour is not held, and its schedule
 /// runs within a minute.
+#[cfg(test)]
 pub fn holds_command(
     dir: &Path,
     vault: &[u8; 32],
@@ -180,9 +235,23 @@ pub fn holds_command(
     allow: Option<&str>,
     source: &str,
 ) -> Result<String> {
+    holds_command_with(dir, vault, device, allow, source, false)
+}
+
+pub fn holds_command_with(
+    dir: &Path,
+    vault: &[u8; 32],
+    device: &str,
+    allow: Option<&str>,
+    source: &str,
+    json_out: bool,
+) -> Result<String> {
     let db = catalog(dir, vault)?;
     let held = holds(&db)?;
     let Some(dest) = allow else {
+        if json_out {
+            return Ok(serde_json::to_string(&held)?);
+        }
         if held.is_empty() {
             return Ok(format!("No uploads are held on {device}."));
         }

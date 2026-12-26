@@ -842,6 +842,7 @@ fn run_helper(state: &Shared, mut cmd: Command, limit: Duration) -> Result<ExitS
 /// What a helper printed, and whether it succeeded.
 struct Output {
     ok: bool,
+    code: Option<i32>,
     out: String,
     err: String,
 }
@@ -926,6 +927,7 @@ fn run_capture(
     let status = wait_helper(state, child, limit)?;
     Ok(Output {
         ok: status.success(),
+        code: status.code(),
         out: out.join().unwrap_or_default(),
         err: err.join().unwrap_or_default(),
     })
@@ -2087,6 +2089,7 @@ fn run_tracked_sync(shared: &Shared, mut cmd: Command) -> Result<Output> {
     match status {
         Some(status) => Ok(Output {
             ok: status.success(),
+            code: status.code(),
             out,
             err,
         }),
@@ -2126,7 +2129,7 @@ async fn run_sync(
             let _ = save(&path, &serde_json::to_vec(&options).unwrap_or_default());
         }
         let result = run_tracked_sync(&shared, cmd)?;
-        let value = json!({"ok": result.ok, "out": result.out, "err": result.err,
+        let value = json!({"ok": result.ok, "code": result.code, "out": result.out, "err": result.err,
             "conflicts": conflicts(&result.out), "dry": dry});
         shared.lock().unwrap().sync_last = Some(value.clone());
         Ok(value)
@@ -2320,12 +2323,14 @@ async fn sync_trash_list(state: tauri::State<'_, Shared>, folder: PathBuf) -> Re
     .map_err(error)?
 }
 
-/// Restores one deleted file from FOLDER's `.jalantol-trash`.
+/// Restores one deleted file or an entire day (`day = YYYY-MM-DD`) from
+/// FOLDER's `.jalantol-trash`.
 #[tauri::command]
 async fn sync_trash_restore(
     state: tauri::State<'_, Shared>,
     folder: PathBuf,
-    path: String,
+    path: Option<String>,
+    day: Option<String>,
 ) -> Result<String> {
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2333,14 +2338,32 @@ async fn sync_trash_restore(
         if !folder.is_absolute() || !folder.is_dir() {
             return Err("Choose an existing local folder.".into());
         }
-        let path = path.trim().to_owned();
-        if path.is_empty() || path.starts_with('-') {
-            return Err("Choose a file path to restore.".into());
+        let mut cmd = executable()?;
+        cmd.args(["trash", "restore"]).arg(&folder);
+        if let Some(d) = day {
+            let d = d.trim();
+            let b = d.as_bytes();
+            if b.len() != 10
+                || b[4] != b'-'
+                || b[7] != b'-'
+                || !b
+                    .iter()
+                    .enumerate()
+                    .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+            {
+                return Err("Choose a valid trash day (YYYY-MM-DD).".into());
+            }
+            cmd.args(["--day", d]);
+        } else if let Some(p) = path {
+            let p = p.trim();
+            if p.is_empty() || p.starts_with('-') {
+                return Err("Choose a file path to restore.".into());
+            }
+            cmd.arg(p);
+        } else {
+            return Err("Choose a file path or trash day to restore.".into());
         }
-        let out = executable()?
-            .args(["trash", "restore"])
-            .arg(&folder)
-            .arg(&path)
+        let out = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -2419,13 +2442,56 @@ fn share_item(item: &MenuItem<tauri::Wry>, s: &Supervisor) {
     }
     let _ = item.set_enabled(enabled);
 }
+/// Counts active Drive alerts (held uploads, Drive health/OAuth errors,
+/// outside deletions/invalid copies, and failing schedules) from an
+/// `op: "status"` payload so the system tray surfaces them even when the
+/// dashboard window is closed.
+fn drive_alerts(v: &Value) -> usize {
+    let info = &v["info"];
+    let held = info["held"].as_array().map_or(0, Vec::len);
+    let health = usize::from(!info["health"].as_str().unwrap_or_default().is_empty());
+    let damaged = usize::from(
+        info["trashed"].as_u64().unwrap_or(0) > 0
+            || info["deleted"].as_u64().unwrap_or(0) > 0
+            || info["invalid"].as_u64().unwrap_or(0) > 0,
+    );
+    let held_list = info["held"].as_array();
+    let failing = v["schedules"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|s| {
+                    !s["error"].as_str().unwrap_or_default().is_empty()
+                        && !held_list.is_some_and(|h| {
+                            h.iter()
+                                .any(|x| x["source"] == s["source"] && x["dest"] == s["dest"])
+                        })
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    held + health + damaged + failing
+}
+
 fn monitor(
     app: tauri::AppHandle,
     state: Shared,
+    tray: Option<tauri::tray::TrayIcon<tauri::Wry>>,
+    open: MenuItem<tauri::Wry>,
     label: MenuItem<tauri::Wry>,
     share: MenuItem<tauri::Wry>,
 ) {
     let mut probed: Option<Instant> = None;
+    let mut last_tip = String::from("Jalantol Drive");
+    let mut set_tip = |tip: &str| {
+        if last_tip != tip {
+            if let Some(t) = &tray {
+                let _ = t.set_tooltip(Some(tip));
+            }
+            last_tip.clear();
+            last_tip.push_str(tip);
+        }
+    };
     loop {
         thread::sleep(POLL);
         let (restart, probe) = {
@@ -2485,17 +2551,53 @@ fn monitor(
             }
             probed = Some(Instant::now());
             let body = json!({"op":"status","device":device});
-            let msg = match request(port, &key, &body, Duration::from_secs(5)) {
-                Ok(v) => format!(
-                    "{} pending · {:.1} MB left · port {port}",
-                    v["count"].as_u64().unwrap_or(0),
-                    v["info"]["remaining"].as_u64().unwrap_or(0) as f64 / 1e6
-                ),
-                Err(_) => "Checking connection…".into(),
+            let (msg, alerts) = match request(port, &key, &body, Duration::from_secs(5)) {
+                Ok(v) => {
+                    let alerts = drive_alerts(&v);
+                    let base = format!(
+                        "{} pending · {:.1} MB left · port {port}",
+                        v["count"].as_u64().unwrap_or(0),
+                        v["info"]["remaining"].as_u64().unwrap_or(0) as f64 / 1e6
+                    );
+                    let msg = if alerts > 0 {
+                        format!(
+                            "{alerts} {} · {base}",
+                            if alerts == 1 { "alert" } else { "alerts" }
+                        )
+                    } else {
+                        base
+                    };
+                    (msg, alerts)
+                }
+                Err(_) => ("Checking connection…".into(), 0),
             };
             let _ = label.set_text(msg);
+            let open_text = if alerts > 0 {
+                format!(
+                    "Open Jalantol ({alerts} {})",
+                    if alerts == 1 { "alert" } else { "alerts" }
+                )
+            } else {
+                "Open Jalantol".into()
+            };
+            if open.text().ok().as_deref() != Some(open_text.as_str()) {
+                let _ = open.set_text(open_text);
+            }
+            let tip = if alerts > 0 {
+                format!(
+                    "Jalantol Drive · {alerts} {}",
+                    if alerts == 1 { "alert" } else { "alerts" }
+                )
+            } else {
+                "Jalantol Drive".into()
+            };
+            set_tip(&tip);
         } else {
             let _ = label.set_text("Open setup to connect");
+            if open.text().ok().as_deref() != Some("Open Jalantol") {
+                let _ = open.set_text("Open Jalantol");
+            }
+            set_tip("Jalantol Drive");
         }
     }
 }
@@ -2675,7 +2777,8 @@ fn main() {
                     _ => {}
                 })
                 .build(app);
-            if tray.is_ok()
+            let tray_icon = tray.ok();
+            if tray_icon.is_some()
                 && let Some(w) = app.get_webview_window("main")
             {
                 let win = w.clone();
@@ -2687,7 +2790,7 @@ fn main() {
                 });
             }
             let handle = app.handle().clone();
-            thread::spawn(move || monitor(handle, shared, progress, sharing));
+            thread::spawn(move || monitor(handle, shared, tray_icon, show_item, progress, sharing));
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -3118,6 +3221,26 @@ mod tests {
         state.lock().unwrap().starting = true;
         assert!(claim(&state, "Google sign-in", true).is_err());
     }
+    #[test]
+    fn tray_counts_drive_alerts_without_double_counting_holds() {
+        assert_eq!(drive_alerts(&json!({"info": {}, "schedules": []})), 0);
+        let held = json!({
+            "info": {
+                "held": [{"source": "", "dest": "Archive"}],
+                "health": "invalid_grant",
+                "trashed": 2,
+                "deleted": 0,
+                "invalid": 2
+            },
+            "schedules": [
+                {"source": "", "dest": "Archive", "error": "Upload of Archive held"},
+                {"source": "Work", "dest": "Work", "error": "disk offline"}
+            ]
+        });
+        // 1 held + 1 health + 1 damaged + 1 unrelated failing schedule = 4
+        assert_eq!(drive_alerts(&held), 4);
+    }
+
     #[cfg(windows)]
     #[test]
     fn hidden_runner_only_allows_sync() {

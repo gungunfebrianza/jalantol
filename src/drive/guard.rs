@@ -172,6 +172,18 @@ impl Signals {
             self.edited.push(path.to_owned());
         }
     }
+    /// Records a newly added file whose name appends an extension onto a
+    /// removed backed-up file and whose bytes look encrypted (slow
+    /// rename-encrypt ransomware such as `doc.pdf` -> `doc.pdf.locked`).
+    pub fn note_renamed_encrypted(&mut self, path: &str) {
+        self.scrambled += 1;
+        if self.typed_keys.len() < REMEMBERED {
+            self.typed_keys.push(path_key(path));
+        }
+        if self.typed.len() < 5 {
+            self.typed.push(path.to_owned());
+        }
+    }
     /// A new path whose contents were backed up before: nothing was damaged,
     /// only its earlier copy on Drive is gone.
     pub fn unchanged(&mut self) {
@@ -286,6 +298,33 @@ pub fn looks_random(bytes: &[u8]) -> bool {
         .sum();
     // Uniform data scores about 255, give or take 23.
     chi < 400.0
+}
+
+/// Legitimate outer extensions commonly appended to another file's name
+/// (compression, user encryption, checksums, backups, code build artifacts)
+/// that must not be mistaken for ransomware rename suffixes.
+const BENIGN_OUTER: &[&str] = &[
+    "xz", "bz2", "zst", "lz4", "br", "cab", "gpg", "pgp", "age", "kdbx", "jtkit", "sig", "asc",
+    "sha256", "sha512", "md5", "bak", "orig", "tmp", "part", "js", "ts", "map", "css", "json",
+    "yaml", "yml", "toml", "xml", "md", "txt",
+];
+
+/// If `path` looks like a backed-up file with a suspicious extra extension
+/// appended (e.g. `Kerja/Laporan.docx.locked` -> `Kerja/Laporan.docx`),
+/// returns the original path before that outer extension. Known legitimate
+/// archive/media/user-crypto extensions (`.gz`, `.zip`, `.gpg`, `.age`, etc.)
+/// return `None` to avoid false positives and extra catalog lookups.
+pub fn renamed_original(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() || !stem.contains('.') {
+        return None;
+    }
+    let ext_lower = ext.to_ascii_lowercase();
+    if magic(&ext_lower).is_some() || BENIGN_OUTER.contains(&ext_lower.as_str()) {
+        return None;
+    }
+    Some(&path[..path.len() - ext.len() - 1])
 }
 
 /// Whether `looks_wrong` can say anything about this path.
@@ -723,5 +762,16 @@ mod tests {
             b"\x00\x01\x02\x03\x04"
         ));
         assert!(checked_type("x/y.PDF") && !checked_type("x/y.txt"));
+        assert_eq!(
+            renamed_original("Kerja/Laporan.docx.locked"),
+            Some("Kerja/Laporan.docx")
+        );
+        assert_eq!(renamed_original("notes.txt.crypt"), Some("notes.txt"));
+        assert_eq!(renamed_original("Kerja/Laporan.docx"), None);
+        assert_eq!(renamed_original("Makefile"), None);
+        assert_eq!(renamed_original("report.csv.gz"), None);
+        assert_eq!(renamed_original("notes.txt.gpg"), None);
+        assert_eq!(renamed_original("secret.pdf.age"), None);
+        assert_eq!(renamed_original("bundle.min.js"), None);
     }
 }

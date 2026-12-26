@@ -36,10 +36,14 @@ function ready() {
   if (el("checkTrash")) el("checkTrash").disabled = busy || !el("folder").value;
   el("saveKey").disabled = busy || !el("host").value.trim() || !el("key").value;
 }
-function show(title, result) {
+function show(title, result, banner = "") {
   hasResult = true;
   el("result").hidden = false;
   el("resultTitle").textContent = title;
+  if (el("safetyBanner")) {
+    el("safetyBanner").textContent = banner;
+    el("safetyBanner").hidden = !banner;
+  }
   el("output").textContent = [result.out, result.err].filter(t => t && t.trim()).join("\n").trim() || "Nothing to report.";
   const list = el("conflicts");
   list.replaceChildren();
@@ -64,9 +68,17 @@ function show(title, result) {
 }
 function report(result, dry) {
   const conflicts = (result.conflicts || []).length;
-  const title = dry ? "What a sync would do" : result.ok ? "Synced" : conflicts ? (conflicts === 1 ? "1 conflict to choose" : `${conflicts} conflicts to choose`) : "The sync did not finish";
-  show(title, result);
-  el("status").textContent = dry ? "Preview" : result.ok ? "In sync" : conflicts ? "Needs a choice" : "Sync failed";
+  const stoppedByLimit = !dry && !result.ok && (result.code === 5 || /more than --max-change/.test(result.err || ""));
+  const title = dry ? "What a sync would do"
+    : result.ok ? "Synced"
+    : stoppedByLimit ? "Stopped by safety limit"
+    : conflicts ? (conflicts === 1 ? "1 conflict to choose" : `${conflicts} conflicts to choose`)
+    : "The sync did not finish";
+  const banner = stoppedByLimit
+    ? "Stopped before writing anything: too many files would be overwritten or deleted at once (possible ransomware or folder damage). Click Preview and open a few files first; if the change is expected, raise Safety limit or set it to Off for one run."
+    : "";
+  show(title, result, banner);
+  el("status").textContent = dry ? "Preview" : result.ok ? "In sync" : stoppedByLimit ? "Stopped by safety limit" : conflicts ? "Needs a choice" : "Sync failed";
 }
 // While a sync runs, its latest output line, and Stop; after, its result.
 function watch() {
@@ -151,6 +163,7 @@ el("choose").onclick = () => task("", async () => {
   if (path) {
     el("folder").value = path;
     if (el("trashList")) el("trashList").replaceChildren();
+    if (el("trashActions")) el("trashActions").replaceChildren();
     await scheduleState();
   }
 });
@@ -227,10 +240,12 @@ if (el("viewLog")) {
   });
 }
 if (el("checkTrash")) {
-  el("checkTrash").onclick = () => task("Checking .jalantol-trash…", async () => {
+  const loadTrash = async () => {
     const text = await invoke("sync_trash_list", { folder: el("folder").value });
     const list = el("trashList");
+    const actions = el("trashActions");
     list.replaceChildren();
+    if (actions) actions.replaceChildren();
     const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
     const items = lines.map(l => l.match(/^(\d{4}-\d{2}-\d{2})  (.+)  \(([^)]+)\)$/)).filter(Boolean);
     if (!items.length) {
@@ -238,6 +253,23 @@ if (el("checkTrash")) {
       li.textContent = text || "Trash is empty.";
       list.append(li);
       return;
+    }
+    if (actions) {
+      const days = [...new Set(items.map(([, day]) => day))];
+      for (const day of days) {
+        const count = items.filter(([, d]) => d === day).length;
+        const btn = document.createElement("button");
+        btn.textContent = `Restore all from ${day} (${count})`;
+        btn.onclick = () => {
+          if (!confirm(`Restore all ${count} deleted ${count === 1 ? "file" : "files"} from ${day}? Existing files in this folder will not be overwritten.`)) return;
+          task(`Restoring files from ${day}…`, async () => {
+            const res = await invoke("sync_trash_restore", { folder: el("folder").value, day });
+            show("Restored from trash", { out: res, err: "", conflicts: [] });
+            await loadTrash();
+          });
+        };
+        actions.append(btn);
+      }
     }
     for (const [full, , rel] of items) {
       const li = document.createElement("li");
@@ -248,12 +280,13 @@ if (el("checkTrash")) {
       btn.onclick = () => task(`Restoring ${rel}…`, async () => {
         const res = await invoke("sync_trash_restore", { folder: el("folder").value, path: rel });
         show("Restored from trash", { out: res, err: "", conflicts: [] });
-        li.remove();
+        await loadTrash();
       });
       li.append(code, btn);
       list.append(li);
     }
-  });
+  };
+  el("checkTrash").onclick = () => task("Checking .jalantol-trash…", loadTrash);
 }
 el("unlock").onclick = () => task("Waiting for this computer's sign-in…", async () => {
   await invoke("unlock");

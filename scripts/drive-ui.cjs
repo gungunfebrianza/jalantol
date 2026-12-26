@@ -280,6 +280,10 @@ const { createInterface } = require("node:readline");
           return "2026-12-25  Desain/logo-lama.png  (150.0 kB)\n1 file in /project/.jalantol-trash.";
         case "sync_trash_restore":
           assert(!locked);
+          if(args.day){
+            assert.equal(args.day,"2026-12-25");
+            return "Restored 1 file from the trash of 2026-12-25.";
+          }
           assert.equal(args.path,"Desain/logo-lama.png");
           return "Restored Desain/logo-lama.png from the trash of 2026-12-25.";
         case "cancel_sync": assert(stopSync); stopSync(); return;
@@ -485,6 +489,10 @@ const { createInterface } = require("node:readline");
     await desktop.getByText(/Finished: ok/).waitFor();
     await desktop.click("#trashBox summary");
     await desktop.click("#checkTrash");
+    await desktop.waitForSelector("#trashActions button");
+    desktop.once("dialog", d => d.accept());
+    await desktop.click("#trashActions button");
+    await desktop.getByText(/Restored 1 file from the trash of 2026-12-25/).waitFor();
     await desktop.waitForSelector("#trashList li button");
     await desktop.click("#trashList li button");
     await desktop.getByText(/Restored Desain\/logo-lama\.png/).waitFor();

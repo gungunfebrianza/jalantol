@@ -517,11 +517,20 @@ impl Hub {
                                     f.read_exact(&mut head)?;
                                     guard::looks_wrong(&j.path, &head)
                                 };
+                            let renamed_orig = (!had)
+                                .then(|| guard::renamed_original(&j.path))
+                                .flatten()
+                                .filter(|orig| !self.root.join(orig).exists());
+                            let is_renamed_encrypted = match renamed_orig {
+                                Some(orig) => self.backed_up(orig, dest)?,
+                                None => false,
+                            };
                             let random = !wrong_type
-                                && guard::sampled_type(&j.path)
+                                && (guard::sampled_type(&j.path) || is_renamed_encrypted)
                                 && size >= guard::SAMPLE_MIN
                                 && {
-                                    let mut sample = vec![0u8; size.min(guard::SAMPLE as u64) as usize];
+                                    let mut sample =
+                                        vec![0u8; size.min(guard::SAMPLE as u64) as usize];
                                     f.seek(SeekFrom::Start(0))?;
                                     f.read_exact(&mut sample)?;
                                     guard::looks_random(&sample)
@@ -541,6 +550,9 @@ impl Hub {
                                 b.signals.unchanged();
                             } else {
                                 b.signals.note(&j.path, had, wrong, scrambled, back);
+                                if is_renamed_encrypted && random {
+                                    b.signals.note_renamed_encrypted(&j.path);
+                                }
                             }
                             b.put(j, None)
                         })();

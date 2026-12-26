@@ -61,9 +61,9 @@ pub fn list(folder: &Path) -> Result<()> {
         println!("{day}  {path}  ({})", crate::client::size(*size));
     }
     println!(
-        "{} in {}. Days older than {} empty on their own. Put one back with: jalantol trash restore FOLDER PATH",
+        "{} in {}. Days older than {} empty on their own. Put one back with: jalantol trash restore FOLDER PATH (or --day YYYY-MM-DD / --all)",
         crate::client::count(found.len(), "file", "files"),
-        root.join(TRASH).display(),
+        crate::server::shown(&root.join(TRASH)),
         files::TRASH_DAYS
     );
     Ok(())
@@ -102,6 +102,83 @@ pub fn restore(folder: &Path, path: &str) -> Result<()> {
     fs::rename(root.join(TRASH).join(day).join(&rel), &to)?;
     files::sync_parent(&to)?;
     println!("Restored {target} from the trash of {day}.");
+    Ok(())
+}
+
+/// Restores every non-conflicting file from one trash day (`--day YYYY-MM-DD`)
+/// or from all days (`day == None`, newest day first). Existing files are never
+/// overwritten; they are counted and left untouched.
+pub fn restore_many(folder: &Path, day: Option<&str>) -> Result<()> {
+    let root = root(folder)?;
+    if let Some(d) = day {
+        let b = d.as_bytes();
+        ensure!(
+            b.len() == 10
+                && b[4] == b'-'
+                && b[7] == b'-'
+                && b.iter()
+                    .enumerate()
+                    .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()),
+            "give a day like 2026-12-25"
+        );
+    }
+    let found = contents(&root)?;
+    let mut matching: Vec<&(String, String, u64)> = found
+        .iter()
+        .filter(|(d, _, _)| day.is_none_or(|want| d == want))
+        .collect();
+    if matching.is_empty() {
+        match day {
+            Some(d) => bail!("no files in the trash of {} for {d}", folder.display()),
+            None => bail!("the trash of {} is empty", folder.display()),
+        }
+    }
+    // Index (day, path) once so bulk restore stays O(N log N) even for thousands of files.
+    let present: std::collections::HashSet<(&str, &str)> = found
+        .iter()
+        .map(|(d, p, _)| (d.as_str(), p.as_str()))
+        .collect();
+    // Restore original names before numbered copies (`name (2).ext`) on the same day.
+    matching.sort_by(|a, b| {
+        let a_num = numbered_original(&a.1)
+            .is_some_and(|orig| present.contains(&(a.0.as_str(), orig.as_str())));
+        let b_num = numbered_original(&b.1)
+            .is_some_and(|orig| present.contains(&(b.0.as_str(), orig.as_str())));
+        b.0.cmp(&a.0).then(a_num.cmp(&b_num)).then(a.1.cmp(&b.1))
+    });
+    let mut restored = 0usize;
+    let mut skipped = 0usize;
+    for (d, rel, _) in matching {
+        let target = numbered_original(rel)
+            .filter(|original| present.contains(&(d.as_str(), original.as_str())))
+            .unwrap_or_else(|| rel.clone());
+        let to = files::resolve(&root, &target)?;
+        if to.symlink_metadata().is_ok() {
+            skipped += 1;
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(root.join(TRASH).join(d).join(rel), &to)?;
+        files::sync_parent(&to)?;
+        restored += 1;
+    }
+    let scope = match day {
+        Some(d) => format!("the trash of {d}"),
+        None => "the trash".into(),
+    };
+    if skipped > 0 {
+        println!(
+            "Restored {} from {scope} ({skipped} skipped because they already exist).",
+            crate::client::count(restored, "file", "files")
+        );
+    } else {
+        println!(
+            "Restored {} from {scope}.",
+            crate::client::count(restored, "file", "files")
+        );
+    }
     Ok(())
 }
 
@@ -162,5 +239,29 @@ mod tests {
         assert!(!files::trash_expired(&today, 30));
         assert!(files::trash_expired(&today, 0));
         assert!(!files::trash_expired("not-a-day", 0));
+    }
+
+    #[test]
+    fn bulk_restore_recovers_day_and_skips_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join(TRASH).join("2026-12-25");
+        let d2 = dir.path().join(TRASH).join("2026-12-24");
+        fs::create_dir_all(d1.join("sub")).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+        fs::write(d1.join("sub/a.txt"), b"from-25").unwrap();
+        fs::write(d1.join("keep.txt"), b"old-copy").unwrap();
+        fs::write(d2.join("older.txt"), b"from-24").unwrap();
+        // Existing file must never be overwritten.
+        fs::write(dir.path().join("keep.txt"), b"live-copy").unwrap();
+
+        restore_many(dir.path(), Some("2026-12-25")).unwrap();
+        assert_eq!(fs::read(dir.path().join("sub/a.txt")).unwrap(), b"from-25");
+        assert_eq!(fs::read(dir.path().join("keep.txt")).unwrap(), b"live-copy");
+        assert!(!dir.path().join("older.txt").exists());
+        assert!(restore_many(dir.path(), Some("../bad")).is_err());
+
+        // --all restores the remaining day too.
+        restore_many(dir.path(), None).unwrap();
+        assert_eq!(fs::read(dir.path().join("older.txt")).unwrap(), b"from-24");
     }
 }

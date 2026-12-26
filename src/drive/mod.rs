@@ -204,6 +204,12 @@ pub enum Action {
         /// Exit with code 6 when something needs attention, for monitors and cron.
         #[arg(long)]
         check: bool,
+        /// Flag the device as needing attention if the newest backup is older than DURATION (e.g. 48h, 7d).
+        #[arg(long, value_name = "DURATION", value_parser = crate::runlog::duration)]
+        max_age: Option<std::time::Duration>,
+        /// Print as JSON (for monitors and scripts).
+        #[arg(long)]
+        json: bool,
     },
     /// List uploads the ransomware guard is holding, or let one through once.
     Holds {
@@ -216,6 +222,9 @@ pub enum Action {
         /// The held upload's source folder, when it is not the entire source.
         #[arg(long, value_name = "FOLDER", default_value = "", requires = "allow")]
         source: String,
+        /// Print held uploads as JSON (for monitors and scripts).
+        #[arg(long, conflicts_with = "allow")]
+        json: bool,
     },
     /// Signal a running local agent to run an existing schedule after training.
     Trigger {
@@ -1019,10 +1028,16 @@ pub fn run(action: Action) -> Result<()> {
             }
             return Ok(());
         }
-        Action::Status { device, check } => {
+        Action::Status {
+            device,
+            check,
+            max_age,
+            json,
+        } => {
             validate_device(&device)?;
             let vault = auth::vault(false)?;
-            let (text, todo) = status::status(&base.join(&device), &vault, &device)?;
+            let (text, todo) =
+                status::status_with(&base.join(&device), &vault, &device, max_age, json)?;
             println!("{text}");
             if check && todo > 0 {
                 return Err(crate::runlog::NeedsAttention(format!(
@@ -1041,17 +1056,19 @@ pub fn run(action: Action) -> Result<()> {
             device,
             allow,
             source,
+            json,
         } => {
             validate_device(&device)?;
             let vault = auth::vault(false)?;
             println!(
                 "{}",
-                status::holds_command(
+                status::holds_command_with(
                     &base.join(&device),
                     &vault,
                     &device,
                     allow.as_deref(),
-                    &source
+                    &source,
+                    json
                 )?
             );
             return Ok(());
