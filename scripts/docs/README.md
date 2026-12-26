@@ -16,6 +16,7 @@ install and two-way sync scripts run on a Mac.
 | `two-way-sync-shots.cjs` | Two-way sync between a Mac and Windows | The macOS release binary serving a demo share on `127.0.0.1:7533` with `--write`, then `sync --two-way` from a throwaway home: dry run, edits on both sides, a deleted file coming back, a conflict and both ways to resolve it, `--keep-local`, `--delete` with `jalantol trash`, `--max-change`, `--every`, and the desktop **Sync a folder** page with a stubbed app (0.8.5 or later) |
 | `ransomware-shots.cjs` | Surviving ransomware | Dashboard fixture with a nightly schedule, a harmless simulated attack, the held upload, `restore-drive --timeline`/`--compare`/restore, plus (`--extra-only`) Desktop recovery kit restore, real CLI `sync --max-change 30` (exit 5), Desktop Sync Safety limit + `.jalantol-trash`, and real CLI `trash list`/`restore` |
 | `multi-device-shots.cjs` | Desktop Share (2 clicks) & Multi-device Paired Agents + Storage | Real `share.html` (QR code, startup toggle, CLI service conflict notice), `setup.html` (paired agents), and `index.html` (`Devices`, `Storage` treemap + `Compare matching files`, `Analytics`) with a stubbed 3-device backend |
+| `spark-download-shots.cjs` | Beginner guide to downloading files from DGX Spark | Real `jalantol serve` browser login & file download/ZIP UI, real `jalantol ls`/`get` CLI execution, and Desktop `sync.html` (`Copy from the share to here`) |
 
 ## The main README
 
@@ -54,6 +55,7 @@ node scripts/docs/drive-backup-shots.cjs <test binary> <jalantol.exe> . <out dir
 node scripts/docs/ransomware-shots.cjs <test binary> target\debug\jalantol.exe <out dir>
 node scripts/docs/ransomware-shots.cjs --extra-only target\debug\jalantol.exe <out dir>
 node scripts/docs/multi-device-shots.cjs <share out dir> <multi-device out dir>
+node scripts/docs/spark-download-shots.cjs target\debug\jalantol.exe <out dir>
 node scripts/docs/spark-share-shots.cjs <release jalantol.exe> <out dir>
 ```
 

@@ -20,6 +20,8 @@ Dengan Jalantol, alurnya jadi begini: **Spark membagikan folder, Windows menjala
 
 Semua output di artikel ini **asli**, hasil menjalankan rilis resmi **Jalantol 0.8.6**. Di bagian akhir saya jelaskan bagaimana screenshot-nya dibuat.
 
+> 🐣 **Baru pertama kali mau download file dari DGX Spark?** Kalau kamu cuma ingin download 1–5 file lewat **browser** (tanpa perlu install Jalantol di laptop) atau mengambil 1 file besar lewat `jalantol get` dari nol, mulai dulu dari panduan pemula: **[Cara Download File dari DGX Spark ke Laptop/PC untuk Pemula (Dari Nol: Browser, `get`, hingga `sync`)](2026-12-26-2145-blog-cara-download-file-dari-dgx-spark-untuk-pemula.md)**. Artikel ini melanjutkan ke skenario sinkronisasi seluruh folder hasil training, delta checkpoint, dan jadwal otomatis.
+
 ---
 
 ## Daftar isi
