@@ -41,7 +41,7 @@ enum Action {
     /// Connect Google Drive or run the owner-only backup dashboard.
     #[cfg(feature = "drive")]
     #[command(subcommand)]
-    Drive(drive::Action),
+    Drive(Box<drive::Action>),
     /// Discover peers by name using the Tailscale CLI.
     Devices,
     /// Store, check or forget the access key for a share on this computer.
@@ -383,8 +383,13 @@ async fn stop_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+#[inline(never)]
+fn parse_cli() -> Action {
+    Cli::parse().action
+}
+
 fn main() -> ExitCode {
-    let Err(e) = run(Cli::parse().action) else {
+    let Err(e) = run(parse_cli()) else {
         if runlog::logging() {
             eprintln!("{}", runlog::finished(0, None));
         }
@@ -423,7 +428,7 @@ fn run(action: Action) -> Result<()> {
     use client::Peer;
     match action {
         #[cfg(feature = "drive")]
-        Action::Drive(action) => drive::run(action),
+        Action::Drive(action) => drive::run(*action),
         Action::Devices => devices::show(),
         Action::Key(action) => key_command(action),
         Action::Schedules => list_schedules(),

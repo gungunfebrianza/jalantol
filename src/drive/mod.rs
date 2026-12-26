@@ -274,7 +274,7 @@ pub enum Action {
     /// Forget the local Google sign-in. Does not delete Drive files.
     Logout,
     /// Start a backup agent and dashboard for one approved source tree.
-    Run(Options),
+    Run(Box<Options>),
 }
 #[derive(Args)]
 pub struct Options {
@@ -1208,7 +1208,7 @@ pub fn run(action: Action) -> Result<()> {
             println!("Local Google sign-in removed. Stop any running agents.");
             return Ok(());
         }
-        Action::Run(opts) => opts,
+        Action::Run(opts) => *opts,
         _ => unreachable!(),
     };
     validate_device(&opts.device)?;
