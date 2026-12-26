@@ -81,7 +81,7 @@ Cara kerjanya:
 ## 2. Yang perlu disiapkan
 
 - **Jalantol 0.8.6** di semua mesin (ikuti panduan [Windows](2026-12-24-1506-blog-cara-install-jalantol-di-windows.md), [Mac](2026-12-25-0751-blog-cara-install-jalantol-di-mac.md), dan [DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md)). **Upgrade semua paired agents secara bersamaan** agar skema katalog dan protokol tetap seragam.
-- **Tailscale aktif di semua mesin** dengan akun yang sama. Di artikel ini kita memakai nama Tailscale `studio-pc`, `macbook`, dan `spark` (atau alamat contoh `100.64.0.10`, `100.64.0.11`, `100.64.0.12`).
+- **Tailscale aktif di semua mesin** dengan akun yang sama. Di artikel ini kita memakai nama Tailscale `studio-pc`, `macbook`, dan `spark` (atau alamat contoh `100.64.0.10`, `100.64.0.11`, `100.64.1.2`).
 - **Akun Google dan OAuth Desktop client JSON yang sama** di setiap mesin, dan setiap mesin sudah login sekali dengan `jalantol drive login`.
 - **Nama `--device` yang unik dan stabil** di tiap mesin: `studio`, `mac`, dan `spark`.
 - **(Disarankan) Kunci backup terenkripsi yang sama** (`JALANTOL_BACKUP_KEY`) di semua mesin kalau kamu ingin deduplikasi dan restore terenkripsi bekerja lintas perangkat. Simpan lewat `jalantol drive keys set backup` (lihat [panduan backup Google Drive](2026-12-24-2047-blog-backup-google-drive-dan-restore-setelah-laptop-hilang.md)).
@@ -362,4 +362,4 @@ Dengan satu dashboard terpadu, kamu tidak lagi menebak-nebak apakah laptop atau 
 
 ---
 
-*Ditulis untuk Jalantol 0.8.6 (dengan fitur monitoring `--max-age` / `--json` dan tray alert yang ditandai 🆕). Semua screenshot diambil dari halaman antarmuka asli Jalantol (`web/drive/setup.html`, `index.html`, `drive.js`, `workspace.js`, `storage.js`) yang dirender lewat `scripts/docs/multi-device-shots.cjs` menggunakan data demo untuk tiga perangkat (`studio`, `mac`, `spark`) tanpa menyentuh akun Google maupun katalog sungguhan. Nama akun `nama@contoh.com`, alamat Tailscale `100.64.0.10`–`100.64.0.12`, sidik jari TLS, dan angka kapasitas di gambar hanya contoh.*
+*Ditulis untuk Jalantol 0.8.6 (dengan fitur monitoring `--max-age` / `--json` dan tray alert yang ditandai 🆕). Semua screenshot diambil dari halaman antarmuka asli Jalantol (`web/drive/setup.html`, `index.html`, `drive.js`, `workspace.js`, `storage.js`) yang dirender lewat `scripts/docs/multi-device-shots.cjs` menggunakan data demo untuk tiga perangkat (`studio`, `mac`, `spark`) tanpa menyentuh akun Google maupun katalog sungguhan. Nama akun `nama@contoh.com`, alamat Tailscale `100.64.0.10`–`100.64.1.2`, sidik jari TLS, dan angka kapasitas di gambar hanya contoh.*

@@ -40,6 +40,8 @@ async function inspect(initial=false) {
     el("device").value=state.config?.device||state.device;
     el("encrypt").checked=!!state.config?.encrypt;
     el("peers").value=(state.config?.peers||[]).join(", ");
+    el("tlsDir").value=state.config?.tls_dir||"";
+    el("individualKeys").checked=!!state.config?.individual_keys;
     for(const k of ["source","restore"])el(k).value=state.config?.[k]||"";
     if(state.config && state.signedIn && !state.port && !state.notice && !location.search) await start();
   }
@@ -64,8 +66,8 @@ el("codeSaved").onclick=()=>{el("code").textContent="";el("vault").hidden=true;}
 async function keyStatus(){
   el("keyStatus").textContent=await invoke("keys_status").catch(e=>String(e));
 }
-for(const [name,id] of [["backup","backupKey"],["recovery","recoveryKey"]])
-  el(name==="backup"?"storeBackup":"storeRecovery").onclick=()=>task("Authenticate to store the key…",async()=>{
+for(const [name,id,btn] of [["backup","backupKey","storeBackup"],["recovery","recoveryKey","storeRecovery"],["pair","pairKey","storePair"]])
+  el(btn).onclick=()=>task("Authenticate to store the key…",async()=>{
     const value=el(id).value;
     let done;
     try{done=await invoke("store_key",{name,value,replace:false});}
@@ -80,6 +82,11 @@ for(const [name,id] of [["backup","backupKey"],["recovery","recoveryKey"]])
     el("message").textContent=done;
     await keyStatus();
   });
+el("chooseTlsDir").onclick=()=>task("",async()=>{
+  const path=await invoke("pick",{client:false,purpose:"tls_dir"});
+  if(path)el("tlsDir").value=path;
+});
+el("clearTlsDir").onclick=()=>{el("tlsDir").value="";};
 // Restoring from a recovery kit on a new computer.
 let kitPath="";
 el("chooseKit").onclick=()=>task("",async()=>{
@@ -159,8 +166,10 @@ for(const k of ["source","restore"]) el(k==="source"?"chooseSource":"chooseResto
   if(path)el(k).value=path;
 });
 async function start(){
+  const tlsDir=el("tlsDir").value.trim();
   const config={device:el("device").value.trim(),source:el("source").value,restore:el("restore").value,
-    encrypt:el("encrypt").checked,peers:el("peers").value.split(",").map(s=>s.trim()).filter(Boolean)};
+    encrypt:el("encrypt").checked,peers:el("peers").value.split(",").map(s=>s.trim()).filter(Boolean),
+    tls_dir:tlsDir||null,individual_keys:el("individualKeys").checked};
   if(!state.signedIn) throw Error("Connect Google Drive first.");
   if(!config.source||!config.restore)throw Error("Choose a source and a separate restore folder.");
   const norm=s=>s.toLowerCase().replaceAll("\\","/").replace(/\/+$/,"");

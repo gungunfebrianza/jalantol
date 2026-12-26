@@ -29,9 +29,12 @@
 <small id="keyStatus">Checking stored keys…</small>
 <label for="backupKey">Backup key</label><div class="path"><input id="backupKey" type="password" autocomplete="off" spellcheck="false" placeholder="64 characters from jalantol drive keygen"><button id="storeBackup">Store</button></div>
 <label for="recoveryKey">Recovery key</label><div class="path"><input id="recoveryKey" type="password" autocomplete="off" spellcheck="false" placeholder="A second, different key for recovery kits"><button id="storeRecovery">Store</button></div>
-<small>Stored keys are sealed in this computer's vault, so backups also run when Jalantol starts at sign-in. Keep copies in your password manager: without the backup key, encrypted backups cannot be opened. Keys set in the environment take precedence.</small>
+<label for="pairKey">Pairing key</label><div class="path"><input id="pairKey" type="password" autocomplete="off" spellcheck="false" placeholder="Shared pairing key for paired agents (optional)"><button id="storePair">Store</button></div>
+<small>Stored keys are sealed in this computer's vault, so backups and paired agents also run when Jalantol starts at sign-in. Keep copies in your password manager: without the backup key, encrypted backups cannot be opened. Keys set in the environment take precedence.</small>
 <label for="peers">Paired agents, separated by commas</label><input id="peers" placeholder="spark=spark:7440, mac=mac:7440">
-<small>Adding agents enables paired requests on Tailscale port 7440. Leave empty for one computer.</small></details>
+<small>Adding agents enables paired requests on Tailscale port 7440. Leave empty for one computer.</small>
+<label for="tlsDir">Mutual TLS identity folder (optional)</label><div class="path"><input id="tlsDir" readonly placeholder="Optional folder created by jalantol drive identity"><button id="chooseTlsDir">Browse</button><button id="clearTlsDir">Clear</button></div>
+<label class="check"><input type="checkbox" id="individualKeys"><span>Require individual per-peer keys (<code>jalantol drive keys set pair --peer NAME</code>)</span></label></details>
 <label class="check"><input type="checkbox" id="startup">Launch Jalantol when I sign in</label>
 <button class="primary" id="start" aria-describedby="missing" disabled>Open dashboard →</button>
 <small id="missing" aria-live="polite"></small>

@@ -44,15 +44,17 @@ fn when(at: i64) -> String {
 /// uploads waiting for review.
 #[cfg(test)]
 pub fn status(dir: &Path, vault: &[u8; 32], device: &str) -> Result<(String, usize)> {
-    status_with(dir, vault, device, None, false)
+    status_with(dir, vault, device, None, None, false)
 }
 
-/// Same as `status`, with optional backup freshness limit (`max_age`) and JSON output.
+/// Same as `status`, with optional backup freshness limit (`max_age`), mTLS
+/// identity directory inspection (`tls_dir`), and JSON output.
 pub fn status_with(
     dir: &Path,
     vault: &[u8; 32],
     device: &str,
     max_age: Option<std::time::Duration>,
+    tls_dir: Option<&Path>,
     json_out: bool,
 ) -> Result<(String, usize)> {
     let db = catalog(dir, vault)?;
@@ -162,12 +164,67 @@ pub fn status_with(
             _ => {}
         }
     }
+    let mut tls_certs: Option<Vec<peer_tls::CertSummary>> = None;
+    let mut tls_error: Option<String> = None;
+    if let Some(path) = tls_dir {
+        match peer_tls::inspect_dir(path) {
+            Ok(certs) => {
+                say!("  Mutual TLS certificates ({}):", certs.len());
+                for c in &certs {
+                    let utc = |ts: i64| {
+                        chrono::DateTime::from_timestamp(ts, 0)
+                            .map(|t| t.format("%Y-%m-%d UTC").to_string())
+                            .unwrap_or_else(|| "unknown".into())
+                    };
+                    let expiry = match c.expires_at {
+                        Some(exp) if c.expired => format!("EXPIRED ({})", utc(exp)),
+                        Some(exp) if c.expiring_soon => {
+                            let days = u64::try_from(exp.saturating_sub(now()))
+                                .unwrap_or(0)
+                                .div_ceil(86400);
+                            format!("expires in {days}d ({})", utc(exp))
+                        }
+                        Some(exp) => format!("valid until {}", utc(exp)),
+                        None => "expiry unknown".into(),
+                    };
+                    say!(
+                        "    {}: SHA-256 {} · {expiry}",
+                        c.name,
+                        &c.fingerprint[..12.min(c.fingerprint.len())]
+                    );
+                }
+                tls_certs = Some(certs);
+            }
+            Err(e) => {
+                say!("  Mutual TLS directory check failed: {e}");
+                tls_error = Some(e.to_string());
+            }
+        }
+    }
     let mut todo = vec![];
     if stale {
         todo.push(
             "last backup is older than the --max-age limit: check schedules and Google sign-in"
                 .into(),
         );
+    }
+    if let Some(err) = &tls_error {
+        todo.push(format!("check --tls-dir certificates: {err}"));
+    }
+    if let Some(certs) = &tls_certs {
+        for c in certs {
+            if c.expired {
+                todo.push(format!(
+                    "mTLS certificate '{}' has expired: rotate with `jalantol drive identity` and place it at peers/{}.next.pem",
+                    c.name, c.name
+                ));
+            } else if c.expiring_soon {
+                todo.push(format!(
+                    "mTLS certificate '{}' expires within 30 days: rotate with `jalantol drive identity` and place it at peers/{}.next.pem",
+                    c.name, c.name
+                ));
+            }
+        }
     }
     if !health.is_empty() {
         todo.push(
@@ -210,6 +267,8 @@ pub fn status_with(
                 .iter()
                 .map(|(source, dest, error)| json!({"source": source, "dest": dest, "error": error}))
                 .collect::<Vec<_>>(),
+            "tls_certs": tls_certs,
+            "tls_error": tls_error,
             "todo": todo,
             "needs_attention": todo_count > 0,
         });

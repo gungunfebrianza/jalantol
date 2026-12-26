@@ -290,14 +290,18 @@ function road() {
               : ["parked", "Ready for backup"];
   $("road").className = "hero " + state + (hour < 6 || hour >= 18 ? " night" : "");
   $("roadState").textContent = label;
-  const warnings = devices.filter(
-    (d) =>
-      d.offline ||
-      d.info.invalid ||
-      d.info.health ||
-      d.info.held?.length ||
-      (d.info.latest && Date.now() / 1000 - d.info.latest > 604800),
-  ).length;
+  const certWarnings = (overview.tls_certs || []).filter((c) => c.expired || c.expiring_soon).length;
+  const warnings =
+    devices.filter(
+      (d) =>
+        d.offline ||
+        d.info.invalid ||
+        d.info.health ||
+        d.info.held?.length ||
+        (d.info.latest && Date.now() / 1000 - d.info.latest > 604800),
+    ).length +
+    certWarnings +
+    (overview.peer_status ? 1 : 0);
   $("bell").textContent = "Alerts" + (warnings ? " · " + warnings : "");
   $("budgetNote").textContent +=
     " " +
@@ -414,7 +418,38 @@ function workspace(list) {
       (prefs().monthly?"":'<small>A monthly test restore keeps this proof fresh without you remembering.</small><div class="tools">'+button("monthly","Turn on monthly test restore")+"</div>")+
       (prefs().autokit?"":'<small>Keep a recovery kit on Drive: exported after new snapshots, at most hourly, and encrypted with the recovery key. A new computer gets it with jalantol drive fetch-kit.</small><div class="tools">'+button("autokit","Keep a recovery kit on Drive")+"</div>")+"</section>");
   }
-  if(tab==="Devices")parts.push(entry("Peer authentication",overview.tls?"Mutual TLS / certificate SHA-256 "+overview.tls:"Pairing keys / mutual TLS not configured"));
+  if (tab === "Devices") {
+    const certs = overview.tls_certs || [];
+    const certWarn = certs.some((c) => c.expired || c.expiring_soon);
+    const certDetail = certs.length
+      ? certs
+          .map((c) => {
+            const fp = (c.fingerprint || "").slice(0, 12);
+            const exp = c.expired
+              ? "EXPIRED"
+              : c.expiring_soon
+                ? "expires " + date(c.expires_at)
+                : "";
+            return c.name + " " + fp + (exp ? " (" + exp + ")" : "");
+          })
+          .join(" · ")
+      : "";
+    const peerParts = [
+      overview.tls
+        ? "Mutual TLS / certificate SHA-256 " + overview.tls
+        : "Pairing keys / mutual TLS not configured",
+      certDetail ? "Trusted certs: " + certDetail : "",
+      overview.peer_status || "",
+    ].filter(Boolean);
+    parts.push(
+      entry(
+        "Peer authentication",
+        peerParts.join(" · "),
+        "",
+        certWarn || overview.peer_status ? "warn" : "",
+      ),
+    );
+  }
   if (["Overview", "Devices", "Recovery"].includes(tab)) {
     devices.forEach((d, i) => {
       const z = d.info || {},

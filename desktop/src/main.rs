@@ -87,6 +87,58 @@ struct Config {
     peers: Vec<String>,
     #[serde(default)]
     encrypt: bool,
+    #[serde(default)]
+    tls_dir: Option<PathBuf>,
+    #[serde(default)]
+    individual_keys: bool,
+}
+fn valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+fn validate_peer(peer: &str, own_device: &str) -> Result<String> {
+    if peer.is_empty()
+        || peer.len() > 320
+        || peer.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Enter a device and address for each peer, such as spark=spark:7440.".into());
+    }
+    let Some((name, addr)) = peer.split_once('=') else {
+        return Err("Enter a device and address for each peer, such as spark=spark:7440.".into());
+    };
+    if addr.contains('=') || !valid_device_name(name) {
+        return Err(format!(
+            "Invalid peer name in '{peer}'. Use letters, digits, underscores or dashes (not starting with '-')."
+        ));
+    }
+    if name == own_device {
+        return Err(format!(
+            "Peer '{name}' cannot have the same name as this device."
+        ));
+    }
+    let Some((host, port_str)) = addr.rsplit_once(':') else {
+        return Err(format!(
+            "Include a host and port for peer '{name}', such as {name}=100.64.0.10:7440."
+        ));
+    };
+    let port: u16 = port_str.parse().map_err(|_| {
+        format!("Peer '{name}' has an invalid port '{port_str}'. Use a port between 1 and 65535.")
+    })?;
+    if port == 0 {
+        return Err(format!(
+            "Peer '{name}' has an invalid port '0'. Use a port between 1 and 65535."
+        ));
+    }
+    if host.is_empty() || host.starts_with('-') || host.contains(['/', '\\', '?', '#', '@']) {
+        return Err(format!(
+            "Peer '{name}' has an invalid host '{host}'. Use a hostname or Tailscale IP."
+        ));
+    }
+    Ok(name.to_owned())
 }
 impl Config {
     fn check(&self) -> Result<()> {
@@ -103,28 +155,41 @@ impl Config {
         {
             return Err("Use separate folders and avoid sharing an entire drive.".into());
         }
-        if self.device.is_empty()
-            || self.device.len() > 32
-            || !self
-                .device
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        {
+        if !valid_device_name(&self.device) {
             return Err(
-                "Use a short device name with letters, digits, underscores or dashes.".into(),
+                "Use a short device name with letters, digits, underscores or dashes (not starting with '-').".into(),
             );
         }
-        if self.peers.len() > 32
-            || self.peers.iter().any(|peer| {
-                peer.len() > 320
-                    || peer.contains(char::is_whitespace)
-                    || !peer.contains('=')
-                    || !peer.contains(':')
-            })
-        {
-            return Err(
-                "Enter a device and address for each peer, such as spark=spark:7440.".into(),
-            );
+        if self.peers.len() > 32 {
+            return Err("Configure at most 32 paired agents.".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for peer in &self.peers {
+            let name = validate_peer(peer, &self.device)?;
+            if !seen.insert(name.clone()) {
+                return Err(format!("Duplicate peer name '{name}'."));
+            }
+        }
+        if let Some(tls_dir) = &self.tls_dir {
+            if !tls_dir.is_absolute() || !tls_dir.is_dir() {
+                return Err("Choose an existing mutual TLS identity folder.".into());
+            }
+            let tls = tls_dir.canonicalize().map_err(error)?;
+            if tls.starts_with(&source)
+                || source.starts_with(&tls)
+                || tls.starts_with(&restore)
+                || restore.starts_with(&tls)
+            {
+                return Err(
+                    "Keep the mutual TLS identity folder outside backup and restore folders."
+                        .into(),
+                );
+            }
+            if !tls.join("public.pem").is_file() || !tls.join("key.pem").is_file() {
+                return Err(
+                    "The mutual TLS folder must contain public.pem and key.pem (created with `jalantol drive identity`).".into(),
+                );
+            }
         }
         Ok(())
     }
@@ -980,6 +1045,12 @@ fn start(config: &Config, log: &Log) -> Result<Running> {
     if config.encrypt {
         cmd.arg("--encrypt");
     }
+    if let Some(tls_dir) = &config.tls_dir {
+        cmd.arg("--tls-dir").arg(tls_dir);
+    }
+    if config.individual_keys {
+        cmd.arg("--individual-keys");
+    }
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1233,6 +1304,7 @@ async fn pick(app: tauri::AppHandle, client: bool, purpose: Option<String>) -> O
         Some("restore") => Some("Choose where restored files go"),
         Some("kit") => Some("Choose a recovery kit (.jtkit)"),
         Some("kit_out") => Some("Choose where the recovered files go"),
+        Some("tls_dir") => Some("Choose your mutual TLS identity folder"),
         _ if client => Some("Choose your Desktop OAuth client JSON"),
         _ => None,
     } {
@@ -1315,6 +1387,7 @@ fn key_name(name: &str) -> Result<&'static str> {
     match name {
         "backup" => Ok("backup"),
         "recovery" => Ok("recovery"),
+        "pair" => Ok("pair"),
         _ => Err("Unknown key".into()),
     }
 }
@@ -1337,15 +1410,30 @@ async fn keys_status(state: tauri::State<'_, Shared>) -> Result<String> {
     }
     Ok(o.out.trim().to_owned())
 }
-/// Seals a backup or recovery key in this computer's vault, after local sign-in.
+/// Seals a backup, recovery or pairing key in this computer's vault, after local sign-in.
 #[tauri::command]
 async fn store_key(
     state: tauri::State<'_, Shared>,
     name: String,
     value: String,
     replace: bool,
+    peer: Option<String>,
 ) -> Result<String> {
     let name = key_name(&name)?;
+    let peer = match peer.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        Some(p) => {
+            if name != "pair" {
+                return Err("A peer name can only be given for a pairing key.".into());
+            }
+            if !valid_device_name(&p) {
+                return Err(
+                    "Use a short peer name with letters, digits, underscores or dashes (not starting with '-').".into(),
+                );
+            }
+            Some(p)
+        }
+        None => None,
+    };
     let clean: String = value
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
@@ -1357,6 +1445,9 @@ async fn store_key(
     let busy = claim(&shared, "key storage", false)?;
     let mut cmd = agent()?;
     cmd.args(["keys", "set", name]);
+    if let Some(p) = &peer {
+        cmd.args(["--peer", p]);
+    }
     if replace {
         cmd.arg("--replace");
     }
@@ -2827,6 +2918,8 @@ mod tests {
             device: "windows".into(),
             encrypt: false,
             peers: vec![],
+            tls_dir: None,
+            individual_keys: false,
         };
         assert!(cfg.check().is_err());
         cfg.restore = base.join("icons");
@@ -3248,5 +3341,85 @@ mod tests {
     fn hidden_runner_only_allows_sync() {
         assert_eq!(run_hidden_agent(&[]), 2);
         assert_eq!(run_hidden_agent(&["serve".into()]), 2);
+    }
+
+    #[test]
+    fn validates_peers_strictly() {
+        assert_eq!(
+            validate_peer("spark=100.64.0.10:7440", "office").unwrap(),
+            "spark"
+        );
+        assert_eq!(
+            validate_peer("mac_pro=[fd7a::1]:7440", "office").unwrap(),
+            "mac_pro"
+        );
+        for bad in [
+            "-evil=100.64.0.10:7440",
+            "=100.64.0.10:7440",
+            "office=100.64.0.10:7440",
+            "mac=100.64.0.10:abc",
+            "mac=100.64.0.10:0",
+            "mac=100.64.0.10:99999",
+            "mac=-host:7440",
+            "mac=http://host:7440",
+            "mac=host:7440=extra",
+            "mac=host",
+        ] {
+            assert!(
+                validate_peer(bad, "office").is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_check_rejects_duplicate_peers_and_bad_tls_dir() {
+        let root = std::env::temp_dir().join(format!("jalantol-cfg-{}", std::process::id()));
+        let src = root.join("src");
+        let res = root.join("restore");
+        let tls = root.join("tls");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::create_dir_all(&tls).unwrap();
+
+        let mut cfg = Config {
+            source: src.clone(),
+            restore: res.clone(),
+            device: "office".into(),
+            peers: vec![
+                "spark=100.64.0.10:7440".into(),
+                "spark=100.64.0.11:7440".into(),
+            ],
+            encrypt: false,
+            tls_dir: None,
+            individual_keys: false,
+        };
+        assert!(cfg.check().unwrap_err().contains("Duplicate peer"));
+
+        cfg.peers = vec!["spark=100.64.0.10:7440".into()];
+        assert!(cfg.check().is_ok());
+
+        // TLS dir without public.pem/key.pem is rejected.
+        cfg.tls_dir = Some(tls.clone());
+        assert!(cfg.check().unwrap_err().contains("public.pem"));
+
+        std::fs::write(tls.join("public.pem"), "cert").unwrap();
+        std::fs::write(tls.join("key.pem"), "key").unwrap();
+        assert!(cfg.check().is_ok());
+
+        // TLS dir inside source is rejected.
+        let bad_tls = src.join("tls");
+        std::fs::create_dir_all(&bad_tls).unwrap();
+        std::fs::write(bad_tls.join("public.pem"), "cert").unwrap();
+        std::fs::write(bad_tls.join("key.pem"), "key").unwrap();
+        cfg.tls_dir = Some(bad_tls);
+        assert!(
+            cfg.check()
+                .unwrap_err()
+                .contains("outside backup and restore")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

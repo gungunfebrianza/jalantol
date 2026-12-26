@@ -1428,6 +1428,21 @@ fn keys_are_sealed_with_the_vault() -> Result<()> {
     assert!(auth::forget_key(base, env)?);
     assert!(!auth::forget_key(base, env)?);
     assert!(auth::stored_key(base, env, &[8; 32])?.is_none());
+    // Shared and per-peer pairing keys are sealed in the vault too.
+    auth::store_key(base, &[8; 32], "JALANTOL_PAIR_KEY", &[3; 32])?;
+    auth::store_key(base, &[8; 32], "JALANTOL_PAIR_KEY_spark", &[4; 32])?;
+    assert_eq!(
+        *auth::stored_key(base, "JALANTOL_PAIR_KEY", &[8; 32])?.unwrap(),
+        [3; 32]
+    );
+    assert_eq!(
+        *auth::stored_key(base, "JALANTOL_PAIR_KEY_spark", &[8; 32])?.unwrap(),
+        [4; 32]
+    );
+    assert_eq!(auth::list_stored_peer_keys(base), vec!["spark".to_owned()]);
+    assert!(auth::store_key(base, &[8; 32], "JALANTOL_PAIR_KEY_-bad", &[4; 32]).is_err());
+    assert!(auth::forget_key(base, "JALANTOL_PAIR_KEY_spark")?);
+    assert!(auth::list_stored_peer_keys(base).is_empty());
     Ok(())
 }
 
@@ -1935,7 +1950,7 @@ fn mutual_tls_authenticates_pinned_devices_and_enforces_grants() -> Result<()> {
     let a = h.dir.join("identity");
     let b = s.dir.join("identity");
     for path in [&a, &b] {
-        peer_tls::generate(path, "127.0.0.1".parse()?)?;
+        peer_tls::generate(path, "127.0.0.1".parse()?, None)?;
     }
     fs::copy(a.join("public.pem"), b.join("peers/coordinator.pem"))?;
     fs::copy(b.join("public.pem"), a.join("peers/studio.pem"))?;
@@ -2923,7 +2938,7 @@ fn status_and_holds_work_from_the_command_line() -> Result<()> {
     while h.work()? {}
     let (text, todo) = status::status(&h.dir, &vault, "studio")?;
     assert_eq!(todo, 0, "{text}");
-    let (json_text, todo) = status::status_with(&h.dir, &vault, "studio", None, true)?;
+    let (json_text, todo) = status::status_with(&h.dir, &vault, "studio", None, None, true)?;
     assert_eq!(todo, 0, "{json_text}");
     let parsed: Value = serde_json::from_str(&json_text)?;
     assert_eq!(parsed["device"], "studio");
@@ -2936,6 +2951,7 @@ fn status_and_holds_work_from_the_command_line() -> Result<()> {
         &vault,
         "studio",
         Some(std::time::Duration::from_secs(3600)),
+        None,
         true,
     )?;
     assert_eq!(stale_todo, 1, "{stale_json}");
@@ -2947,11 +2963,91 @@ fn status_and_holds_work_from_the_command_line() -> Result<()> {
         &vault,
         "studio",
         Some(std::time::Duration::from_secs(u64::MAX)),
+        None,
         false,
     )?;
     assert_eq!(huge_todo, 0);
     let holds_json = status::holds_command_with(&h.dir, &vault, "studio", None, "", true)?;
     assert_eq!(holds_json, "[]");
+    Ok(())
+}
+
+#[test]
+fn peer_tls_restricts_key_and_flags_expiring_certs() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let vault = *h.vault;
+    let tls_dir = h.dir.join("identity");
+    let peer_dir = h.dir.join("peer-id");
+    // Short-lived 15-day cert triggers the < 30 day warning.
+    peer_tls::generate(&tls_dir, "127.0.0.1".parse()?, Some(15))?;
+    peer_tls::generate(&peer_dir, "127.0.0.1".parse()?, None)?;
+    fs::copy(peer_dir.join("public.pem"), tls_dir.join("peers/spark.pem"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(tls_dir.join("key.pem"))?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "key.pem must be owner-only (0600)");
+    }
+    let certs = peer_tls::inspect_dir(&tls_dir)?;
+    assert_eq!(certs.len(), 2);
+    assert_eq!(certs[0].name, "local");
+    assert!(certs[0].expiring_soon);
+    assert!(!certs[0].expired);
+    assert_eq!(certs[1].name, "spark");
+    assert!(!certs[1].expiring_soon);
+
+    let (json_text, todo) =
+        status::status_with(&h.dir, &vault, "studio", None, Some(&tls_dir), true)?;
+    assert!(todo >= 1, "{json_text}");
+    let v: Value = serde_json::from_str(&json_text)?;
+    assert_eq!(v["needs_attention"], true);
+    assert_eq!(v["tls_certs"].as_array().unwrap().len(), 2);
+    assert_eq!(v["tls_certs"][0]["expiring_soon"], true);
+    Ok(())
+}
+
+#[test]
+fn retention_cli_previews_and_applies_pruning() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let vault = *h.vault;
+    let p = Prefs {
+        keep_daily: 1,
+        keep_weekly: 1,
+        keep_monthly: 1,
+        keep_versions: 1,
+        ..Default::default()
+    };
+    h.set("prefs", &serde_json::to_string(&p)?)?;
+    // Create three snapshots on distinct months so retention keeps 1 and prunes 2.
+    for (i, ts) in [1_700_000_000i64, 1_705_000_000, 1_710_000_000]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(h.root.join("doc.txt"), format!("version-{i}"))?;
+        h.scan("", "Archive", "once", true, "")?;
+        while h.work()? {}
+        let snap: i64 = h
+            .db()
+            .query_row("SELECT max(id) FROM snapshots", [], |r| r.get(0))?;
+        h.db()
+            .execute("UPDATE snapshots SET at=? WHERE id=?", params![ts, snap])?;
+    }
+    let preview = reliability::retention_cli(&h.dir, &vault, "studio", false, false, None, true)?;
+    let pv: Value = serde_json::from_str(&preview)?;
+    assert_eq!(pv["applied"], false);
+    assert_eq!(pv["snapshots"].as_array().unwrap().len(), 2);
+    assert_eq!(pv["versions"].as_array().unwrap().len(), 2);
+
+    let applied = reliability::retention_cli(&h.dir, &vault, "studio", true, false, None, true)?;
+    let av: Value = serde_json::from_str(&applied)?;
+    assert_eq!(av["applied"], true);
+    assert_eq!(av["snapshots"].as_array().unwrap().len(), 2);
+    assert_eq!(av["versions"].as_array().unwrap().len(), 2);
+
+    let after = reliability::retention_cli(&h.dir, &vault, "studio", false, false, None, true)?;
+    let after_v: Value = serde_json::from_str(&after)?;
+    assert_eq!(after_v["snapshots"].as_array().unwrap().len(), 0);
+    assert_eq!(after_v["versions"].as_array().unwrap().len(), 0);
     Ok(())
 }
 

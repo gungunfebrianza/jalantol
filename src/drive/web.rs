@@ -429,8 +429,9 @@ impl Hub {
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 let sent = self.usage()?;
                 let accounting = self.accounting()?;
+                let peer_status = self.runtime.peer_status.lock().unwrap().clone();
                 Ok(
-                    json!({"grants":grants,"tls":self.runtime.tls.as_ref().map(|t|&t.fingerprint),"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth,"prefs_rev":self.prefs_rev()?}),
+                    json!({"grants":grants,"tls":self.runtime.tls.as_ref().map(|t|&t.fingerprint),"tls_certs":self.runtime.tls.as_ref().map(|t|&t.certs),"peer_status":peer_status,"accounting":accounting,"devices":names,"prefs":prefs,"spent":sent,"drive":*self.account.lock().unwrap(),"growth":growth,"prefs_rev":self.prefs_rev()?}),
                 )
             }
             _ => {

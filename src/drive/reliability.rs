@@ -559,7 +559,7 @@ fn keep_bucket(set: &mut BTreeSet<String>, key: String, limit: usize) -> bool {
 }
 impl Hub {
     // Keep one newest snapshot in each daily, weekly and monthly bucket per watched tree.
-    fn retention_plan(db: &Connection, p: &Prefs) -> Result<Value> {
+    pub(super) fn retention_plan(db: &Connection, p: &Prefs) -> Result<Value> {
         let mut snapshots = Vec::new();
         let mut versions = Vec::new();
         let mut last = None;
@@ -783,4 +783,150 @@ impl Hub {
         });
         Ok(json!({"token":token,"plan":plan}))
     }
+}
+
+/// Preview or apply history pruning (and optional Drive Trash cleanup of retired
+/// objects older than 24h) directly on a device catalog, for headless satellites.
+pub(super) fn retention_cli(
+    dir: &std::path::Path,
+    vault: &[u8; 32],
+    device: &str,
+    apply: bool,
+    trash: bool,
+    google: Option<&google::Google>,
+    json_out: bool,
+) -> Result<String> {
+    ensure!(dir.join("catalog.jtdb").is_file(), "unknown device");
+    let _lock = if apply {
+        let lock = fs::File::create(dir.join("agent.lock"))?;
+        lock.try_lock()
+            .context("stop the running Drive agent before applying retention from the CLI")?;
+        Some(lock)
+    } else {
+        None
+    };
+    let mut db = if apply {
+        let conn = catalog::open(dir, vault)?;
+        catalog::integrity(&conn, true)?;
+        conn
+    } else {
+        catalog::Readers::new(dir, vault).exporter()?
+    };
+    let prefs: Prefs = db
+        .query_row("SELECT v FROM meta WHERE k='prefs'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let plan = Hub::retention_plan(&db, &prefs)?;
+    let snap_count = plan["snapshots"].as_array().map_or(0, Vec::len);
+    let ver_count = plan["versions"].as_array().map_or(0, Vec::len);
+    let ver_bytes: u64 = plan["versions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["size"].as_u64())
+        .sum();
+    if apply && (snap_count > 0 || ver_count > 0) {
+        let tx = db.transaction()?;
+        Hub::prune(&tx, &plan)?;
+        tx.execute(
+            "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+            params![
+                now(),
+                "retention",
+                format!("Pruned {snap_count} snapshots and {ver_count} versions from CLI")
+            ],
+        )?;
+        tx.commit()?;
+    }
+    let retired_rows = db
+        .prepare(
+            "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
+             AND NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(data,'$.remote')=r.remote)
+             ORDER BY at,remote LIMIT 100",
+        )?
+        .query_map([now() - 86400], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut trash_objects = Vec::new();
+    let mut trashed = 0usize;
+    if trash {
+        let google = google.context("Google sign-in required for --trash")?;
+        let tag: Option<String> = db
+            .query_row("SELECT v FROM meta WHERE k='catalog_tag'", [], |r| r.get(0))
+            .optional()?;
+        if let Some(tag) = tag {
+            for data in &retired_rows {
+                let j: Job = serde_json::from_str(data)?;
+                let Some(m) = google.meta(&j.remote)? else {
+                    continue;
+                };
+                if m["appProperties"]["catalog"] != tag || !j.same(&m) {
+                    continue;
+                }
+                let entry = json!({
+                    "path": j.path,
+                    "dest": j.dest,
+                    "remote": j.remote,
+                    "size": j.total(),
+                    "checksum": j.checksum,
+                });
+                if apply {
+                    google.move_to_trash(&j.remote)?;
+                    db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
+                    db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
+                    db.execute(
+                        "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+                        params![
+                            now(),
+                            "Drive Trash",
+                            format!("Moved reviewed object {} to Trash from CLI", j.remote)
+                        ],
+                    )?;
+                    trashed += 1;
+                }
+                trash_objects.push(entry);
+            }
+        }
+    }
+    if json_out {
+        return Ok(serde_json::to_string(&json!({
+            "device": device,
+            "applied": apply,
+            "snapshots": plan["snapshots"],
+            "versions": plan["versions"],
+            "version_bytes": ver_bytes,
+            "retired_eligible": retired_rows.len(),
+            "trash_objects": trash_objects,
+            "trashed": trashed,
+        }))?);
+    }
+    let mut lines = vec![format!(
+        "{device} ({})",
+        if apply { "applied" } else { "dry run" }
+    )];
+    lines.push(format!(
+        "  History: {snap_count} expired snapshot(s), {ver_count} old version(s) ({ver_bytes} bytes)"
+    ));
+    lines.push(format!(
+        "  Retired objects older than 24h (Drive Trash eligible): {}",
+        retired_rows.len()
+    ));
+    if trash {
+        lines.push(format!(
+            "  Drive Trash: {} verified object(s){}",
+            trash_objects.len(),
+            if apply {
+                format!(" ({trashed} moved to Trash)")
+            } else {
+                " (re-run with --trash --apply to move to Drive Trash)".into()
+            }
+        ));
+    } else if !apply && (snap_count > 0 || ver_count > 0) {
+        lines.push(format!(
+            "  Re-run with `jalantol drive retention --device {device} --apply` to prune history."
+        ));
+    }
+    Ok(lines.join("\n"))
 }

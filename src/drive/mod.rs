@@ -42,6 +42,10 @@ pub enum KeyAction {
     Set {
         #[arg(value_enum)]
         key: KeyName,
+        /// With `pair`: store an individual pairing key for this peer device
+        /// (equivalent to JALANTOL_PAIR_KEY_<peer>).
+        #[arg(long)]
+        peer: Option<String>,
         /// Replace a different stored backup key. Backups made with the old
         /// key then need that key in JALANTOL_BACKUP_KEY to restore.
         #[arg(long)]
@@ -51,27 +55,33 @@ pub enum KeyAction {
     Forget {
         #[arg(value_enum)]
         key: KeyName,
+        /// With `pair`: remove an individual pairing key for this peer device.
+        #[arg(long)]
+        peer: Option<String>,
     },
     /// Show which keys this computer has and where they come from (no secrets).
     Status,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum KeyName {
     Backup,
     Recovery,
+    Pair,
 }
 impl KeyName {
     fn env(self) -> &'static str {
         match self {
             KeyName::Backup => "JALANTOL_BACKUP_KEY",
             KeyName::Recovery => "JALANTOL_RECOVERY_KEY",
+            KeyName::Pair => "JALANTOL_PAIR_KEY",
         }
     }
     fn label(self) -> &'static str {
         match self {
             KeyName::Backup => "Backup key",
             KeyName::Recovery => "Recovery key",
+            KeyName::Pair => "Pairing key",
         }
     }
 }
@@ -90,6 +100,9 @@ pub enum Action {
         directory: PathBuf,
         #[arg(long)]
         ip: std::net::IpAddr,
+        /// Optional certificate lifetime in days (1–3650). Omit for a long-lived self-signed peer cert.
+        #[arg(long)]
+        valid_days: Option<u32>,
     },
     /// Report companion compatibility and saved login availability (no secrets).
     Companion,
@@ -207,7 +220,25 @@ pub enum Action {
         /// Flag the device as needing attention if the newest backup is older than DURATION (e.g. 48h, 7d).
         #[arg(long, value_name = "DURATION", value_parser = crate::runlog::duration)]
         max_age: Option<std::time::Duration>,
+        /// Check local and peer mTLS certificate expiry in this identity directory
+        /// (defaults to JALANTOL_TLS_DIR when set).
+        #[arg(long)]
+        tls_dir: Option<PathBuf>,
         /// Print as JSON (for monitors and scripts).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview or apply history pruning on a device catalog (for headless satellites).
+    Retention {
+        #[arg(long)]
+        device: String,
+        /// Apply the retention plan (default is dry-run preview). Stop the agent first.
+        #[arg(long)]
+        apply: bool,
+        /// Also inspect (or with --apply, move) retired objects older than 24h to Google Drive Trash.
+        #[arg(long)]
+        trash: bool,
+        /// Print as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -338,16 +369,30 @@ fn needed(base: &std::path::Path, env: &str) -> Result<zeroize::Zeroizing<[u8; 3
         .with_context(|| format!("set {env} or run jalantol drive keys set {short}"))
 }
 
-/// `drive keys`: keep the backup and recovery keys sealed on this computer.
+/// Resolves the vault/env name and display label for a `drive keys` target.
+fn resolve_key_target(key: KeyName, peer: Option<&str>) -> Result<(String, String)> {
+    match peer {
+        Some(p) => {
+            ensure!(
+                key == KeyName::Pair,
+                "--peer can only be used with `pair` keys"
+            );
+            validate_device(p)?;
+            ensure!(!p.starts_with('-'), "peer name must not start with '-'");
+            Ok((
+                format!("JALANTOL_PAIR_KEY_{p}"),
+                format!("Pairing key for {p}"),
+            ))
+        }
+        None => Ok((key.env().to_owned(), key.label().to_owned())),
+    }
+}
+
+/// `drive keys`: keep backup, recovery and pairing keys sealed on this computer.
 fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
     match action {
         KeyAction::Status => {
-            for (env, _) in auth::STORED_KEYS {
-                let name = if env == "JALANTOL_BACKUP_KEY" {
-                    "Backup key"
-                } else {
-                    "Recovery key"
-                };
+            let show_one = |env: &str, name: &str| -> Result<()> {
                 let from = if auth::env_key(env)?.is_some() {
                     format!("from {env} (overrides any stored copy)")
                 } else if auth::key_stored(base, env)? {
@@ -362,6 +407,16 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
                     .map(|k| format!(" · fingerprint {}", &transfer::fingerprint(&k)[..12]))
                     .unwrap_or_default();
                 println!("{name}: {from}{print}");
+                Ok(())
+            };
+            for (env, _) in auth::STORED_KEYS {
+                let name = match env {
+                    "JALANTOL_BACKUP_KEY" => "Backup key",
+                    "JALANTOL_RECOVERY_KEY" => "Recovery key",
+                    "JALANTOL_PAIR_KEY" => "Pairing key",
+                    _ => env,
+                };
+                show_one(env, name)?;
                 if env == "JALANTOL_BACKUP_KEY" {
                     let current = auth::key_or_stored(base, env, || auth::vault(false))
                         .ok()
@@ -379,24 +434,35 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
                     }
                 }
             }
-            Ok(())
-        }
-        KeyAction::Forget { key } => {
-            security::verify_user(&format!("remove the stored {}", key.label().to_lowercase()))?;
-            if auth::forget_key(base, key.env())? {
-                println!("{} removed from this computer.", key.label());
-            } else {
-                println!("No stored {}.", key.label().to_lowercase());
+            let mut peers: std::collections::BTreeSet<String> =
+                auth::list_stored_peer_keys(base).into_iter().collect();
+            peers.extend(auth::env_peer_keys());
+            for peer in peers {
+                show_one(
+                    &format!("JALANTOL_PAIR_KEY_{peer}"),
+                    &format!("Pairing key ({peer})"),
+                )?;
             }
             Ok(())
         }
-        KeyAction::Set { key, replace } => {
-            let new = auth::read_key(key.label(), key.env())?;
-            security::verify_user(&format!("store a {}", key.label().to_lowercase()))?;
+        KeyAction::Forget { key, peer } => {
+            let (env, label) = resolve_key_target(key, peer.as_deref())?;
+            security::verify_user(&format!("remove the stored {}", label.to_lowercase()))?;
+            if auth::forget_key(base, &env)? {
+                println!("{label} removed from this computer.");
+            } else {
+                println!("No stored {}.", label.to_lowercase());
+            }
+            Ok(())
+        }
+        KeyAction::Set { key, peer, replace } => {
+            let (env, label) = resolve_key_target(key, peer.as_deref())?;
+            let new = auth::read_key(&label, &env)?;
+            security::verify_user(&format!("store a {}", label.to_lowercase()))?;
             let vault = auth::vault(true)?;
-            if let Some(old) = auth::stored_key(base, key.env(), &vault).ok().flatten() {
+            if let Some(old) = auth::stored_key(base, &env, &vault).ok().flatten() {
                 ensure!(
-                    *old == *new || replace || matches!(key, KeyName::Recovery),
+                    *old == *new || replace || !matches!(key, KeyName::Backup),
                     "a different backup key is already stored. Backups made with it need it to restore. Add --replace to store the new key anyway"
                 );
             }
@@ -416,10 +482,9 @@ fn keys(base: &std::path::Path, action: KeyAction) -> Result<()> {
                     &print[..12]
                 );
             }
-            auth::store_key(base, &vault, key.env(), &new)?;
+            auth::store_key(base, &vault, &env, &new)?;
             println!(
-                "{} stored on this computer (fingerprint {}). Keep a copy in your password manager too.",
-                key.label(),
+                "{label} stored on this computer (fingerprint {}). Keep a copy in your password manager too.",
                 &transfer::fingerprint(&new)[..12]
             );
             Ok(())
@@ -584,6 +649,7 @@ struct Runtime {
     frame_lock: Mutex<()>,
     auth_prompt: Mutex<()>,
     tls: Option<peer_tls::Identity>,
+    peer_status: Mutex<Option<String>>,
     grants: Option<String>,
     readers: (Mutex<usize>, std::sync::Condvar),
     read_only: bool,
@@ -835,8 +901,13 @@ pub fn run(action: Action) -> Result<()> {
         println!("{}", hex::encode(auth::random::<32>()?));
         return Ok(());
     }
-    if let Action::Identity { directory, ip } = &action {
-        return peer_tls::generate(directory, *ip);
+    if let Action::Identity {
+        directory,
+        ip,
+        valid_days,
+    } = &action
+    {
+        return peer_tls::generate(directory, *ip, *valid_days);
     }
     match &action {
         Action::Select {
@@ -1032,12 +1103,21 @@ pub fn run(action: Action) -> Result<()> {
             device,
             check,
             max_age,
+            tls_dir,
             json,
         } => {
             validate_device(&device)?;
             let vault = auth::vault(false)?;
-            let (text, todo) =
-                status::status_with(&base.join(&device), &vault, &device, max_age, json)?;
+            let tls_dir =
+                tls_dir.or_else(|| std::env::var_os("JALANTOL_TLS_DIR").map(PathBuf::from));
+            let (text, todo) = status::status_with(
+                &base.join(&device),
+                &vault,
+                &device,
+                max_age,
+                tls_dir.as_deref(),
+                json,
+            )?;
             println!("{text}");
             if check && todo > 0 {
                 return Err(crate::runlog::NeedsAttention(format!(
@@ -1050,6 +1130,33 @@ pub fn run(action: Action) -> Result<()> {
                 ))
                 .into());
             }
+            return Ok(());
+        }
+        Action::Retention {
+            device,
+            apply,
+            trash,
+            json,
+        } => {
+            validate_device(&device)?;
+            let (google, vault) = if trash {
+                let (g, v) = signed_in(&base)?;
+                (Some(g), v)
+            } else {
+                (None, auth::vault(false)?)
+            };
+            println!(
+                "{}",
+                reliability::retention_cli(
+                    &base.join(&device),
+                    &vault,
+                    &device,
+                    apply,
+                    trash,
+                    google.as_ref(),
+                    json,
+                )?
+            );
             return Ok(());
         }
         Action::Holds {
@@ -1162,12 +1269,17 @@ pub fn run(action: Action) -> Result<()> {
         ..Default::default()
     };
     for name in peers.keys() {
-        if let Some(k) = auth::env_key(&format!("JALANTOL_PAIR_KEY_{name}"))? {
+        if let Some(k) = auth::key_or_stored(&base, &format!("JALANTOL_PAIR_KEY_{name}"), || {
+            Ok(vault.clone())
+        })? {
             runtime
                 .keys
                 .insert(name.clone(), zeroize::Zeroizing::new(hex::encode(*k)));
         } else {
-            ensure!(!opts.individual_keys, "missing individual key for {name}");
+            ensure!(
+                !opts.individual_keys,
+                "missing individual key for {name} (set JALANTOL_PAIR_KEY_{name} or run jalantol drive keys set pair --peer {name})"
+            );
         }
     }
     if let Some(path) = &tls_dir {
@@ -1184,8 +1296,9 @@ pub fn run(action: Action) -> Result<()> {
     }
     let pair = if peers.len() > runtime.keys.len() || coordinator.is_some() {
         Some(zeroize::Zeroizing::new(hex::encode(
-            *auth::env_key("JALANTOL_PAIR_KEY")?
-                .context("set JALANTOL_PAIR_KEY on paired machines")?,
+            *auth::key_or_stored(&base, "JALANTOL_PAIR_KEY", || Ok(vault.clone()))?.context(
+                "set JALANTOL_PAIR_KEY or run jalantol drive keys set pair on paired machines",
+            )?,
         )))
     } else {
         None
@@ -1237,14 +1350,31 @@ pub fn run(action: Action) -> Result<()> {
     crate::check_ip(ip)?;
     let listener = std::net::TcpListener::bind((ip, opts.port))?;
     listener.set_nonblocking(true)?;
-    let peer_listener = if split {
+    let peer_port = if opts.desktop_child { 7440 } else { opts.port };
+    fn bind_peer(port: u16) -> Result<std::net::TcpListener> {
         let addr = crate::tailscale_ip()?;
         crate::check_ip(addr)?;
-        let l =
-            std::net::TcpListener::bind((addr, if opts.desktop_child { 7440 } else { opts.port }))
-                .context("Cannot listen for paired agents on Tailscale port 7440")?;
+        let l = std::net::TcpListener::bind((addr, port))
+            .with_context(|| format!("Cannot listen for paired agents on Tailscale port {port}"))?;
         l.set_nonblocking(true)?;
-        Some(l)
+        Ok(l)
+    }
+    let mut deferred_peer = false;
+    let peer_listener = if split {
+        match bind_peer(peer_port) {
+            Ok(l) => Some(l),
+            Err(e) if opts.desktop_child => {
+                // At OS sign-in Tailscale can still be connecting: keep local backups
+                // and the dashboard running, and retry binding the peer port in the background.
+                let msg = format!("Waiting for Tailscale on port {peer_port}: {e}");
+                eprintln!("Peer listener deferred: {msg}");
+                *hub.runtime.peer_status.lock().unwrap() = Some(msg.clone());
+                hub.log("peer", &msg);
+                deferred_peer = true;
+                None
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         None
     };
@@ -1280,6 +1410,39 @@ pub fn run(action: Action) -> Result<()> {
                 tokio::select! {
                     result=web::serve_routes(peer,String::new(),hub.clone(),true) => result,
                     result=web::serve(listener,owner,hub.clone()) => result,
+                }
+            } else if deferred_peer {
+                let peer_hub = hub.clone();
+                let peer_task = async move {
+                    let mut wait = Duration::from_secs(2);
+                    loop {
+                        tokio::time::sleep(wait).await;
+                        let attempt =
+                            tokio::task::spawn_blocking(move || bind_peer(peer_port)).await;
+                        match attempt {
+                            Ok(Ok(l)) => {
+                                let addr = l
+                                    .local_addr()
+                                    .map(|a| a.to_string())
+                                    .unwrap_or_else(|_| format!("port {peer_port}"));
+                                *peer_hub.runtime.peer_status.lock().unwrap() = None;
+                                peer_hub
+                                    .log("peer", &format!("Paired agent listener ready on {addr}"));
+                                peer_hub.changed();
+                                return web::serve_routes(l, String::new(), peer_hub, true).await;
+                            }
+                            Ok(Err(e)) => {
+                                *peer_hub.runtime.peer_status.lock().unwrap() =
+                                    Some(format!("Waiting for Tailscale on port {peer_port}: {e}"));
+                                wait = (wait * 2).min(Duration::from_secs(30));
+                            }
+                            Err(_) => wait = Duration::from_secs(30),
+                        }
+                    }
+                };
+                tokio::select! {
+                    result = peer_task => result,
+                    result = web::serve(listener, owner, hub.clone()) => result,
                 }
             } else {
                 web::serve(listener, owner, hub).await

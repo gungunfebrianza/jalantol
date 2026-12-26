@@ -271,7 +271,7 @@ pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
 /// Restricts a private key file on Windows so only the current user SID has
 /// access (equivalent to Unix `chmod 600`), removing inherited group/user ACLs.
 #[cfg(windows)]
-fn restrict_windows_acl(path: &Path) {
+pub(crate) fn restrict_windows_acl(path: &Path) {
     let sid = Command::new("whoami")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()

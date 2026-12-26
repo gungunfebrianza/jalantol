@@ -78,17 +78,72 @@ pub fn env_key(name: &str) -> Result<Option<Zeroizing<[u8; 32]>>> {
 
 /// Keys `drive keys set` can keep on this computer, sealed with the vault key
 /// (like the Google sign-in), and the file each one is kept in.
-pub const STORED_KEYS: [(&str, &str); 2] = [
+pub const STORED_KEYS: [(&str, &str); 3] = [
     ("JALANTOL_BACKUP_KEY", "backup-key.bin"),
     ("JALANTOL_RECOVERY_KEY", "recovery-key.bin"),
+    ("JALANTOL_PAIR_KEY", "pair-key.bin"),
 ];
 
+fn valid_peer_key_suffix(peer: &str) -> bool {
+    !peer.is_empty()
+        && peer.len() <= 50
+        && !peer.starts_with('-')
+        && peer
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 fn stored_file(base: &Path, env: &str) -> Result<std::path::PathBuf> {
-    let (_, file) = STORED_KEYS
-        .iter()
-        .find(|(name, _)| *name == env)
-        .context("this key cannot be stored")?;
-    Ok(base.join(file))
+    if let Some((_, file)) = STORED_KEYS.iter().find(|(name, _)| *name == env) {
+        return Ok(base.join(file));
+    }
+    if let Some(peer) = env.strip_prefix("JALANTOL_PAIR_KEY_")
+        && valid_peer_key_suffix(peer)
+    {
+        return Ok(base.join(format!("pair-key-{peer}.bin")));
+    }
+    bail!("this key cannot be stored")
+}
+
+/// Peers that have an individual pairing key sealed in `base`.
+pub fn list_stored_peer_keys(base: &Path) -> Vec<String> {
+    let mut peers: Vec<String> = fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let name = e.file_name().into_string().ok()?;
+            let peer = name.strip_prefix("pair-key-")?.strip_suffix(".bin")?;
+            valid_peer_key_suffix(peer).then(|| peer.to_owned())
+        })
+        .collect();
+    peers.sort();
+    peers
+}
+
+/// Peers that have `JALANTOL_PAIR_KEY_<peer>` set in the process environment.
+pub fn env_peer_keys() -> Vec<String> {
+    let mut peers: Vec<String> = if let Some(keys) = CAPTURED.get() {
+        keys.keys()
+            .filter_map(|k| {
+                let peer = k.strip_prefix("JALANTOL_PAIR_KEY_")?;
+                valid_peer_key_suffix(peer).then(|| peer.to_owned())
+            })
+            .collect()
+    } else {
+        std::env::vars_os()
+            .filter_map(|(k, _)| {
+                let k = k.into_string().ok()?;
+                let peer = k.strip_prefix("JALANTOL_PAIR_KEY_")?;
+                valid_peer_key_suffix(peer).then(|| peer.to_owned())
+            })
+            .collect()
+    };
+    peers.sort();
+    peers
 }
 
 /// Whether `drive keys set` stored this key on this computer.
