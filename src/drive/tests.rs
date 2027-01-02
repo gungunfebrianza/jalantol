@@ -1361,6 +1361,54 @@ fn only_automatic_kits_of_this_device_are_rotated() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_agent_waits_for_the_network_but_not_for_a_sign_in() -> Result<()> {
+    // An address where nothing listens until later.
+    let (l, url) = listener();
+    let at = l.local_addr()?;
+    drop(l);
+    let answer = |status: StatusCode| {
+        let l = TcpListener::bind(at).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let rt = runtime();
+        rt.spawn(async move {
+            let app = Router::new().fallback(move || async move { (status, Json(account())) });
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app)
+                .await
+                .unwrap()
+        });
+        rt
+    };
+    let google = google::Google::fake(url.clone());
+    let waiting = std::thread::spawn(move || wait_for_account(&google, Duration::from_millis(100)));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!waiting.is_finished());
+    let online = answer(StatusCode::OK);
+    assert_eq!(waiting.join().unwrap()?["user"]["permissionId"], "abc");
+    drop(online);
+    let _refused = answer(StatusCode::FORBIDDEN);
+    assert!(wait_for_account(&google::Google::fake(url), Duration::ZERO).is_err());
+    Ok(())
+}
+
+#[test]
+fn housekeeping_gives_freed_catalog_pages_back() -> Result<()> {
+    let (_tmp, h, _) = fixture(false);
+    let free = || -> Result<i64> {
+        Ok(h.db()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?)
+    };
+    h.db().execute_batch(
+        "CREATE TABLE filler(x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100)
+         INSERT INTO filler SELECT randomblob(8000) FROM n; DROP TABLE filler;",
+    )?;
+    let before = free()?;
+    assert!(before > 100, "{before}");
+    h.collect(&Prefs::default())?;
+    assert!(free()? <= before - 100, "{before} to {}", free()?);
+    Ok(())
+}
+
 /// Saves as many editors do: a new file moved over the old one.
 fn replace(path: &std::path::Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("tmp");

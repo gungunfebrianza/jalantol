@@ -229,7 +229,7 @@ pub fn existing(host: &str, folder: &Path) -> String {
     }
 }
 
-fn exists(task_name: &str) -> bool {
+pub fn exists(task_name: &str) -> bool {
     schtasks(&["/Query", "/TN", task_name]).is_ok()
 }
 
@@ -305,13 +305,19 @@ pub fn register(task_name: &str, task: &Task, watch: bool) -> Result<String> {
     Ok(first)
 }
 
-/// Removes the scheduled job and its log.
+/// Removes the scheduled job and its log. A job somebody already removed from
+/// the scheduler by hand is only taken off Jalantol's list.
 pub fn unregister(task_name: &str) -> Result<()> {
-    if cfg!(windows) {
-        windows_unregister(task_name)?;
+    let removed = if cfg!(windows) {
+        remove_task(task_name)?
     } else {
-        unix::unregister(task_name)?;
-    }
+        unix::unregister(task_name)?
+    };
+    ensure!(
+        removed || list().iter().any(|s| s.name == task_name),
+        "no scheduled sync {}",
+        shown_name(task_name)
+    );
     if let Ok(log) = log_path(task_name) {
         let _ = std::fs::remove_file(log);
     }
@@ -413,11 +419,75 @@ pub(crate) fn create_task(task_name: &str, xml: &str) -> Result<()> {
     Ok(())
 }
 
-fn windows_unregister(task_name: &str) -> Result<()> {
-    schtasks(&["/Delete", "/TN", task_name, "/F"])
-        .with_context(|| format!("remove the scheduled task {task_name}"))?;
+/// Deletes a task. `false` if there was none; an error if it is still there.
+pub(crate) fn remove_task(task_name: &str) -> Result<bool> {
+    let deleted = schtasks(&["/Delete", "/TN", task_name, "/F"]);
+    // A refusal and a missing task fail alike: ask which one it was.
+    if let Err(e) = deleted {
+        if task_info(task_name)?.is_some() {
+            return Err(e.context(format!("remove the scheduled task {task_name}")));
+        }
+        return Ok(false);
+    }
     remove_empty_folder();
-    Ok(())
+    Ok(true)
+}
+
+/// A task as Task Scheduler reports it.
+pub(crate) struct TaskInfo {
+    pub state: String,
+    pub next: String,
+    pub last: String,
+}
+
+/// Asks the Task Scheduler API, because `schtasks` translates its output to
+/// the language of Windows. `None` if there is no such task.
+pub(crate) fn task_info(task_name: &str) -> Result<Option<TaskInfo>> {
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $s = New-Object -ComObject Schedule.Service; $s.Connect(); \
+         try {{ $t = $s.GetFolder('\\').GetTask('{}') }} catch {{ \
+           $e = $_.Exception; if ($e.InnerException) {{ $e = $e.InnerException }}; \
+           if (@(-2147024894, -2147024893) -contains $e.HResult) {{ 'missing'; exit 0 }}; throw }}; \
+         $f = {{ param($d) if ($d.Year -lt 2000) {{ '-' }} else {{ \
+           $d.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }} }}; \
+         '{{0}}|{{1}}|{{2}}' -f [int]$t.State, (& $f $t.NextRunTime), (& $f $t.LastRunTime)",
+        task_name.replace('\'', "''")
+    );
+    let out = crate::child::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .context("run powershell.exe")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    ensure!(
+        out.status.success(),
+        "Task Scheduler did not answer: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    if text.trim() == "missing" {
+        return Ok(None);
+    }
+    parse_task(&text).map(Some)
+}
+
+fn parse_task(text: &str) -> Result<TaskInfo> {
+    let fields: Vec<&str> = text.trim().split('|').collect();
+    let [state, next, last] = fields[..] else {
+        bail!("unexpected answer from Task Scheduler: {}", text.trim());
+    };
+    let time = |t: &str, none: &str| if t == "-" { none.into() } else { t.to_owned() };
+    Ok(TaskInfo {
+        state: match state {
+            "1" => "Disabled",
+            "2" => "Queued",
+            "3" => "Ready",
+            "4" => "Running",
+            _ => "Unknown",
+        }
+        .into(),
+        next: time(next, "none"),
+        last: time(last, "never"),
+    })
 }
 
 /// Task Scheduler keeps an empty Jalantol folder after its last task goes;
@@ -434,19 +504,14 @@ pub(crate) fn remove_empty_folder() {
         .status();
 }
 
-/// The fields of `schtasks /Query /V` people need: next run, last run, state.
+/// Next run, last run and state. The last result is left out: it is the
+/// hidden console's, always 0, and the log has the sync's.
 fn windows_describe(task_name: &str) -> Result<String> {
-    let text = schtasks(&["/Query", "/TN", task_name, "/V", "/FO", "LIST"])
-        .with_context(|| format!("no scheduled task {task_name}"))?;
-    // "Last Result" is the hidden console's, always 0: the log has the sync's.
-    let wanted = ["Next Run Time:", "Last Run Time:", "Status:"];
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| wanted.iter().any(|w| l.trim_start().starts_with(w)))
-        .map(str::trim)
-        .collect();
-    ensure!(!lines.is_empty(), "unexpected schtasks output");
-    Ok(lines.join("\n"))
+    let t = task_info(task_name)?.with_context(|| format!("no scheduled task {task_name}"))?;
+    Ok(format!(
+        "State: {}\nNext run: {}\nLast run: {}",
+        t.state, t.next, t.last
+    ))
 }
 
 /// systemd user timers (Linux) and launchd agents (macOS).
@@ -634,28 +699,49 @@ pub(crate) mod unix {
         Ok("first run in a minute".into())
     }
 
-    pub fn unregister(task_name: &str) -> Result<()> {
+    /// Unloads a launchd agent and removes its file. An error if launchd
+    /// still has it, which keeps the file so it can be tried again.
+    pub(crate) fn remove_agent(label: &str) -> Result<bool> {
+        let target = format!("{}/{label}", domain());
+        let unloaded = run("launchctl", &["bootout", &target]);
+        // It also fails when nothing was loaded, and takes a moment otherwise.
+        let mut tries = 0;
+        while run("launchctl", &["print", &target]).is_ok() {
+            if tries == 20 {
+                unloaded.with_context(|| format!("stop {label}"))?;
+                bail!("{label} is still stopping. Try again in a moment");
+            }
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        match std::fs::remove_file(plist_path(label)?) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(unloaded.is_ok()),
+            Err(e) => Err(e).with_context(|| format!("remove the file of {label}")),
+        }
+    }
+
+    /// `false` if there was no such job.
+    pub fn unregister(task_name: &str) -> Result<bool> {
         if cfg!(target_os = "macos") {
-            let label = label(task_name);
-            let path = plist_path(&label)?;
-            ensure!(path.exists(), "no scheduled sync {label}");
-            let _ = run("launchctl", &["bootout", &format!("{}/{label}", domain())]);
-            std::fs::remove_file(&path)?;
-            return Ok(());
+            return remove_agent(&label(task_name));
         }
         let unit = unit(task_name);
         let dir = systemd_dir()?;
         let timer = dir.join(format!("{unit}.timer"));
-        ensure!(timer.exists(), "no scheduled sync {unit}.timer");
-        let _ = run(
+        if !timer.exists() {
+            return Ok(false);
+        }
+        // While systemd cannot be asked, the timer would go on without its file.
+        run(
             "systemctl",
             &["--user", "disable", "--now", &format!("{unit}.timer")],
-        );
+        )?;
         let _ = run("systemctl", &["--user", "stop", &format!("{unit}.service")]);
         std::fs::remove_file(&timer)?;
         let _ = std::fs::remove_file(dir.join(format!("{unit}.service")));
-        run("systemctl", &["--user", "daemon-reload"])?;
-        Ok(())
+        let _ = run("systemctl", &["--user", "daemon-reload"]);
+        Ok(true)
     }
 
     pub fn describe(task_name: &str) -> Result<String> {
@@ -718,6 +804,23 @@ mod tests {
         assert_eq!(quote("D:\\with space\\"), "\"D:\\with space\\\\\"");
         assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
         assert_eq!(quote(""), "\"\"");
+    }
+
+    #[test]
+    fn task_states_do_not_depend_on_the_language() {
+        let t = parse_task("4|2027-01-02 22:00|-\r\n").unwrap();
+        assert_eq!(
+            (&t.state[..], &t.next[..], &t.last[..]),
+            ("Running", "2027-01-02 22:00", "never")
+        );
+        assert!(parse_task("Bereit").is_err());
+        #[cfg(windows)]
+        {
+            // Read only: a task that is not there is not an error.
+            let name = "Jalantol\\No such task's name";
+            assert!(task_info(name).unwrap().is_none());
+            assert!(!remove_task(name).unwrap());
+        }
     }
 
     #[test]

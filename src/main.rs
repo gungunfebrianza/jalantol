@@ -912,6 +912,10 @@ fn run(action: Action) -> Result<()> {
             check_ip(ip)?;
             let root = folder.canonicalize().context("select an existing folder")?;
             ensure!(root.is_dir(), "select a folder");
+            if drop_only {
+                access::check_inbox(&root)?;
+            }
+            state::check_share(&root)?;
             let runtime = tokio::runtime::Runtime::new()?;
             let listener = runtime
                 .block_on(tokio::net::TcpListener::bind((ip, port)))
@@ -931,9 +935,6 @@ fn run(action: Action) -> Result<()> {
                 })?;
             let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (token, fixed) = server_key(key_file.as_deref())?;
-            if drop_only {
-                access::check_inbox(&root)?;
-            }
             let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
             let desk = match (desktop_child, terminal) {
                 (true, _) => server::Desk::App,
@@ -2119,10 +2120,7 @@ fn schedule_sync(
     let first = schedule::register(&name, &task, watch)?;
     // A task from a 0.8.3 build of main has the name without the path's hash.
     let legacy = schedule::legacy_name(host, &shown);
-    if cfg!(windows)
-        && schedule::existing(host, &shown) == name
-        && schedule::describe(&legacy).is_ok()
-    {
+    if cfg!(windows) && schedule::existing(host, &shown) == name && schedule::exists(&legacy) {
         schedule::unregister(&legacy)?;
         println!("Replaced the older task for this sync: {legacy}");
     }

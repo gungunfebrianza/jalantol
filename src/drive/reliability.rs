@@ -333,7 +333,14 @@ impl Hub {
         members::collect(&tx)?;
         tx.commit()?;
         db.execute("DELETE FROM events WHERE id IN (SELECT id FROM (SELECT id,sum(length(CAST(detail AS BLOB))+length(op)+64) OVER(ORDER BY id DESC) AS used FROM events) WHERE used>?)",[p.log_mb*MIB])?;
-        db.execute_batch("DELETE FROM outbox WHERE at<CAST(strftime('%s','now') AS INTEGER)-30*86400; DELETE FROM tickets WHERE day<date('now','-35 days'); DELETE FROM ledger WHERE day<date('now','-365 days'); DELETE FROM usage WHERE day<date('now','-365 days'); DELETE FROM quota WHERE day<date('now','-365 days'); PRAGMA incremental_vacuum(200); PRAGMA wal_checkpoint(TRUNCATE);")?;
+        db.execute_batch("DELETE FROM outbox WHERE at<CAST(strftime('%s','now') AS INTEGER)-30*86400; DELETE FROM tickets WHERE day<date('now','-35 days'); DELETE FROM ledger WHERE day<date('now','-365 days'); DELETE FROM usage WHERE day<date('now','-365 days'); DELETE FROM quota WHERE day<date('now','-365 days'); ")?;
+        {
+            // Each step frees one page: read to the end for all 200.
+            let mut q = db.prepare("PRAGMA incremental_vacuum(200)")?;
+            let mut rows = q.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let _ = db.execute_batch("INSERT INTO history_fts(history_fts) VALUES('optimize');");
         Ok(())
     }

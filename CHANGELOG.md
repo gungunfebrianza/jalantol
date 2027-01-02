@@ -43,6 +43,17 @@ Jalantol moved to <https://github.com/bantunetizen-enterprise/jalantol>.
 - `jalantol drive restore-drive --resume` also checks the contents of encrypted
   files already there. A file that differs is kept and listed, and files it can
   only compare by size are no longer counted as verified.
+- A folder through which visitors could reach Jalantol's own keys and sign-in
+  cannot be shared any more. On macOS that includes your home folder: share the
+  folders you need inside it. An installed share of such a folder stops starting;
+  its log says why.
+- `jalantol service uninstall` and removing a scheduled sync say so when the
+  system refused, and can be run again. They used to report success. A sync
+  somebody removed from the scheduler by hand can be taken off the list.
+- Service and schedule status work in every display language of Windows.
+- `jalantol drive run` waits for the network instead of ending when the computer
+  starts without one.
+- Drive housekeeping frees up to 200 unused catalog pages at a time, not one.
 - `jalantol drive retention` stops when the saved settings cannot be read,
   instead of pruning with the default ones.
 

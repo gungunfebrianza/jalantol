@@ -1397,7 +1397,12 @@ pub fn run(action: Action) -> Result<()> {
     } else {
         None
     };
-    let account = google.account()?;
+    // The desktop app starts its agent again by itself; here nobody would.
+    let account = if desktop_child {
+        google.account()?
+    } else {
+        wait_for_account(&google, Duration::from_secs(5))?
+    };
     ensure!(
         account["user"]["permissionId"].is_string(),
         "Drive account ID unavailable"
@@ -1553,4 +1558,24 @@ pub fn run(action: Action) -> Result<()> {
             }
         }
     })
+}
+
+/// The Google account, once Drive can be reached: at sign-in the network is
+/// often not there yet. Nothing is backed up before the account is known, and
+/// an expired sign-in still ends the start at once.
+fn wait_for_account(google: &google::Google, first: Duration) -> Result<Value> {
+    let mut wait = first;
+    loop {
+        match google.account() {
+            Err(e) if google::fault(&e.to_string()) == google::Fault::Transient => {
+                eprintln!(
+                    "Waiting for Google Drive ({e}). Trying again in {} seconds.",
+                    wait.as_secs()
+                );
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(300));
+            }
+            done => return done,
+        }
+    }
 }
