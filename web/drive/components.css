@@ -139,6 +139,17 @@ dialog {
   color: var(--ink);
   box-shadow: 0 24px 80px #051d1850;
 }
+dialog.ask p {
+  margin: 0 0 20px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+dialog.ask .row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
 dialog::backdrop {
   background: #0c262469;
   backdrop-filter: blur(3px);

@@ -228,8 +228,8 @@ function keepLabel(side, all) {
 }
 // Asks first when the result was a preview: settling runs the whole sync,
 // with everything the preview listed, not only the chosen files.
-function runsWholeSync() {
-  return !resultDry || confirm(tr("This runs the whole sync now, not only the conflicts: everything the preview lists is also sent, received or moved to the trash. Continue?"));
+async function runsWholeSync() {
+  return !resultDry || jtAsk(tr("This runs the whole sync now, not only the conflicts: everything the preview lists is also sent, received or moved to the trash. Continue?"));
 }
 // The command line of one run has room for this many characters of paths
 // (Windows allows about 32,000 in all); longer lists run in turns.
@@ -255,9 +255,9 @@ async function keepRun(opts, side, paths) {
   }
   return result;
 }
-function settle(side, paths) {
-  if (!paths.length || !runsWholeSync()) return;
+async function settle(side, paths) {
   const opts = resultOptions || options();
+  if (!paths.length || !await runsWholeSync()) return;
   const whose = side === "local" ? "this computer's" : "the share's";
   return task(paths.length === 1 ? `Keeping ${whose} version…` : `Keeping ${whose} versions for all conflicts…`, async () => {
     watch();
@@ -741,10 +741,10 @@ async function openCompare(path) {
         imgsBox.hidden = true;
       }
     }
-    const resolve = (side) => {
-      if (!runsWholeSync()) return;
-      dlg.close();
+    const resolve = async (side) => {
       const opts = resultOptions || options();
+      if (!await runsWholeSync()) return;
+      dlg.close();
       task(`Keeping ${side === "local" ? "this computer's" : "the share's"} version…`, async () => {
         watch();
         try { report(await invoke("run_sync", { options: opts, dry: false, keep: side, path }), false, opts); }
@@ -755,10 +755,10 @@ async function openCompare(path) {
     el("compareKeepRemote").textContent = keepLabel("remote", false);
     if (el("compareKeepBoth")) {
       el("compareKeepBoth").textContent = resultDry ? "Keep both and run the sync now" : "Keep both";
-      el("compareKeepBoth").onclick = () => {
-        if (!runsWholeSync()) return;
-        dlg.close();
+      el("compareKeepBoth").onclick = async () => {
         const opts = resultOptions || options();
+        if (!await runsWholeSync()) return;
+        dlg.close();
         task("Copying your version and keeping both…", async () => {
           const copyRel = await invoke("keep_both_conflict", { options: opts, path });
           watch();
@@ -1038,12 +1038,12 @@ function timingChanged() {
   paintDraft();
 }
 if (el("scheduleSave")) {
-  el("scheduleSave").onclick = () => {
+  el("scheduleSave").onclick = async () => {
     const changes = draftChanges();
     if (!changes.length) return;
     // These run unattended, without a preview: ask before they do.
     const risky = changes.some(([k]) => ["mode", "delete", "replace", "maxChange"].includes(k));
-    if (risky && !confirm(tr("The background sync will run with these settings, without a preview. Save them?"))) return;
+    if (risky && !await jtAsk(tr("The background sync will run with these settings, without a preview. Save them?"))) return;
     task("Updating schedule…", async () => {
       const said = await invoke("sync_schedule", { options: options(), action: "on" });
       syncedFolders();
@@ -1096,8 +1096,8 @@ if (el("checkTrash")) {
         const count = items.filter(([, d]) => d === day).length;
         const btn = document.createElement("button");
         btn.textContent = `Restore all from ${day} (${count})`;
-        btn.onclick = () => {
-          if (!confirm(tr(`Restore all ${count} deleted ${count === 1 ? "file" : "files"} from ${day}? Existing files in this folder will not be overwritten.`))) return;
+        btn.onclick = async () => {
+          if (!await jtAsk(tr(`Restore all ${count} deleted ${count === 1 ? "file" : "files"} from ${day}? Existing files in this folder will not be overwritten.`))) return;
           task(`Restoring files from ${day}…`, async () => {
             const res = await invoke("sync_trash_restore", { folder: el("folder").value, day });
             show("Restored from trash", { out: res, err: "", conflicts: [] });
