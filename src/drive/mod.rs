@@ -258,6 +258,18 @@ pub enum Action {
         #[arg(long)]
         device: String,
     },
+    /// List the verified backup copies of a device's catalog, or put one back.
+    RestoreCatalog {
+        #[arg(long)]
+        device: String,
+        /// Put this copy back (0 to 2, as listed) instead of the one with the
+        /// newest snapshot.
+        #[arg(long, value_name = "N", requires = "apply", value_parser = clap::value_parser!(u64).range(0..3))]
+        copy: Option<u64>,
+        /// Put a copy back. The agent must be stopped; the catalog it replaces is kept.
+        #[arg(long)]
+        apply: bool,
+    },
     /// List uploads the ransomware guard is holding, or let one through once.
     Holds {
         #[arg(long)]
@@ -1222,6 +1234,25 @@ pub fn run(action: Action) -> Result<()> {
             );
             return Ok(());
         }
+        Action::RestoreCatalog {
+            device,
+            copy,
+            apply,
+        } => {
+            validate_device(&device)?;
+            let vault = auth::vault(false)?;
+            println!(
+                "{}",
+                reliability::restore_catalog_cli(
+                    &base.join(&device),
+                    &vault,
+                    &device,
+                    copy,
+                    apply
+                )?
+            );
+            return Ok(());
+        }
         Action::Holds {
             device,
             allow,
@@ -1372,7 +1403,7 @@ pub fn run(action: Action) -> Result<()> {
         "Drive account ID unavailable"
     );
     let hub = Arc::new(Hub {
-        db: Mutex::new(catalog::open(&dir, &vault)?),
+        db: Mutex::new(catalog::open(&dir, &vault).map_err(|e| status::point_to_copies(e, &dir))?),
         readers: catalog::Readers::new(&dir, &vault),
         google,
         account: Mutex::new(account),

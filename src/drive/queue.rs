@@ -1244,11 +1244,16 @@ impl Hub {
     pub fn start(self: &Arc<Self>) {
         let _ = self.set("power", "Checking device policy");
         // Structure check in the background: destructive maintenance waits for it.
-        // Without a full result on record (first start, or after an upgrade) it
-        // is the full check.
+        // Without a full result on record (first start, or after an upgrade), or
+        // with damage on record, it is the full check.
         let h = self.clone();
         thread::spawn(move || {
-            let full = h.config("integrity_full").ok().flatten().is_none();
+            let full = !h
+                .config("integrity_full")
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|r| r["ok"] == true);
             if let Err(e) = h.check_catalog(full) {
                 eprintln!("Catalog check: {e}");
             }

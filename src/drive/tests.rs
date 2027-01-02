@@ -774,6 +774,206 @@ fn secrets_never_reach_helper_processes() {
     assert!(!auth::secret_name("JALANTOL_HOME"));
     assert!(!auth::secret_name("PATH"));
 }
+/// One backed-up file and a verified copy of the catalog, then a second file
+/// that only the catalog itself knows.
+fn with_copy() -> Result<(tempfile::TempDir, Arc<Hub>, Data)> {
+    let (tmp, h, data) = fixture(false);
+    for (name, copy) in [("one.txt", true), ("two.txt", false)] {
+        fs::write(h.root.join(name), name)?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        if copy {
+            assert!(h.backup_catalog()?.is_some());
+        }
+    }
+    Ok((tmp, h, data))
+}
+fn files_named(dir: &std::path::Path, start: &str) -> Vec<String> {
+    let mut all: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(start))
+        .collect();
+    all.sort();
+    all
+}
+#[test]
+fn a_damaged_catalog_stays_reported_until_a_full_check_passes() -> Result<()> {
+    let (_tmp, h, _data) = with_copy()?;
+    h.check_catalog(true)?;
+    h.db().execute_batch(
+        "CREATE TEMP TABLE lost AS SELECT * FROM member_items WHERE job=(SELECT max(job) FROM member_items);
+         DELETE FROM main.member_items WHERE job=(SELECT max(job) FROM temp.lost);",
+    )?;
+    assert!(h.check_catalog(true).is_err());
+    // A Drive check that works, and a quick check, know nothing about it.
+    h.reconcile()?;
+    h.check_catalog(false)?;
+    assert_eq!(h.config("health")?.as_deref(), Some(""));
+    let (text, todo) = status::status(&h.dir, &h.vault, "studio")?;
+    assert_eq!(todo, 1, "{text}");
+    assert!(text.contains("Catalog damaged: "), "{text}");
+    assert!(
+        text.contains("jalantol drive restore-catalog --device studio"),
+        "{text}"
+    );
+    let (report, _) = status::status_with(&h.dir, &h.vault, "studio", None, None, true)?;
+    let report: Value = serde_json::from_str(&report)?;
+    assert!(report["catalog_damage"].is_string(), "{report}");
+    assert_eq!(report["needs_attention"], true);
+    for health in [
+        &h.tray_summary()?["info"]["health"],
+        &h.insights()?["health"],
+    ] {
+        let health = health.as_str().unwrap_or_default();
+        assert!(health.starts_with("Catalog damaged: "), "{health}");
+    }
+    assert!(h.require_integrity().is_err());
+    h.db()
+        .execute_batch("INSERT INTO main.member_items SELECT * FROM temp.lost;")?;
+    h.check_catalog(true)?;
+    assert!(status::Attention::read(&h.db())?.damage.is_none());
+    h.require_integrity()
+}
+#[test]
+fn a_damaged_catalog_is_replaced_by_its_newest_good_copy() -> Result<()> {
+    let (_tmp, h, _data) = with_copy()?;
+    let (dir, vault) = (h.dir.clone(), *h.vault);
+    let run = |copy, apply| reliability::restore_catalog_cli(&dir, &vault, "studio", copy, apply);
+    let fails = |copy| run(copy, true).unwrap_err().to_string();
+    drop(h);
+    // A running agent holds the lock; looking is still fine.
+    {
+        let agent = fs::File::create(dir.join("agent.lock"))?;
+        agent.try_lock()?;
+        assert!(fails(None).contains("stop the running Drive agent"));
+        let list = run(None, false)?;
+        assert!(
+            list.contains("0: passed the full check, 1 snapshot(s)"),
+            "{list}"
+        );
+        assert!(list.contains("1: none yet"), "{list}");
+    }
+    // A catalog that is fine is not replaced by an older one unasked.
+    assert!(fails(None).contains("passes its full check"));
+    assert!(fails(Some(2)).contains("copy 2 cannot be used"));
+    assert!(files_named(&dir, "catalog.damaged-").is_empty());
+    // Damage in the middle of the file, and a log left from before a crash.
+    let cat = dir.join("catalog.jtdb");
+    let mut bytes = fs::read(&cat)?;
+    let half = bytes.len() / 2;
+    bytes[half..half + 8192].fill(0xA5);
+    fs::write(&cat, &bytes)?;
+    fs::write(dir.join("catalog.jtdb-wal"), b"old log")?;
+    // A damaged copy is never chosen, even when it is the only newer one.
+    fs::write(dir.join("catalog.bak-1.jtdb"), b"not a catalog")?;
+    assert!(fails(Some(1)).contains("copy 1 cannot be used"));
+    assert_eq!(fs::read(&cat)?, bytes, "a refusal changes nothing");
+    let said = run(None, true)?;
+    assert!(said.contains("Put catalog copy 0 of studio back"), "{said}");
+    let kept = files_named(&dir, "catalog.damaged-");
+    assert!(kept.iter().any(|n| n.ends_with(".jtdb-wal")), "{kept:?}");
+    let old = kept.iter().find(|n| n.ends_with(".jtdb")).context("none")?;
+    assert_eq!(fs::read(dir.join(old))?, bytes);
+    assert!(!dir.join("catalog.jtdb-wal").exists());
+    assert!(files_named(&dir, ".jalantol-").is_empty());
+    // The first backup is there, the one made after the copy is not.
+    let db = catalog::open(&dir, &vault)?;
+    catalog::integrity(&db, true)?;
+    let names = db
+        .prepare("SELECT j_path FROM jobs WHERE state='done'")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(names, ["one.txt"]);
+    Ok(())
+}
+#[test]
+fn a_restored_catalog_uploads_what_it_misses_again() -> Result<()> {
+    let (_tmp, mut h, data) = with_copy()?;
+    let before = data.lock().unwrap().files.len();
+    let (dir, vault) = (h.dir.clone(), *h.vault);
+    // Close the catalog, put the copy back, and go on with the same Drive.
+    {
+        let hub = Arc::get_mut(&mut h).context("hub in use")?;
+        hub.readers.clear();
+        *hub.db.get_mut().unwrap() = Connection::open_in_memory()?;
+    }
+    fs::remove_file(dir.join("catalog.jtdb"))?;
+    reliability::restore_catalog_cli(&dir, &vault, "studio", None, true)?;
+    {
+        let hub = Arc::get_mut(&mut h).context("hub in use")?;
+        *hub.db.get_mut().unwrap() = catalog::open(&dir, &vault)?;
+    }
+    h.init()?;
+    h.check_catalog(true)?;
+    h.require_integrity()?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    assert_eq!(data.lock().unwrap().files.len(), before + 1);
+    let newest: i64 = h
+        .db()
+        .query_row("SELECT max(id) FROM ready_snapshots", [], |r| r.get(0))?;
+    let snapshot = h.snapshot_manifest(newest, 0)?;
+    assert!(snapshot.to_string().contains("two.txt"), "{snapshot}");
+    Ok(())
+}
+#[test]
+fn compacting_waits_for_the_agent_and_keeps_the_catalog() -> Result<()> {
+    let (_tmp, h, _data) = with_copy()?;
+    let (dir, vault) = (h.dir.clone(), *h.vault);
+    drop(h);
+    let agent = fs::File::create(dir.join("agent.lock"))?;
+    agent.try_lock()?;
+    let refused = reliability::vacuum_cli(&dir, &vault, "studio").unwrap_err();
+    assert!(refused.to_string().contains("stop the running Drive agent"));
+    drop(agent);
+    let said = reliability::vacuum_cli(&dir, &vault, "studio")?;
+    assert!(said.contains("Vacuumed studio catalog"), "{said}");
+    let db = catalog::open(&dir, &vault)?;
+    catalog::integrity(&db, true)?;
+    let n: i64 = db.query_row("SELECT count(*) FROM ready_snapshots", [], |r| r.get(0))?;
+    assert_eq!(n, 2);
+    Ok(())
+}
+#[test]
+fn retention_from_the_command_line_trashes_only_old_unused_objects() -> Result<()> {
+    let (_tmp, h, data) = fixture(false);
+    let p = Prefs {
+        keep_versions: 1,
+        ..Default::default()
+    };
+    h.set("prefs", &serde_json::to_string(&p)?)?;
+    for text in ["old", "new"] {
+        fs::write(h.root.join("notes.txt"), text)?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+    }
+    h.db().execute("UPDATE snapshots SET at=1700000000", [])?;
+    let old = h.version(1)?.remote;
+    let run = |apply, google| -> Result<Value> {
+        let out =
+            reliability::retention_cli(&h.dir, &h.vault, "studio", apply, true, google, true)?;
+        Ok(serde_json::from_str(&out)?)
+    };
+    assert!(run(false, None).is_err(), "needs the Google sign-in");
+    // Pruned now, but an object stays for a day after nothing uses it.
+    assert_eq!(run(true, Some(&h.google))?["trashed"], 0);
+    assert!(data.lock().unwrap().trashed.is_empty());
+    h.db().execute("UPDATE retired SET at=0", [])?;
+    // A preview names it and moves nothing.
+    let preview = run(false, Some(&h.google))?;
+    assert_eq!(preview["trash_objects"][0]["remote"], old, "{preview}");
+    assert!(data.lock().unwrap().trashed.is_empty());
+    // One a recovery kit still needs stays.
+    h.db()
+        .execute("INSERT INTO pinned(remote) VALUES(?)", [&old])?;
+    assert_eq!(run(true, Some(&h.google))?["trashed"], 0);
+    h.db().execute("DELETE FROM pinned", [])?;
+    assert_eq!(run(true, Some(&h.google))?["trashed"], 1);
+    assert_eq!(data.lock().unwrap().trashed, vec![old]);
+    Ok(())
+}
 #[test]
 fn catalog_checks_gate_destructive_work_and_backups_verify() -> Result<()> {
     let (_dir, h, _) = fixture(false);
@@ -972,7 +1172,24 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
     assert_eq!(plan["reused"], 1, "{plan}");
     coordinator.scan("", "archive", "once", true, plan["token"].as_str().unwrap())?;
     coordinator.work()?;
-    assert_eq!(coordinator.version(1)?.remote, satellite.version(1)?.remote);
+    let shared = satellite.version(1)?.remote;
+    assert_eq!(coordinator.version(1)?.remote, shared);
+    // The owner keeps a shared object while the other device's backups use it:
+    // that device asks again every day, before the 30 days are over.
+    let held = || -> Result<i64> {
+        Ok(satellite.db().query_row(
+            "SELECT count(*) FROM live_pins WHERE remote=?",
+            [&shared],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(held()?, 1);
+    satellite
+        .db()
+        .execute("UPDATE pinned SET expires=1 WHERE remote=?", [&shared])?;
+    assert_eq!(held()?, 0);
+    coordinator.renew_pins()?;
+    assert_eq!(held()?, 1);
     assert_eq!(other_data.lock().unwrap().id, 0);
     assert_eq!(coordinator.usage()?, 3);
     assert!(call(&json!({"op":"receive","device":"master","job":{}}))?["error"].is_string());

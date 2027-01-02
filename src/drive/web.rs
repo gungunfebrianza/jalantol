@@ -154,7 +154,7 @@ impl Hub {
             "info": {
                 "remaining": remaining,
                 "held": attention.held,
-                "health": attention.health,
+                "health": attention.warning(&self.device),
                 "trashed": attention.trashed,
                 "deleted": attention.deleted,
                 "invalid": attention.trashed + attention.deleted + attention.flagged,

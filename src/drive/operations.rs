@@ -14,7 +14,14 @@ impl Hub {
             .config("scrub_report")?
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
         let limits = self.limits(&self.prefs()?);
-        let status = self.config("health")?.unwrap_or_default();
+        let damage = {
+            let db = self.reader()?;
+            reliability::damage(&db)?
+        };
+        let status = match damage {
+            Some(detail) => reliability::damage_notice(&detail, &self.device),
+            None => self.config("health")?.unwrap_or_default(),
+        };
         let source = self.config("last_source")?.unwrap_or_default();
         let audit = self.config("audit_report")?;
         let checked = self.config("last_check")?;

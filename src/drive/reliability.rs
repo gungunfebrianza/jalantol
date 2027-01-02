@@ -372,15 +372,12 @@ impl Hub {
         let report = json!({"at":now(),"ok":result.is_ok(),"full":full,
             "detail":result.as_ref().err().map(|e| e.to_string()).unwrap_or_default()});
         self.set("integrity", &report.to_string())?;
-        if full {
-            // Kept apart: a later quick check must not clear a failed full one.
+        if full || result.is_err() {
+            // Kept apart: a later quick check must not clear damage that was
+            // found. Only a full check that passes does.
             self.set("integrity_full", &report.to_string())?;
         }
         if let Err(e) = &result {
-            self.set(
-                "health",
-                &format!("Catalog damaged: {e}. Restore a catalog backup."),
-            )?;
             self.log("integrity", &e.to_string());
         }
         result
@@ -399,7 +396,8 @@ impl Hub {
             .unwrap_or(Value::Null);
         ensure!(
             report["ok"] == true,
-            "Catalog check pending or failed. Wait for the check or restore a catalog backup."
+            "Catalog check pending or failed. Wait for the check, or see its backup copies with `jalantol drive restore-catalog --device {}`.",
+            self.device
         );
         let full: Value = self
             .config("integrity_full")?
@@ -407,7 +405,8 @@ impl Hub {
             .unwrap_or(Value::Null);
         ensure!(
             full["ok"] == true,
-            "The last full catalog check failed. Restore a catalog backup or wait for a full check to pass."
+            "The last full catalog check failed. Wait for a full check to pass, or see its backup copies with `jalantol drive restore-catalog --device {}`.",
+            self.device
         );
         Ok(())
     }
@@ -429,8 +428,8 @@ impl Hub {
         {
             return Ok(None);
         }
-        let slot = (last["slot"].as_u64().unwrap_or(2) + 1) % 3;
-        let out = self.dir.join(format!("catalog.bak-{slot}.jtdb"));
+        let slot = (last["slot"].as_u64().unwrap_or(COPIES - 1) + 1) % COPIES;
+        let out = copy_path(&self.dir, slot);
         let tmp = crate::files::stage(&out)?;
         let dest = tmp
             .path()
@@ -1212,6 +1211,209 @@ pub(super) fn retention_cli(
         ));
     }
     Ok(lines.join("\n"))
+}
+
+/// How many copies of its catalog a device keeps.
+pub(super) const COPIES: u64 = 3;
+fn copy_path(dir: &std::path::Path, slot: u64) -> PathBuf {
+    dir.join(format!("catalog.bak-{slot}.jtdb"))
+}
+
+/// What the last check of this catalog found wrong, or nothing. Read from the
+/// check's own record, so a Drive check that works does not hide it: it stays
+/// until a full check passes.
+pub(super) fn damage(db: &Connection) -> Result<Option<String>> {
+    for k in ["integrity_full", "integrity"] {
+        let report: Option<String> = db
+            .query_row("SELECT v FROM meta WHERE k=?", [k], |r| r.get(0))
+            .optional()?;
+        let report: Value = report
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        if report["ok"] == false {
+            let detail = report["detail"].as_str().unwrap_or_default();
+            return Ok(Some(
+                if detail.is_empty() {
+                    "a check failed"
+                } else {
+                    detail
+                }
+                .into(),
+            ));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn damage_notice(detail: &str, device: &str) -> String {
+    format!(
+        "Catalog damaged: {detail}. Stop the agent, then run `jalantol drive restore-catalog --device {device}` to see its backup copies."
+    )
+}
+
+/// A copy of the catalog that passed the full check, and the newest snapshot in it.
+struct CatalogCopy {
+    slot: u64,
+    snapshots: i64,
+    newest: i64,
+}
+/// Opens a catalog file, checks every page and reads its newest snapshot. It
+/// only reads, and leaves a write-ahead log beside the file as it is.
+fn inspect_copy(path: &std::path::Path, vault: &[u8; 32]) -> Result<(i64, i64)> {
+    let db = catalog::sealed_db(path, vault)?;
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    catalog::integrity(&db, true)?;
+    Ok(db.query_row(
+        "SELECT count(*),coalesce(max(at),0) FROM ready_snapshots",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Lists the copies of a device's catalog and, with `apply`, puts one back:
+/// the one with the newest snapshot, or `chosen`. The catalog it replaces is
+/// kept beside it. Nothing on Drive changes.
+pub(super) fn restore_catalog_cli(
+    dir: &std::path::Path,
+    vault: &[u8; 32],
+    device: &str,
+    chosen: Option<u64>,
+    apply: bool,
+) -> Result<String> {
+    let cat = dir.join("catalog.jtdb");
+    let side = |suffix: &str| dir.join(format!("catalog.jtdb{suffix}"));
+    ensure!(
+        cat.is_file() || (0..COPIES).any(|n| copy_path(dir, n).is_file()),
+        "unknown device"
+    );
+    let lock = fs::File::create(dir.join("agent.lock"))?;
+    if apply {
+        lock.try_lock()
+            .context("stop the running Drive agent before restoring its catalog")?;
+    }
+    let mut lines = vec![format!("Catalog copies of {device}:")];
+    let mut good = vec![];
+    for slot in 0..COPIES {
+        let path = copy_path(dir, slot);
+        if !path.is_file() {
+            lines.push(format!("  {slot}: none yet"));
+            continue;
+        }
+        match inspect_copy(&path, vault) {
+            Ok((snapshots, newest)) => {
+                lines.push(format!(
+                    "  {slot}: passed the full check, {snapshots} snapshot(s), newest {}",
+                    status::when(newest)
+                ));
+                good.push(CatalogCopy {
+                    slot,
+                    snapshots,
+                    newest,
+                });
+            }
+            Err(e) => lines.push(format!("  {slot}: cannot be used: {e:#}")),
+        }
+    }
+    let best = good.iter().max_by_key(|c| (c.newest, c.snapshots));
+    if !apply {
+        lines.push(match best {
+            Some(c) => format!(
+                "Stop the agent, then put copy {} back with `jalantol drive restore-catalog --device {device} --apply`. Backups made after it stay on Drive, but are not in it.",
+                c.slot
+            ),
+            None => "No copy can be used. Files can still be restored from a recovery kit or with `jalantol drive restore-drive`.".into(),
+        });
+        return Ok(lines.join("\n"));
+    }
+    let pick = match chosen {
+        Some(n) => good
+            .iter()
+            .find(|c| c.slot == n)
+            .with_context(|| format!("copy {n} cannot be used\n{}", lines.join("\n")))?,
+        None => best.with_context(|| format!("no copy can be used\n{}", lines.join("\n")))?,
+    };
+    // Going back loses the newer history, so a good catalog is only replaced
+    // when a copy was named.
+    if chosen.is_none() && cat.is_file() && inspect_copy(&cat, vault).is_ok() {
+        bail!(
+            "the catalog of {device} passes its full check, so nothing was changed. To go back to an older copy anyway, name it with --copy"
+        );
+    }
+    let from = copy_path(dir, pick.slot);
+    let size = |p: &std::path::Path| fs::metadata(p).map_or(0, |m| m.len());
+    let current = ["", "-wal", "-shm"].map(side);
+    let need = size(&from) + current.iter().map(|p| size(p)).sum::<u64>();
+    let free = fs2::available_space(dir)?;
+    ensure!(
+        need <= free,
+        "not enough disk space: {} needed, {} free in {}",
+        crate::client::size(need),
+        crate::client::size(free),
+        dir.display()
+    );
+    // Prepared and checked in full before anything is touched.
+    let mut staged = crate::files::stage(&cat)?;
+    std::io::copy(&mut fs::File::open(&from)?, staged.as_file_mut())?;
+    {
+        let db = catalog::sealed_db(staged.path(), vault)?;
+        db.execute_batch(
+            "DELETE FROM meta WHERE k IN ('integrity','integrity_full','integrity_day','health')",
+        )?;
+        db.execute(
+            "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+            params![
+                now(),
+                "catalog restored",
+                format!("Copy {} was put back from the command line", pick.slot)
+            ],
+        )?;
+        catalog::integrity(&db, true)?;
+    }
+    // The old catalog is copied aside, with its write-ahead log, before it goes.
+    let mut kept = None;
+    if current.iter().any(|p| p.is_file()) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let aside = dir.join(format!("catalog.damaged-{stamp}.jtdb"));
+        for (path, suffix) in current.iter().zip(["", "-wal", "-shm"]) {
+            if !path.is_file() {
+                continue;
+            }
+            let to = dir.join(format!("catalog.damaged-{stamp}.jtdb{suffix}"));
+            let mut tmp = crate::files::stage(&to)?;
+            std::io::copy(&mut fs::File::open(path)?, tmp.as_file_mut())?;
+            ensure!(!to.exists(), "{} is there already", to.display());
+            catalog::persist_durable(tmp, &to)?;
+        }
+        kept = Some(aside);
+    }
+    // A log left behind would be applied to the restored catalog.
+    for path in &current[1..] {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| {
+                    format!("could not remove {}; close what uses it", path.display())
+                });
+            }
+            _ => {}
+        }
+    }
+    catalog::persist_durable(staged, &cat)?;
+    drop(lock);
+    let mut said = format!(
+        "Put catalog copy {} of {device} back: {} snapshot(s), newest {}.\nBackups made after it are not in it. Their files stay on Drive, and the next backup uploads what it misses again.\nStart the agent: it checks the catalog in full first.",
+        pick.slot,
+        pick.snapshots,
+        status::when(pick.newest)
+    );
+    if let Some(aside) = kept {
+        said.push_str(&format!(
+            "\nThe catalog it replaced is kept as {}.",
+            aside.display()
+        ));
+    }
+    Ok(said)
 }
 
 /// Reclaims unused SQLite pages and truncates the WAL file for an offline device catalog.
