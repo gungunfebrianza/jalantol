@@ -8,6 +8,27 @@ Release notes for each tagged version. Older releases are described on the
 Jalantol moved to <https://github.com/bantunetizen-enterprise/jalantol>.
 `jalantol update` and the Scoop and Homebrew packages look for releases there.
 
+### Fixes
+
+- Desktop app: questions before risky actions (stop sharing, forget or replace
+  a key, run a whole sync, save an unattended schedule, restore a day from the
+  trash, uninstall a share service) are asked again, and **Cancel** cancels.
+  The app went ahead without asking.
+- Desktop app: **Unlock** works while a restore is running, and the restore's
+  progress and **Stop** are there afterwards.
+- A damaged Drive catalog stays reported in the dashboard, the tray and
+  `drive status --check` until a full check passes. The next Drive check used
+  to clear the warning.
+- `jalantol drive restore-catalog --device NAME` lists the verified copies of a
+  device's catalog. With `--apply` it puts the newest good one back and keeps
+  the damaged catalog.
+- Downloads over 1 GiB that the host had not hashed yet are now checked with
+  SHA-256 as well: the host hashes the file while sending it, and `jalantol get`
+  compares afterwards. When the host cannot tell, it says that only the size was
+  checked.
+- Browser uploads are no longer sent unchecked when the browser could not hash
+  the file: they fail and can be tried again.
+
 ### Send to Jalantol, from the right-click menu
 
 - `jalantol menu install` (or the switch in the desktop app's **Send files**

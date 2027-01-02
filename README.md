@@ -57,7 +57,7 @@ Keep raw footage on your Windows PC, grab a shot list from your Mac, stream audi
 </td>
 <td width="33%" valign="top">
 
-**Every byte checked.** Each file is verified with SHA-256 and staged beside its destination before moving into place. Interrupted transfers (`>= 4 MiB`) resume cleanly, and a failed file never replaces a good one.
+**Every byte checked.** Each transfer is verified with SHA-256 (in a browser, uploads are) and staged beside its destination before moving into place. Interrupted transfers (`>= 4 MiB`) resume cleanly, and a failed file never replaces a good one.
 
 </td>
 </tr>
@@ -235,6 +235,7 @@ Use **Backups** to compare two snapshots or restore a folder to a paired device,
 .\jalantol.exe drive snapshots --device windows
 .\jalantol.exe drive status --device windows --check --max-age 24h
 .\jalantol.exe drive vacuum --device windows
+.\jalantol.exe drive restore-catalog --device windows
 ```
 
 The dashboard defaults to localhost on port `7440`. Run `jalantol drive --help` for every subcommand. The `serve` and `sync` commands work completely independently of Google.
@@ -242,7 +243,7 @@ The dashboard defaults to localhost on port `7440`. Run `jalantol drive --help` 
 The agent protects its own catalog and backups:
 
 - **Integrity checks.** Verifies the encrypted SQLCipher catalog at startup and daily, checking every snapshot's file list against its sealed digest. Archive, cleanup and retention refuse to run until the latest check passes. Recovery kits carry these digests too.
-- **Catalog backups & compaction.** After each new complete snapshot (at most once an hour), keeps up to three verified, encrypted copies (`catalog.bak-0.jtdb` to `catalog.bak-2.jtdb`). Use **Compact catalog** in the desktop app or `jalantol drive vacuum` to reclaim space safely.
+- **Catalog backups & compaction.** After each new complete snapshot (at most once an hour), keeps up to three verified, encrypted copies (`catalog.bak-0.jtdb` to `catalog.bak-2.jtdb`). Use **Compact catalog** in the desktop app or `jalantol drive vacuum` to reclaim space safely. If a check finds damage, the warning stays until a full check passes; stop the agent, and `jalantol drive restore-catalog --device NAME` lists the copies, `--apply` puts the newest good one back and keeps the damaged catalog beside it.
 - **Vault & recovery code.** When the local vault key is first created, Jalantol shows a recovery code to store offline (`jalantol drive unlock --show-recovery-code` reveals it after an OS sign-in check). `jalantol drive keys set backup` and `set recovery` (or **Generate / Test / Store** in the desktop app) seal keys in the vault so sign-in and scheduled launches work without environment variables.
 - **Recovery with or without a kit.** Restore a full snapshot or a single relative path from a `.jtkit` file (locally or fetched from Drive) — or restore **directly from Google Drive without a kit** from either the desktop app (**Restore directly from Google Drive**) or the CLI: `jalantol drive restore-drive --device NAME DIR` (`--timeline` lists backup runs, `--before "YYYY-MM-DD HH:MM"` restores point-in-time, `--list` previews, `--resume` continues interrupted runs, and `--compare FOLDER [--quick]` audits local files without writing).
 - **Ransomware guard.** Holds an upload when half or more of a folder changes or is renamed at once or within a day, when changed files look encrypted or mismatch their file type (including slow rename-encrypt attacks), or when ransom-note-like files appear across folders. External Drive deletions are flagged in Alerts, Recovery and notifications. Each folder can be watched **Normal**, **Strict** or **Off**. `jalantol drive status --device NAME --check` exits with code `6` when anything needs attention.
