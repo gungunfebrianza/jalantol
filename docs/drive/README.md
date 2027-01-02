@@ -39,7 +39,7 @@ On a device without a dashboard, stop the agent and run `jalantol drive retentio
 
 ### Device and session security
 
-The browser session has an eight-hour maximum. Desktop and browser dashboards lock after 15 minutes of inactivity by default. Background refresh does not reset the timer. Desktop unlock, kit export, credential reconnection, permission changes, manual repairs, archiving and cleanup require local OS authorization. Increasing the idle limit or enabling automatic repair or content reuse also requests authorization. Use Windows Hello on Windows, Touch ID or your account password on macOS (an administrator's password only where neither can be asked, such as without a login session) or an active polkit session on Linux. If authorization is unavailable, the action fails closed.
+The browser session has an eight-hour maximum. Desktop and browser dashboards lock after 15 minutes of inactivity by default. Background refresh does not reset the timer. Desktop unlock, kit export, credential reconnection, permission changes, manual repairs, archiving, cleanup, **Upload anyway** and turning a ransomware guard off require local OS authorization. Increasing the idle limit or enabling automatic repair or content reuse also requests authorization. Use Windows Hello on Windows, Touch ID or your account password on macOS (an administrator's password only where neither can be asked, such as without a login session) or an active polkit session on Linux. If authorization is unavailable, the action fails closed, except for releasing a held upload on a server (see the ransomware guard).
 
 On a Linux coordinator install the included policy once with `sudo install -m 0644 org.jalantol.policy /usr/share/polkit-1/actions/org.jalantol.policy`. The repository copy is in `desktop/`. A headless satellite can use the coordinator for approval.
 
@@ -221,6 +221,8 @@ An upload is held as possible ransomware when:
 - a new file named like a ransom note (`HOW_TO_DECRYPT.txt`, `_readme.txt`, `BACA-INI.txt`) appears in three folders.
 
 The last snapshot stays the newest. The dashboard shows why, with examples, in Overview, Backups, Schedules and Alerts, and a desktop notification pops up, until someone chooses **Upload anyway**, which lets the next upload of that folder through once within an hour. Putting files back to an earlier version is never held. The upload dialog sets each folder's guard: **Normal**, **Strict** (a quarter of the files, one wrong-typed file, one note) or **Off** for folders an app rewrites whole.
+
+**Upload anyway** and switching a guard to **Off** ask for your sign-in (Windows Hello, Touch ID or your account password, or polkit) on the computer that runs the dashboard. `drive holds --allow` asks on the computer it runs on. A Linux or macOS computer where your account is not signed in at a screen has nobody to ask: it releases the upload without approval and says so in the event log. While you are signed in at the screen, a release over SSH is refused; approve it at the screen or in the coordinator's dashboard.
 
 On a headless machine:
 

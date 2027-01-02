@@ -438,7 +438,8 @@ pub fn status_with(
     Ok((out.trim_end().to_owned(), todo_count))
 }
 
-/// Lists held uploads, or lets one through once, as Upload anyway does: the
+/// Lists held uploads, or lets one through once after approval at this
+/// computer, as Upload anyway does: the
 /// next upload of that folder within an hour is not held, and its schedule
 /// runs within a minute.
 #[cfg(test)]
@@ -491,6 +492,7 @@ pub fn holds_command_with(
                 if source.is_empty() { String::new() } else { format!(" / {source}") }
             )
         })?;
+    let how = security::approve_release()?;
     let t = now();
     db.execute(
         "INSERT OR REPLACE INTO meta VALUES(?,?)",
@@ -508,7 +510,7 @@ pub fn holds_command_with(
         params![
             t,
             "guard",
-            format!("Upload anyway chosen for {dest} {source} from the command line")
+            format!("Upload anyway chosen for {dest} {source} from the command line{how}")
         ],
     )?;
     Ok(format!(

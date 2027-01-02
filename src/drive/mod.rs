@@ -275,7 +275,8 @@ pub enum Action {
         #[arg(long)]
         device: String,
         /// The held upload's destination folder (as listed) to upload anyway,
-        /// once, within the next hour.
+        /// once, within the next hour. Asks for your sign-in (Windows Hello,
+        /// Touch ID or polkit) unless nobody is signed in at a screen.
         #[arg(long, value_name = "DEST")]
         allow: Option<String>,
         /// The held upload's source folder, when it is not the entire source.

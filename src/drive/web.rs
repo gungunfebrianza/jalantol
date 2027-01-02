@@ -388,8 +388,8 @@ impl Hub {
             _ => bail!("invalid peer request"),
         }
     }
-    fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
-        self.step_up(field(v, "op")?)?;
+    pub(super) fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        self.step_up(security::approval(v)?)?;
         match field(v, "op")? {
             "permissions" => {
                 let device = field(v, "device")?;

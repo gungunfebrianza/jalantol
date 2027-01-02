@@ -8,6 +8,16 @@ Release notes for each tagged version. Older releases are described on the
 Jalantol moved to <https://github.com/bantunetizen-enterprise/jalantol>.
 `jalantol update` and the Scoop and Homebrew packages look for releases there.
 
+### Changes
+
+- **Upload anyway** on an upload the ransomware guard holds, and turning a
+  folder's guard **Off**, now ask for your sign-in on the dashboard's computer
+  (Windows Hello, Touch ID or your account password, polkit on Linux), so a
+  program running as you cannot release its own hold in silence. `jalantol drive holds --allow`
+  asks too. Linux and macOS computers where nobody is signed in at a
+  screen, such as servers, release without it, and the event log says so.
+  Scripts that release holds on a desktop computer now wait for that prompt.
+
 ### Fixes
 
 - Desktop app: questions before risky actions (stop sharing, forget or replace

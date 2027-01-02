@@ -1025,7 +1025,9 @@ $("new").onclick = () => {
         $("submit").textContent = res.guard ? "Upload anyway" : when === "once" ? "Queue upload" : "Save schedule";
         return true;
       }
-      if ($("guardmode")) plan.guard = $("guardmode").value;
+      // Only a changed setting: turning the guard off asks for the OS sign-in.
+      const guard = $("guardmode");
+      plan.guard = guard && !guard.selectedOptions[0].defaultSelected ? guard.value : undefined;
       await api("queue", plan);
       go(plan.rule === "once" ? "Transfers" : "Schedules");
       notify("Saved on " + plan.device);

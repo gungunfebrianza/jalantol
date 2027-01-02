@@ -3565,6 +3565,64 @@ fn folders_held_at_the_same_moment_all_stay_held() -> Result<()> {
 }
 
 #[test]
+fn releasing_a_held_upload_needs_approval() -> Result<()> {
+    let (_tmp, h, _data) = fixture(false);
+    let files = documents(&h.root)?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    scramble(&h.root, &files)?;
+    assert!(h.scan("", "archive", "once", true, "").is_err());
+    let vault = [8u8; 32];
+    let release = || status::holds_command(&h.dir, &vault, "studio", Some("archive"), "");
+    let ask = |v: Value| h.dashboard(&v);
+    let upload = json!({"op":"queue","device":"studio","source":"","dest":"archive","rule":"once","token":"none"});
+    let with = |k: &str, value: Value| {
+        let mut v = upload.clone();
+        v[k] = value;
+        v
+    };
+    // Nobody approves: every way past the guard is closed, and nothing changes.
+    security::PERSON.set((false, true));
+    let allow = json!({"op":"allow","device":"studio","source":"","dest":"archive"});
+    for v in [
+        allow.clone(),
+        with("allow", json!(true)),
+        with("guard", json!("off")),
+    ] {
+        let e = ask(v).unwrap_err().to_string();
+        assert!(e.starts_with("refused to "), "{e}");
+    }
+    assert!(release().is_err());
+    assert_eq!(h.guard_mode("", "archive")?, guard::Mode::Normal);
+    assert_eq!(h.holds()?.len(), 1);
+    assert!(!h.take_allowance("", "archive")?);
+    // An ordinary upload, or a stricter guard, asks nothing.
+    for v in [upload.clone(), with("guard", json!("strict"))] {
+        let e = ask(v).unwrap_err().to_string();
+        assert!(!e.starts_with("refused to "), "{e}");
+    }
+    // Nobody to ask: a server can still be released, and the log says how.
+    security::PERSON.set((false, false));
+    release()?;
+    assert!(h.take_allowance("", "archive")?);
+    ask(allow.clone())?;
+    assert!(h.take_allowance("", "archive")?);
+    h.flush_log();
+    let logged: i64 = h.db().query_row(
+        "SELECT count(*) FROM events WHERE detail LIKE '%nobody is signed in at the screen%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(logged, 2);
+    // Other sensitive actions have no such exception.
+    assert!(h.step_up("kit").is_err());
+    security::PERSON.set((true, true));
+    ask(allow)?;
+    assert!(h.take_allowance("", "archive")?);
+    Ok(())
+}
+
+#[test]
 fn run_ids_never_repeat_and_keep_their_program_salt() {
     let ids: Vec<i64> = (0..2000).map(|_| scan::run_id()).collect();
     assert!(ids.windows(2).all(|w| w[1] > w[0]));
