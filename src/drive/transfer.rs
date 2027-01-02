@@ -198,6 +198,26 @@ struct Place {
     tag: String,
 }
 impl Job {
+    /// The same file, to be uploaded again as a new object. `st` is the file as
+    /// it was just hashed: an editor that saves by replacing the file gives it
+    /// a new identity, and the upload checks that too.
+    pub(super) fn start_over(&mut self, st: scan::Stamp) {
+        self.size = st.size;
+        self.modified = st.modified;
+        self.change = st.change;
+        self.file_id = st.file_id;
+        self.remote.clear();
+        self.parent.clear();
+        self.checksum.clear();
+        self.session.clear();
+        self.marker.clear();
+        self.reservation = None;
+        self.original_name = None;
+        self.done = 0;
+        self.retries = 0;
+        self.quarantined = 0;
+        self.created = now();
+    }
     fn payload(&self) -> u64 {
         if self.encrypted {
             CHUNK - OVERHEAD
@@ -343,7 +363,7 @@ impl Job {
                 google.download_range(&self.remote, i * CHUNK, (end * CHUNK).min(total), total)?;
             for index in i..end {
                 bytes.resize((total - index * CHUNK).min(CHUNK) as usize, 0);
-                stream.read_exact(&mut bytes)?;
+                stream.read_exact(&mut bytes).map_err(google::cut_off)?;
                 wire.update(&bytes);
                 let decrypted;
                 let plain: &[u8] = match key {
@@ -356,7 +376,10 @@ impl Job {
                 hash.update(plain);
                 output.write_all(plain)?;
             }
-            ensure!(stream.read(&mut [0])? == 0, "extra data after download");
+            ensure!(
+                stream.read(&mut [0]).map_err(google::cut_off)? == 0,
+                "extra data after download"
+            );
             // Grow the range while it is quick, shrink it on a slow link.
             span = if started.elapsed() < Duration::from_secs(20) {
                 (span * 2).min(16)

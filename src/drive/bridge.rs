@@ -443,9 +443,9 @@ impl Hub {
             return Ok(result);
         };
         if op == "retry" {
-            self.db().execute("UPDATE jobs SET state='queued',next=0,error='',data=json_set(data,'$.retries',0)
-                WHERE state='review' AND hold=0 AND error LIKE 'retry:%' AND json_extract(data,'$.path') GLOB ?
-                AND json_extract(data,'$.dest')=? AND NOT EXISTS(SELECT 1 FROM invalid WHERE job=jobs.id)", params![format!("{channel}/*"),dest])?;
+            self.db().execute(&format!("UPDATE jobs SET state='queued',next=0,error='',data=json_set(data,'$.retries',0)
+                WHERE state='review' AND hold=0 AND {} AND json_extract(data,'$.path') GLOB ?
+                AND json_extract(data,'$.dest')=? AND NOT EXISTS(SELECT 1 FROM invalid WHERE job=jobs.id)", queue::GAVE_UP), params![format!("{channel}/*"),dest])?;
             self.db().execute(
                 "UPDATE schedules SET next=? WHERE source=? AND dest=? AND rule='watch'",
                 params![now(), channel, dest],
@@ -471,12 +471,12 @@ impl Hub {
         let db = self.db();
         let (snap,scan_error):(Option<i64>,bool)=db.query_row(
             "SELECT (SELECT max(id) FROM snapshots WHERE source=?1 AND dest=?2),error!='' FROM schedules WHERE source=?1 AND dest=?2 AND rule='watch'",params![channel,dest],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let stats=db.query_row("SELECT count(*),coalesce(sum(state IN ('done','restoring') AND bad=0),0),
+        let stats=db.query_row(&format!("SELECT count(*),coalesce(sum(state IN ('done','restoring') AND bad=0),0),
             coalesce(sum(bad OR state IN ('cancelled','review') OR hold),0),
-            coalesce(sum(state='review' AND hold=0 AND error LIKE 'retry:%' AND bad=0),0),
+            coalesce(sum(state='review' AND hold=0 AND {} AND bad=0),0),
             coalesce(sum(size),0),coalesce(sum(CASE WHEN state IN ('done','restoring') THEN size ELSE min(done,size) END),0),min(CASE WHEN state='queued' AND error LIKE 'retry:%' THEN next END)
             FROM (SELECT state,hold,error,next,EXISTS(SELECT 1 FROM invalid WHERE job=j.id) AS bad,
-            json_extract(data,'$.size') AS size,json_extract(data,'$.done') AS done FROM members m JOIN jobs j ON j.id=m.job WHERE m.snap=?)",[snap],
+            json_extract(data,'$.size') AS size,json_extract(data,'$.done') AS done FROM members m JOIN jobs j ON j.id=m.job WHERE m.snap=?)", queue::GAVE_UP),[snap],
             |r|Ok(json!({"files":r.get::<_,u64>(0)?,"complete":r.get::<_,u64>(1)?,"blocked":r.get::<_,u64>(2)?,"retryable":r.get::<_,u64>(3)?,"bytes":r.get::<_,u64>(4)?,"sent":r.get::<_,u64>(5)?,"retry_at":r.get::<_,Option<i64>>(6)?})))?;
         result
             .as_object_mut()

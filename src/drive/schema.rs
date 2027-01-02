@@ -142,7 +142,7 @@ CREATE TRIGGER clear_member AFTER DELETE ON invalid
 CREATE VIEW ready_snapshots AS SELECT s.* FROM snapshots s JOIN snap_summary z ON s.id=z.snap
   WHERE z.files>0 AND NOT EXISTS(SELECT 1 FROM unfinished WHERE snap=s.id)
   AND NOT EXISTS(SELECT 1 FROM blocked WHERE snap=s.id);
-CREATE VIEW live_pins AS SELECT remote FROM pinned WHERE expires IS NULL OR expires>CAST(strftime('%s','now') AS INTEGER);
+CREATE VIEW live_pins AS SELECT remote FROM pinned WHERE kit IS NOT NULL OR expires IS NULL OR expires>CAST(strftime('%s','now') AS INTEGER);
 ";
 
 // Full-text history search. Only installed when this SQLite build has FTS5 trigram.

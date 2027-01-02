@@ -549,7 +549,15 @@ impl Hub {
             .collect::<rusqlite::Result<Vec<_>>>()?
         ))
     }
+    /// Exports a kit the owner asked for. It stays until the owner deletes it.
     pub fn kit(&self, key: &[u8; 32]) -> Result<PathBuf> {
+        self.export_kit(key, "")
+    }
+    /// Exports a kit on the agent's own schedule; only the newest two stay.
+    pub(super) fn kit_automatic(&self, key: &[u8; 32]) -> Result<PathBuf> {
+        self.export_kit(key, AUTO)
+    }
+    fn export_kit(&self, key: &[u8; 32], mark: &str) -> Result<PathBuf> {
         let tag = hex::encode(auth::random::<16>()?);
         // A readable local date to the second, and a counter for a second
         // export within the same second.
@@ -557,9 +565,9 @@ impl Hub {
         let out = (1..)
             .map(|n| {
                 self.restore.join(if n == 1 {
-                    format!("jalantol-{}-{stamp}.jtkit", self.device)
+                    format!("jalantol-{}-{stamp}{mark}.jtkit", self.device)
                 } else {
-                    format!("jalantol-{}-{stamp}-{n}.jtkit", self.device)
+                    format!("jalantol-{}-{stamp}-{n}{mark}.jtkit", self.device)
                 })
             })
             .find(|p| !p.exists())
@@ -610,7 +618,7 @@ impl Hub {
                         )?
                         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
-                    tx.execute("INSERT INTO pinned SELECT j_remote,?,NULL FROM jobs WHERE state IN ('done','restoring') AND j_remote!='' ON CONFLICT(remote) DO UPDATE SET kit=excluded.kit,expires=NULL",[&tag])?;
+                    tx.execute("INSERT INTO pinned SELECT j_remote,?,NULL FROM jobs WHERE state IN ('done','restoring') AND j_remote!='' ON CONFLICT(remote) DO UPDATE SET kit=excluded.kit",[&tag])?;
                     snapshot = reader.unchecked_transaction()?;
                     snapshot.query_row("SELECT count(*) FROM meta", [], |_| Ok(()))?;
                     tx.commit()?;
@@ -659,8 +667,13 @@ impl Hub {
                 // and release pins from kits older than the newest two.
                 let mut db = self.db();
                 let tx = db.transaction()?;
+                // An object a paired device also asked for stays until that ends.
                 tx.execute(
-                    "DELETE FROM pinned WHERE kit IS NOT NULL AND kit NOT IN (?,?)",
+                    "DELETE FROM pinned WHERE kit NOT IN (?1,?2) AND expires IS NULL",
+                    params![tag, previous],
+                )?;
+                tx.execute(
+                    "UPDATE pinned SET kit=NULL WHERE kit NOT IN (?1,?2)",
                     params![tag, previous],
                 )?;
                 tx.execute("INSERT OR REPLACE INTO meta VALUES('kit_last',?)", [&tag])?;
@@ -684,16 +697,16 @@ impl Hub {
                 return Err(e);
             }
         };
-        // Rotate older local kits for this device (keep the newest 2, matching
+        // Rotate older automatic kits of this device (keep the newest 2, matching
         // Drive kit retention so hourly `autokit` never fills `restore_dir`).
-        let prefix = format!("jalantol-{}-", self.device);
+        // Kits the owner exported are never removed.
         let mut local_kits: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&self.restore)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
-                if !name.starts_with(&prefix) || !name.ends_with(".jtkit") {
+                if !automatic_kit(&name, &self.device) {
                     return None;
                 }
                 let meta = e.metadata().ok()?;
@@ -740,6 +753,29 @@ impl Hub {
         let size = file.metadata()?.len();
         Ok((name.to_owned(), file, size))
     }
+}
+
+/// Ends the name of a kit the agent exported by itself.
+const AUTO: &str = "-auto";
+
+/// `jalantol-DEVICE-YYYY-MM-DD-HHMMSS[-N]-auto.jtkit` for exactly this device:
+/// `studio` must not match a kit of `studio-2`.
+fn automatic_kit(name: &str, device: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix("jalantol-")
+        .and_then(|r| r.strip_prefix(device))
+        .and_then(|r| r.strip_prefix('-'))
+        .and_then(|r| r.strip_suffix(".jtkit"))
+        .and_then(|r| r.strip_suffix(AUTO))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = stamp.split('-').collect();
+    matches!(parts.len(), 4 | 5)
+        && parts.iter().zip([4, 2, 2, 6]).all(|(p, n)| p.len() == n)
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn read_kit(

@@ -31,6 +31,8 @@ struct Found {
     object: String,
     rel: String,
     encrypted: bool,
+    /// Encrypted so that the same file gives the same bytes again.
+    repeatable: bool,
     /// Plaintext bytes, as recorded at upload.
     length: u64,
     /// Bytes stored on Drive.
@@ -119,6 +121,10 @@ fn kind(props: &Value) -> Option<bool> {
         Some("encrypted-v1" | "encrypted-v2") => Some(true),
         _ => None,
     }
+}
+
+fn repeatable(props: &Value) -> bool {
+    props["jalantol"] == "encrypted-v2"
 }
 
 fn number(v: &Value) -> Option<u64> {
@@ -224,6 +230,7 @@ fn scan(google: &google::Google, pick: &Pick, keep_all: bool) -> Result<Inventor
                     object: target.to_owned(),
                     rel: rel.to_owned(),
                     encrypted,
+                    repeatable: repeatable(&meta["appProperties"]),
                     length,
                     size,
                     checksum: meta["sha256Checksum"].as_str().map(String::from),
@@ -257,6 +264,7 @@ fn scan(google: &google::Google, pick: &Pick, keep_all: bool) -> Result<Inventor
                     object: id.to_owned(),
                     rel,
                     encrypted,
+                    repeatable: repeatable(props),
                     length,
                     size,
                     checksum: item["sha256Checksum"].as_str().map(String::from),
@@ -729,16 +737,17 @@ pub fn restore_drive(
     let root = output.canonicalize()?;
     // Files are committed only once they are verified, so one already in
     // place with the recorded length came from an earlier, interrupted run.
-    // Where the upload recorded the plaintext SHA-256, that is checked too.
+    // It may have been edited since, so its contents are checked as well.
     let mut todo = vec![];
-    let mut there = 0usize;
+    let (mut there, mut size_only) = (0usize, 0usize);
     for f in inv.newest.values() {
         let path = files::resolve(&root, &f.rel)?;
         let kept = match fs::symlink_metadata(&path) {
-            Ok(m) if m.is_file() && m.len() == f.length => f
-                .original
-                .as_ref()
-                .is_none_or(|want| files::hash(&path).ok().as_ref() == Some(want)),
+            Ok(m) if m.is_file() && m.len() == f.length => {
+                let known = unaltered(f, &path, key);
+                size_only += usize::from(known.is_none());
+                known.unwrap_or(true)
+            }
             _ => false,
         };
         if kept {
@@ -774,7 +783,7 @@ pub fn restore_drive(
     }
     let mut report = format!(
         "Restored and verified {} of {total} files into {}",
-        total - missed,
+        total - missed - size_only,
         crate::server::shown(&root)
     );
     if there > 0 {
@@ -782,11 +791,51 @@ pub fn restore_drive(
             " ({there} were already there from an earlier run)"
         ));
     }
+    if size_only > 0 {
+        report.push_str(&format!(
+            "\n{} already there had the right size, but this older backup has nothing to check the contents with. Run `jalantol drive restore-drive --compare` on the folder to check them.",
+            files_word(size_only)
+        ));
+    }
     report.push_str(&notes(&inv, pick));
     if !failed.is_empty() {
         bail!("{report}\nFailed:\n  {}", failed.join("\n  "));
     }
     Ok(report)
+}
+
+/// Whether a file an earlier run put in place still has the backed-up contents,
+/// without downloading it. `None` when the backup records nothing to compare with.
+fn unaltered(f: &Found, path: &Path, key: Option<&[u8; 32]>) -> Option<bool> {
+    if let Some(want) = f.original.as_ref() {
+        return Some(files::hash(path).ok().as_ref() == Some(want));
+    }
+    let want = f.checksum.as_ref()?;
+    if !f.encrypted {
+        return Some(files::hash(path).ok().as_ref() == Some(want));
+    }
+    let key = key.filter(|_| f.repeatable)?;
+    // Encrypting it again gives the bytes on Drive, if nothing changed.
+    let wire = (|| -> Result<String> {
+        let mut file = fs::File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![];
+        let mut left = f.length;
+        for i in 0..f.size.div_ceil(CHUNK) {
+            let n = left.min(CHUNK - OVERHEAD);
+            buf.resize(n as usize, 0);
+            file.read_exact(&mut buf)?;
+            hash.update(auth::seal_frame(key, &buf, &frame_tag(f, i))?);
+            left -= n;
+        }
+        Ok(hex::encode(hash.finalize()))
+    })();
+    Some(wire.ok().as_ref() == Some(want))
+}
+
+/// Binds an encrypted frame to its object, position and file length.
+fn frame_tag(f: &Found, i: u64) -> String {
+    format!("jalantol-v1/{}/{i}/{}", f.object, f.length)
 }
 
 fn restore_one(
@@ -800,6 +849,11 @@ fn restore_one(
         "renamed or moved in Drive after upload; a recovery kit restores it by its recorded path"
     );
     let path = files::resolve(root, &f.rel)?;
+    // Perhaps edited since an earlier run: that is not ours to overwrite.
+    ensure!(
+        fs::symlink_metadata(&path).is_err(),
+        "the file already there differs from the backup and was kept; move it away and run the restore again with --resume"
+    );
     let mut tmp = files::stage(&path)?;
     ensure!(
         tmp.path().canonicalize()?.starts_with(root),
@@ -838,12 +892,8 @@ fn fetch(
             hash.update(&buf);
             if f.encrypted {
                 let key = key.context("backup key required")?;
-                let plain = auth::unseal(
-                    key,
-                    &buf,
-                    &format!("jalantol-v1/{}/{i}/{}", f.object, f.length),
-                )
-                .context("wrong backup key, or the object was changed")?;
+                let plain = auth::unseal(key, &buf, &frame_tag(f, i))
+                    .context("wrong backup key, or the object was changed")?;
                 written += plain.len() as u64;
                 out.write_all(&plain)?;
             } else {
@@ -1109,7 +1159,7 @@ impl Hub {
                 return self.upload_kit(&path);
             }
         }
-        let file = self.kit(key)?;
+        let file = self.kit_automatic(key)?;
         self.upload_kit(&file)
     }
 }

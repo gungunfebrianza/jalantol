@@ -28,6 +28,23 @@ Jalantol moved to <https://github.com/bantunetizen-enterprise/jalantol>.
   checked.
 - Browser uploads are no longer sent unchecked when the browser could not hash
   the file: they fail and can be tried again.
+- Drive, with **Reuse verified content** on: a satellite now asks the other
+  devices, through its coordinator, to keep the objects its backups share. Before,
+  cleanup on the owning device could move them to the Drive Trash after 30 days.
+  A device may now be away for 180 days, and a newer recovery kit no longer ends
+  that protection. Update every paired device, the coordinator included.
+- Recovery kits you export yourself are never deleted. Only kits the agent makes
+  on its own, now named `...-auto.jtkit`, are limited to the newest two.
+- **Repair** and **New version** work on files an editor saved by replacing them.
+- A connection that breaks while Jalantol reads a Drive copy back is tried again
+  instead of waiting in review.
+- **Retry** from Baper, and its automatic retry, restart uploads that gave up
+  after a long outage. Uploads that failed a check still wait for you.
+- `jalantol drive restore-drive --resume` also checks the contents of encrypted
+  files already there. A file that differs is kept and listed, and files it can
+  only compare by size are no longer counted as verified.
+- `jalantol drive retention` stops when the saved settings cannot be read,
+  instead of pruning with the default ones.
 
 ### Send to Jalantol, from the right-click menu
 

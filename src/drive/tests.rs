@@ -25,6 +25,8 @@ struct Store {
     lost: bool,
     corrupt: bool,
     corrupt_download: bool,
+    /// The next download breaks off halfway.
+    cut: bool,
     tags: BTreeMap<String, Value>,
     trashed: Vec<String>,
     /// Name, parents, kind and creation order of every file and folder.
@@ -267,6 +269,23 @@ async fn simulate(
         *s.calls.entry("download").or_default() += 1;
         if s.corrupt_download {
             return b"wrong".to_vec().into_response();
+        }
+        if std::mem::take(&mut s.cut) {
+            let bytes = &s.files[id];
+            let half = Bytes::from(bytes[..bytes.len() / 2].to_vec());
+            let (send, parts) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                let _ = send.send(Ok(half)).await;
+                // Late enough for the headers and the first half to arrive.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let _ = send.send(Err(std::io::Error::other("cut"))).await;
+            });
+            return Response::builder()
+                .header("content-length", bytes.len())
+                .body(axum::body::Body::from_stream(
+                    tokio_stream::wrappers::ReceiverStream::new(parts),
+                ))
+                .unwrap();
         }
         let bytes = &s.files[id];
         if let Some(range) = headers.get("range") {
@@ -1063,7 +1082,7 @@ fn baper_watch_only_confirms_a_complete_verified_snapshot() -> Result<()> {
     receipt()?;
     assert_eq!(job(&h)?.0, "review");
     h.db()
-        .execute("UPDATE jobs SET error='retry: timeout'", [])?;
+        .execute("UPDATE jobs SET error='Gave up after 25 attempts over 30 hours while other uploads verified. Last error: retry: timeout'", [])?;
     receipt()?;
     assert_eq!(job(&h)?.0, "queued");
     Ok(())
@@ -1200,6 +1219,284 @@ fn paired_agent_uses_shared_budget_and_keeps_files_local() -> Result<()> {
             .call(&url1, &json!({"op":"reserve","bytes":10}))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn a_copy_another_device_uses_survives_cleanup_on_its_owner() -> Result<()> {
+    // Two satellites that know only the coordinator: `spark` reuses a file of `mac`.
+    let (_a, mut owner, data) = fixture(false);
+    let (_b, mut borrower, theirs) = fixture(false);
+    let (_c, mut coordinator, _) = fixture(false);
+    let (l1, url1) = listener();
+    let (l2, url2) = listener();
+    let (l3, url3) = listener();
+    let prefs = serde_json::to_string(&Prefs {
+        dedup: true,
+        keep_versions: 1,
+        ..Default::default()
+    })?;
+    let c = Arc::get_mut(&mut coordinator).unwrap();
+    c.device = "pc".into();
+    for (hub, name, url, key) in [
+        (&mut owner, "mac", &url2, "a"),
+        (&mut borrower, "spark", &url3, "b"),
+    ] {
+        let s = Arc::get_mut(hub).unwrap();
+        s.device = name.into();
+        s.coordinator = Some(url1.clone());
+        s.pair = Some(key.repeat(64).into());
+        s.set("prefs", &prefs)?;
+        c.peers.insert(name.into(), url.clone());
+        c.runtime.keys.insert(name.into(), key.repeat(64).into());
+    }
+    c.set("prefs", &prefs)?;
+    let rt = runtime();
+    for (l, hub) in [(l1, &coordinator), (l2, &owner), (l3, &borrower)] {
+        rt.spawn(web::serve(l, "owner".into(), hub.clone()));
+    }
+    fs::write(owner.root.join("model.bin"), "abc")?;
+    owner.scan("", "archive", "once", true, "")?;
+    while owner.work()? {}
+    let shared = owner.version(1)?.remote;
+    // Both simulators stand for the same Drive account.
+    {
+        let (from, mut to) = (data.lock().unwrap(), theirs.lock().unwrap());
+        to.files = from.files.clone();
+        to.finished = from.finished.clone();
+        to.meta = from.meta.clone();
+        to.tags = from.tags.clone();
+        to.next = 100;
+    }
+    fs::write(borrower.root.join("copy.bin"), "abc")?;
+    borrower.scan("", "archive", "once", true, "")?;
+    while borrower.work()? {}
+    assert_eq!(borrower.version(1)?.remote, shared);
+    let held = || -> Result<bool> {
+        Ok(owner.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM live_pins WHERE remote=?)",
+            [&shared],
+            |r| r.get(0),
+        )?)
+    };
+    assert!(held()?);
+    // Recovery kits come and go without ending what the other device asked for.
+    for _ in 0..2 {
+        owner.kit(&[3; 32])?;
+    }
+    fs::write(owner.root.join("model.bin"), "newer")?;
+    owner.scan("", "archive", "once", true, "")?;
+    while owner.work()? {}
+    owner
+        .db()
+        .execute("UPDATE jobs SET state='review' WHERE j_remote=?", [&shared])?;
+    for _ in 0..2 {
+        owner.kit(&[3; 32])?;
+    }
+    owner
+        .db()
+        .execute("UPDATE jobs SET state='done' WHERE j_remote=?", [&shared])?;
+    assert!(held()?, "a newer kit ended the other device's claim");
+    // The claim ran out, and the owner pruned its own history meanwhile.
+    owner.db().execute("DELETE FROM pinned", [])?;
+    owner
+        .db()
+        .execute("UPDATE snapshots SET at=1700000000", [])?;
+    let clean = || -> Result<Value> {
+        Ok(serde_json::from_str(&reliability::retention_cli(
+            &owner.dir,
+            &owner.vault,
+            "mac",
+            true,
+            true,
+            Some(&owner.google),
+            true,
+        )?)?)
+    };
+    assert_eq!(clean()?["versions"][0]["path"], "model.bin");
+    owner.db().execute("UPDATE retired SET at=0", [])?;
+    // The daily request reaches the owner through the coordinator, in time.
+    borrower.renew_pins()?;
+    assert!(held()?);
+    assert_eq!(clean()?["trashed"], 0);
+    assert!(data.lock().unwrap().trashed.is_empty());
+    // Without it the object would have gone.
+    owner.db().execute("DELETE FROM pinned", [])?;
+    assert_eq!(clean()?["trashed"], 1);
+    assert_eq!(data.lock().unwrap().trashed, vec![shared]);
+    Ok(())
+}
+
+#[test]
+fn only_automatic_kits_of_this_device_are_rotated() -> Result<()> {
+    let (_tmp, h, _) = fixture(false);
+    fs::write(h.root.join("a.txt"), "one")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let key = [3u8; 32];
+    let mine = h.kit(&key)?;
+    let others = [
+        "jalantol-studio-2-2026-01-01-000000-auto.jtkit",
+        "jalantol-studio-backup-2026-01-01-000000-auto.jtkit",
+        "jalantol-studio-2026-01-01-000000.jtkit",
+        "jalantol-studio-before-the-move.jtkit",
+    ];
+    for name in others {
+        fs::write(h.restore.join(name), "kept")?;
+    }
+    let mut made = vec![];
+    for _ in 0..4 {
+        made.push(h.kit_automatic(&key)?);
+    }
+    assert!(mine.is_file());
+    for name in others {
+        assert!(h.restore.join(name).is_file(), "{name}");
+    }
+    let left = files_named(&h.restore, "jalantol-studio-20")
+        .into_iter()
+        .filter(|n| n.ends_with("-auto.jtkit"))
+        .count();
+    assert_eq!(left, 2);
+    assert!(made[3].is_file());
+    Ok(())
+}
+
+/// Saves as many editors do: a new file moved over the old one.
+fn replace(path: &std::path::Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+#[test]
+fn a_replaced_file_can_be_repaired_and_uploaded_again() -> Result<()> {
+    let (_tmp, h, data) = fixture(false);
+    let path = h.root.join("letter.txt");
+    fs::write(&path, "hello")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    let old = h.version(1)?.remote;
+    data.lock().unwrap().corrupt_download = true;
+    assert_eq!(h.scrub(4)?["bad"], 1);
+    data.lock().unwrap().corrupt_download = false;
+    replace(&path, "hello")?;
+    assert_eq!(h.repair()?["queued"], 1);
+    while h.work()? {}
+    assert_ne!(h.version(1)?.remote, old);
+    replace(&path, "changed")?;
+    h.on_device(&json!({"op":"new_version","id":1}))?;
+    while h.work()? {}
+    let (state, j) = job(&h)?;
+    assert_eq!((state.as_str(), j.size), ("done", 7));
+    Ok(())
+}
+
+#[test]
+fn a_broken_connection_while_reading_back_is_tried_again() -> Result<()> {
+    let (_tmp, h, data) = fixture(true);
+    h.set(
+        "prefs",
+        &serde_json::to_string(&Prefs {
+            dedup: true,
+            ..Default::default()
+        })?,
+    )?;
+    fs::write(h.root.join("one.txt"), "hello")?;
+    h.scan("", "archive", "once", true, "")?;
+    while h.work()? {}
+    // A second path for the same content is read back before it counts.
+    fs::write(h.root.join("two.txt"), "hello")?;
+    h.scan("", "archive", "once", true, "")?;
+    data.lock().unwrap().cut = true;
+    h.work()?;
+    let error: String = h
+        .db()
+        .query_row("SELECT error FROM jobs WHERE id=2", [], |r| r.get(0))?;
+    assert!(error.starts_with("retry: the connection"), "{error}");
+    assert_eq!(job(&h)?.0, "queued");
+    h.db().execute("UPDATE jobs SET next=0", [])?;
+    while h.work()? {}
+    assert_eq!(job(&h)?.0, "done");
+    // It is no evidence of damage either.
+    data.lock().unwrap().cut = true;
+    assert!(h.scrub(4).is_err());
+    assert_eq!(h.scrub(4)?["bad"], 0);
+    Ok(())
+}
+
+#[test]
+fn a_resumed_restore_notices_a_file_changed_since() -> Result<()> {
+    for encrypted in [true, false] {
+        let (tmp, h, data) = fixture(encrypted);
+        fs::write(h.root.join("notes.txt"), "backup")?;
+        // More than one encrypted frame.
+        let big = vec![7u8; transfer::CHUNK as usize + 99];
+        fs::write(h.root.join("big.bin"), &big)?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+        let out = tmp.path().join("rescued");
+        let run = |resume| {
+            let key = h.backup.as_deref();
+            rescue::restore_drive(&h.google, &pick("studio", None), &out, resume, key)
+        };
+        run(false)?;
+        let report = run(true)?;
+        assert!(
+            report.contains("verified 2 of 2") && report.contains("2 were already there"),
+            "{report}"
+        );
+        // Same length, other contents.
+        fs::write(out.join("archive/notes.txt"), "edited")?;
+        let mut other = big.clone();
+        *other.last_mut().unwrap() = 8;
+        fs::write(out.join("archive/big.bin"), other)?;
+        let report = run(true).unwrap_err().to_string();
+        assert!(
+            report.contains("verified 0 of 2") && report.matches("was kept").count() == 2,
+            "{report}"
+        );
+        // Kept as it was, and restored once it is out of the way.
+        assert_eq!(fs::read(out.join("archive/notes.txt"))?, b"edited");
+        for name in ["notes.txt", "big.bin"] {
+            fs::remove_file(out.join("archive").join(name))?;
+        }
+        run(true)?;
+        assert!(fs::read(out.join("archive/big.bin"))? == big);
+        if encrypted {
+            // Frames of the first format cannot be made again: say what was not checked.
+            for m in data.lock().unwrap().meta.values_mut() {
+                if m["appProperties"]["jalantol"] == "encrypted-v2" {
+                    m["appProperties"]["jalantol"] = json!("encrypted-v1");
+                }
+            }
+            let report = run(true)?;
+            assert!(
+                report.contains("verified 0 of 2") && report.contains("2 files already there"),
+                "{report}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_retention_settings_stop_pruning() -> Result<()> {
+    let (_tmp, h, _) = fixture(false);
+    for text in ["a", "b", "c", "d", "e"] {
+        fs::write(h.root.join("doc.txt"), text)?;
+        h.scan("", "archive", "once", true, "")?;
+        while h.work()? {}
+    }
+    h.db().execute("UPDATE snapshots SET at=1700000000", [])?;
+    h.db()
+        .execute("INSERT OR REPLACE INTO meta VALUES('prefs','{broken')", [])?;
+    let run = reliability::retention_cli(&h.dir, &h.vault, "studio", true, false, None, true);
+    assert!(run.unwrap_err().to_string().contains("nothing was pruned"));
+    let n: i64 = h
+        .db()
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
+    assert_eq!(n, 5);
     Ok(())
 }
 
@@ -2354,7 +2651,7 @@ fn recovery_kit_pins_content_and_partial_snapshots_never_export() -> Result<()> 
 
 #[test]
 fn local_bridge_scopes_watch_and_retries() -> Result<()> {
-    let (_dir, h, _) = fixture(false);
+    let (_dir, h, data) = fixture(false);
     let channel = "Baper-0123456789abcdef01234567-0123456789abcdef";
     let key = "a".repeat(64);
     let call = |op: &str| h.project_api(channel, op, &key, &Value::Null);
@@ -2374,8 +2671,22 @@ fn local_bridge_scopes_watch_and_retries() -> Result<()> {
         .execute("UPDATE jobs SET state='review',error='checksum failed'", [])?;
     call("retry")?;
     assert_eq!(call("progress")?["blocked"], 1);
-    h.db()
-        .execute("UPDATE jobs SET error='retry: network'", [])?;
+    // Reach review as the worker does: a day of failures while others work.
+    h.db().execute(
+        "UPDATE jobs SET state='queued',error='',next=0,data=json_set(data,'$.retries',24,'$.retry_since',?)",
+        [now() - 2 * 86_400],
+    )?;
+    h.runtime
+        .last_ok
+        .store(now(), std::sync::atomic::Ordering::Relaxed);
+    data.lock().unwrap().interrupt = true;
+    h.work()?;
+    assert_eq!(job(&h)?.0, "review");
+    let stuck = call("status")?;
+    assert_eq!(
+        (&stuck["blocked"], &stuck["retryable"]),
+        (&json!(1), &json!(1))
+    );
     call("retry")?;
     assert_eq!(call("events")?["blocked"], 0);
     assert_eq!(call("pause")?["paused"], true);

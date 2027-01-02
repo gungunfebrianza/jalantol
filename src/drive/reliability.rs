@@ -291,7 +291,7 @@ impl Hub {
           DELETE FROM managed WHERE remote NOT IN (SELECT j_remote FROM jobs WHERE j_remote!='')
             AND remote NOT IN (SELECT j_marker FROM jobs WHERE j_marker!='')
             AND remote NOT IN (SELECT remote FROM retired);
-          DELETE FROM pinned WHERE expires IS NOT NULL AND expires<CAST(strftime('%s','now') AS INTEGER);
+          DELETE FROM pinned WHERE kit IS NULL AND expires IS NOT NULL AND expires<CAST(strftime('%s','now') AS INTEGER);
           DELETE FROM hash_cache WHERE checked<CAST(strftime('%s','now') AS INTEGER)-90*86400;
           DELETE FROM remote_state WHERE remote NOT IN (SELECT j_remote FROM jobs WHERE j_remote!='') AND remote NOT IN (SELECT remote FROM retired);
           DELETE FROM meta WHERE k LIKE 'guard_allow:%' AND CAST(v AS INTEGER)<CAST(strftime('%s','now') AS INTEGER)-3600;
@@ -702,17 +702,7 @@ impl Hub {
             {
                 continue;
             }
-            j.modified = queue::modified(&file.metadata()?);
-            j.remote.clear();
-            j.parent.clear();
-            j.checksum.clear();
-            j.session.clear();
-            j.reservation = None;
-            j.original_name = None;
-            j.marker.clear();
-            j.done = 0;
-            j.retries = 0;
-            j.created = now();
+            j.start_over(scan::stamp(&file)?);
             let mut db = self.db();
             let tx = db.transaction()?;
             tx.execute(
@@ -877,67 +867,22 @@ impl Hub {
         members::collect(db)?;
         Ok(())
     }
-    fn unreferenced(&self, remote: &str) -> Result<bool> {
-        Ok(self.reader()?.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=?1)
-             AND NOT EXISTS(SELECT 1 FROM live_pins WHERE remote=?1)
-             AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",
-            [remote],
-            |r| r.get(0),
-        )?)
-    }
     fn cloud_plan(&self, apply: bool, approved: &Value) -> Result<Value> {
         let tag = self.catalog_tag()?;
-        let candidates = self
-            .reader()?
-            .prepare(
-                "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
-                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
-                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
-                 ORDER BY at,remote LIMIT 100",
-            )?
-            .query_map([now() - 86400], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let candidates = retired(&*self.reader()?)?;
         let mut objects = Vec::new();
-        for data in candidates {
-            let j: Job = serde_json::from_str(&data)?;
-            if !self.unreferenced(&j.remote)? {
-                continue;
-            }
-            let Some(m) = self.google.meta(&j.remote)? else {
-                // Already deleted externally: retire the zombie row so LIMIT 100 never wedges.
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
+        for j in candidates {
+            let entry = match inspect(&self.google, &tag, &j)? {
+                Retired::Ours(entry) => entry,
+                Retired::Gone => {
+                    forget(&self.db(), &j.remote)?;
+                    continue;
+                }
+                Retired::Foreign => {
+                    disown(&self.db(), &j.remote)?;
+                    continue;
+                }
             };
-            if m["trashed"] == true {
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
-            }
-            let is_marker = !j.marker.is_empty() && j.remote == j.marker;
-            let matches = m["appProperties"]["catalog"] == tag && (is_marker || j.same(&m));
-            if !matches {
-                // Externally modified or belongs to another catalog: drop from `retired`
-                // without touching Drive so mismatched rows never wedge `LIMIT 100`.
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
-            }
-            let obj_size = if is_marker {
-                m["size"]
-                    .as_str()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0)
-            } else {
-                j.total()
-            };
-            let entry = json!({"path":j.path,"dest":j.dest,"remote":j.remote,"size":obj_size,"checksum":j.checksum});
             if apply {
                 if !approved["objects"]
                     .as_array()
@@ -946,14 +891,11 @@ impl Hub {
                     continue;
                 }
                 ensure!(
-                    self.unreferenced(&j.remote)?,
+                    unreferenced(&*self.reader()?, &j.remote)?,
                     "A reference appeared. Review again"
                 );
                 self.google.move_to_trash(&j.remote)?;
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
+                forget(&self.db(), &j.remote)?;
                 self.log(
                     "Drive Trash",
                     &format!("Moved reviewed object {} to Trash", j.remote),
@@ -1043,6 +985,68 @@ impl Hub {
     }
 }
 
+// The rules for moving objects to the Drive Trash, shared by the reviewed
+// cleanup in the dashboard and `drive retention --trash`.
+
+/// What Drive says about an object that history no longer uses.
+enum Retired {
+    /// Ours and unchanged: may go to the Trash.
+    Ours(Value),
+    /// Deleted or trashed already: nothing left to track.
+    Gone,
+    /// Changed outside Jalantol, or from another catalog: never touched.
+    Foreign,
+}
+/// Objects unused for a day that nothing refers to, oldest first.
+fn retired(db: &Connection) -> Result<Vec<Job>> {
+    db.prepare(
+        "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
+         ORDER BY at,remote LIMIT 100",
+    )?
+    .query_map([now() - 86400], |r| r.get::<_, String>(0))?
+    .map(|data| Ok(serde_json::from_str(&data?)?))
+    .collect()
+}
+/// The last look right before an object goes to the Trash.
+fn unreferenced(db: &Connection, remote: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=?1)
+         AND NOT EXISTS(SELECT 1 FROM live_pins WHERE remote=?1)
+         AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",
+        [remote],
+        |r| r.get(0),
+    )?)
+}
+fn inspect(google: &google::Google, tag: &str, j: &Job) -> Result<Retired> {
+    let Some(m) = google.meta(&j.remote)?.filter(|m| m["trashed"] != true) else {
+        return Ok(Retired::Gone);
+    };
+    let marker = !j.marker.is_empty() && j.remote == j.marker;
+    if m["appProperties"]["catalog"] != tag || !(marker || j.same(&m)) {
+        return Ok(Retired::Foreign);
+    }
+    let size = if marker {
+        m["size"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
+    } else {
+        j.total()
+    };
+    Ok(Retired::Ours(
+        json!({"path":j.path,"dest":j.dest,"remote":j.remote,"size":size,"checksum":j.checksum}),
+    ))
+}
+/// Stops offering an object, so it never blocks the ones behind it.
+fn disown(db: &Connection, remote: &str) -> Result<()> {
+    db.execute("DELETE FROM retired WHERE remote=?", [remote])?;
+    Ok(())
+}
+fn forget(db: &Connection, remote: &str) -> Result<()> {
+    db.execute("DELETE FROM managed WHERE remote=?", [remote])?;
+    disown(db, remote)
+}
+
 /// Preview or apply history pruning (and optional Drive Trash cleanup of retired
 /// objects older than 24h) directly on a device catalog, for headless satellites.
 pub(super) fn retention_cli(
@@ -1075,7 +1079,9 @@ pub(super) fn retention_cli(
             r.get::<_, String>(0)
         })
         .optional()?
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .context("the saved retention settings cannot be read, so nothing was pruned. Save the settings again in the dashboard")?
         .unwrap_or_default();
     let plan = Hub::retention_plan(&db, &prefs)?;
     let snap_count = plan["snapshots"].as_array().map_or(0, Vec::len);
@@ -1099,15 +1105,7 @@ pub(super) fn retention_cli(
         )?;
         tx.commit()?;
     }
-    let retired_rows = db
-        .prepare(
-            "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
-             ORDER BY at,remote LIMIT 100",
-        )?
-        .query_map([now() - 86400], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let retired_rows = retired(&db)?;
     let mut trash_objects = Vec::new();
     let mut trashed = 0usize;
     if trash {
@@ -1115,61 +1113,38 @@ pub(super) fn retention_cli(
         let tag: Option<String> = db
             .query_row("SELECT v FROM meta WHERE k='catalog_tag'", [], |r| r.get(0))
             .optional()?;
-        if let Some(tag) = tag {
-            for data in &retired_rows {
-                let j: Job = serde_json::from_str(data)?;
-                let Some(m) = google.meta(&j.remote)? else {
-                    if apply {
-                        db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
-                    continue;
-                };
-                if m["trashed"] == true {
-                    if apply {
-                        db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
+        for j in tag.iter().flat_map(|_| &retired_rows) {
+            let entry = match inspect(google, tag.as_deref().unwrap_or_default(), j)? {
+                Retired::Ours(entry) => entry,
+                // A preview changes nothing, not even the list.
+                Retired::Gone if apply => {
+                    forget(&db, &j.remote)?;
                     continue;
                 }
-                let is_marker = !j.marker.is_empty() && j.remote == j.marker;
-                if m["appProperties"]["catalog"] != tag || (!is_marker && !j.same(&m)) {
-                    if apply {
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
+                Retired::Foreign if apply => {
+                    disown(&db, &j.remote)?;
                     continue;
                 }
-                let obj_size = if is_marker {
-                    m["size"]
-                        .as_str()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0)
-                } else {
-                    j.total()
-                };
-                let entry = json!({
-                    "path": j.path,
-                    "dest": j.dest,
-                    "remote": j.remote,
-                    "size": obj_size,
-                    "checksum": j.checksum,
-                });
-                if apply {
-                    google.move_to_trash(&j.remote)?;
-                    db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                    db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    db.execute(
-                        "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
-                        params![
-                            now(),
-                            "Drive Trash",
-                            format!("Moved reviewed object {} to Trash from CLI", j.remote)
-                        ],
-                    )?;
-                    trashed += 1;
-                }
-                trash_objects.push(entry);
+                Retired::Gone | Retired::Foreign => continue,
+            };
+            if apply {
+                ensure!(
+                    unreferenced(&db, &j.remote)?,
+                    "A reference appeared. Run the command again"
+                );
+                google.move_to_trash(&j.remote)?;
+                forget(&db, &j.remote)?;
+                db.execute(
+                    "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+                    params![
+                        now(),
+                        "Drive Trash",
+                        format!("Moved reviewed object {} to Trash from CLI", j.remote)
+                    ],
+                )?;
+                trashed += 1;
             }
+            trash_objects.push(entry);
         }
     }
     if json_out {

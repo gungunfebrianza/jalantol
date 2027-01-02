@@ -8,6 +8,10 @@ use std::thread;
 const GIVE_UP_ATTEMPTS: u32 = 24;
 /// for at least this long, while other uploads verified in the meantime.
 const GIVE_UP_SECS: i64 = 86_400;
+/// SQL for a job in review only because a passing error lasted too long. It may
+/// start again; one that failed a check may not. Matches what `work` writes.
+pub(super) const GAVE_UP: &str =
+    "(error LIKE 'retry:%' OR error LIKE 'Gave up after %. Last error: retry:%')";
 
 pub fn modified(m: &fs::Metadata) -> u64 {
     m.modified()
@@ -1431,7 +1435,9 @@ impl Hub {
                         Ok(())
                     });
                     h.periodic("shared copy schedule", || {
-                        if !h.peers.is_empty() && h.config("pins_day")?.as_ref() != Some(&day()) {
+                        if (!h.peers.is_empty() || h.coordinator.is_some())
+                            && h.config("pins_day")?.as_ref() != Some(&day())
+                        {
                             h.set("pins_day", &day())?;
                             let agent = h.clone();
                             thread::spawn(move || {
