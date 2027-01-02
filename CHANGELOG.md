@@ -20,6 +20,10 @@ Jalantol moved to <https://github.com/bantunetizen-enterprise/jalantol>.
 
 ### Fixes
 
+- Windows without Windows Hello: **Unlock** and every other action that needs
+  your sign-in failed with "Local OS authorization failed or unavailable".
+  Jalantol now asks for your Windows account password there. An account
+  without a password needs a password or a PIN first, and the message says so.
 - Desktop app: questions before risky actions (stop sharing, forget or replace
   a key, run a whole sync, save an unattended schedule, restore a day from the
   trash, uninstall a share service) are asked again, and **Cancel** cancels.

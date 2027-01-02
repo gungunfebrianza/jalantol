@@ -2843,7 +2843,7 @@ async fn unlock(app: tauri::AppHandle, state: tauri::State<'_, Shared>) -> Resul
     .map_err(error)??;
     if !o.ok {
         return Err(o.failure(
-            "Authenticate locally with Windows Hello, macOS or polkit, and unlock the OS keyring.",
+            "Authenticate locally with Windows Hello or your password, macOS or polkit, and unlock the OS keyring.",
         ));
     }
     {

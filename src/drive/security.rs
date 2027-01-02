@@ -257,6 +257,11 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null=[Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
 $result=[Windows.Security.Credentials.UI.UserConsentVerificationResult,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
 $asTask=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetGenericArguments().Length -eq 1 -and $_.GetParameters().Length -eq 1})[0]
+$available=[Windows.Security.Credentials.UI.UserConsentVerifierAvailability,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]
+$op=[Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()
+$task=$asTask.MakeGenericMethod($available).Invoke($null,@($op))
+if (-not $task.Wait(15000)) {exit 1}
+if ($task.Result.ToString() -in 'DeviceNotPresent','NotConfiguredForUser','DisabledByPolicy') {exit 3}
 $op=[Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($env:JT_REASON)
 $task=$asTask.MakeGenericMethod($result).Invoke($null,@($op))
 if ($task.Wait(90000) -and $task.Result.ToString() -eq 'Verified') {exit 0}
@@ -282,14 +287,21 @@ exit 1"#]);
         ]);
         cmd
     };
+    let reason = format!("Jalantol wants to {action}.");
     // An environment variable, so the text is never parsed as script.
+    let status = c
+        .env("JT_REASON", &reason)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    // Windows Hello is not set up, so it cannot ask: the account password.
+    #[cfg(windows)]
+    if status.as_ref().is_ok_and(|s| s.code() == Some(3)) {
+        return windows_password::ask(&reason);
+    }
     ensure!(
-        c.env("JT_REASON", format!("Jalantol wants to {action}."))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success()),
+        status.is_ok_and(|s| s.success()),
         "Local OS authorization failed or unavailable. Check Windows Hello, macOS authentication or the Jalantol polkit policy."
     );
     Ok(())

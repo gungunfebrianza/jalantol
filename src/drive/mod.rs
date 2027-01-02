@@ -21,6 +21,8 @@ mod tests;
 mod transfer;
 mod tuning;
 mod web;
+#[cfg(windows)]
+mod windows_password;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
@@ -90,7 +92,7 @@ impl KeyName {
 pub enum Action {
     /// Check the local OS vault without printing Google credentials.
     Unlock {
-        /// After local sign-in (Windows Hello, Touch ID or polkit), print this
+        /// After local sign-in (Windows Hello or password, Touch ID or polkit), print this
         /// computer's vault recovery code so it can be written down again.
         #[arg(long)]
         show_recovery_code: bool,
@@ -275,8 +277,8 @@ pub enum Action {
         #[arg(long)]
         device: String,
         /// The held upload's destination folder (as listed) to upload anyway,
-        /// once, within the next hour. Asks for your sign-in (Windows Hello,
-        /// Touch ID or polkit) unless nobody is signed in at a screen.
+        /// once, within the next hour. Asks for your sign-in (Windows Hello or
+        /// password, Touch ID or polkit) unless nobody is signed in at a screen.
         #[arg(long, value_name = "DEST")]
         allow: Option<String>,
         /// The held upload's source folder, when it is not the entire source.
