@@ -1162,6 +1162,10 @@ struct Supervisor {
     /// A sign-in or unlock helper in progress; it blocks other helpers and starts.
     busy: Option<&'static str>,
     helper: Option<Child>,
+    /// The system's sign-in question, apart from `busy` and `helper`: a restore
+    /// can run for hours, and it is only watched or stopped once unlocked.
+    unlocking: bool,
+    unlock_child: Option<Child>,
     /// The last progress line a long helper printed, such as a restore's.
     progress: String,
     /// The person stopped the running restore.
@@ -1211,6 +1215,12 @@ impl Supervisor {
             ));
         }
         all
+    }
+    fn slot(&mut self, slot: Slot) -> &mut Option<Child> {
+        match slot {
+            Slot::Helper => &mut self.helper,
+            Slot::Unlock => &mut self.unlock_child,
+        }
     }
     fn touch_input(&mut self) {
         self.last_input = Some(Instant::now());
@@ -1292,6 +1302,31 @@ fn claim(state: &Shared, kind: &'static str, stopped: bool) -> Result<Busy> {
     drop(s);
     Ok(Busy(state.clone()))
 }
+/// Where a running child is kept, so closing the app can stop it.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Helper,
+    Unlock,
+}
+/// Releases the unlock claim when it ends, however it ends.
+struct Unlocking(Shared);
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().unlocking = false;
+    }
+}
+fn claim_unlock(state: &Shared) -> Result<Unlocking> {
+    let mut s = state.lock().unwrap();
+    if s.quitting {
+        return Err("Jalantol is closing.".into());
+    }
+    if s.unlocking {
+        return Err("Wait for the current unlock to finish.".into());
+    }
+    s.unlocking = true;
+    drop(s);
+    Ok(Unlocking(state.clone()))
+}
 /// What a helper printed, and whether it succeeded.
 struct Output {
     ok: bool,
@@ -1321,9 +1356,18 @@ impl Output {
 /// prints (at most 1 MiB of each stream).
 fn run_capture(
     state: &Shared,
+    cmd: Command,
+    input: Option<String>,
+    limit: Duration,
+) -> Result<Output> {
+    run_capture_in(state, cmd, input, limit, Slot::Helper)
+}
+fn run_capture_in(
+    state: &Shared,
     mut cmd: Command,
     input: Option<String>,
     limit: Duration,
+    slot: Slot,
 ) -> Result<Output> {
     cmd.stdin(if input.is_some() {
         Stdio::piped()
@@ -1372,7 +1416,11 @@ fn run_capture(
         });
         rx
     };
-    state.lock().unwrap().progress.clear();
+    // Only a helper reports progress: an unlock must not wipe a restore's.
+    let progress = (slot == Slot::Helper).then(|| state.clone());
+    if let Some(state) = &progress {
+        state.lock().unwrap().progress.clear();
+    }
     let out = read(
         child
             .stdout
@@ -1385,9 +1433,9 @@ fn run_capture(
             .stderr
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        Some(state.clone()),
+        progress,
     );
-    let status = wait_helper(state, child, limit)?;
+    let status = wait_helper(state, child, limit, slot)?;
     let drain_wait = Duration::from_secs(2);
     Ok(Output {
         ok: status.success(),
@@ -1396,7 +1444,12 @@ fn run_capture(
         err: err.recv_timeout(drain_wait).unwrap_or_default(),
     })
 }
-fn wait_helper(state: &Shared, mut child: Child, limit: Duration) -> Result<ExitStatus> {
+fn wait_helper(
+    state: &Shared,
+    mut child: Child,
+    limit: Duration,
+    slot: Slot,
+) -> Result<ExitStatus> {
     job::assign(&child);
     {
         let mut s = state.lock().unwrap();
@@ -1406,21 +1459,21 @@ fn wait_helper(state: &Shared, mut child: Child, limit: Duration) -> Result<Exit
             let _ = child.wait();
             return Err("Cancelled because Jalantol is closing.".into());
         }
-        s.helper = Some(child);
+        *s.slot(slot) = Some(child);
     }
     let deadline = Instant::now() + limit;
     loop {
         {
             let mut s = state.lock().unwrap();
-            let Some(child) = s.helper.as_mut() else {
+            let Some(child) = s.slot(slot).as_mut() else {
                 return Err("Cancelled because Jalantol is closing.".into());
             };
             if let Some(status) = child.try_wait().map_err(error)? {
-                s.helper = None;
+                *s.slot(slot) = None;
                 return Ok(status);
             }
             if Instant::now() >= deadline {
-                let expired = s.helper.take();
+                let expired = s.slot(slot).take();
                 drop(s);
                 if let Some(mut child) = expired {
                     let _ = child.kill();
@@ -2778,13 +2831,13 @@ async fn drive_request(
 #[tauri::command]
 async fn unlock(app: tauri::AppHandle, state: tauri::State<'_, Shared>) -> Result<()> {
     let shared = state.inner().clone();
-    let busy = claim(&shared, "unlock", false)?;
+    let claimed = claim_unlock(&shared)?;
     let mut cmd = agent()?;
     cmd.arg("unlock");
     let task = shared.clone();
     let o = tauri::async_runtime::spawn_blocking(move || {
-        let _busy = busy;
-        run_capture(&task, cmd, None, Duration::from_secs(300))
+        let _claimed = claimed;
+        run_capture_in(&task, cmd, None, Duration::from_secs(300), Slot::Unlock)
     })
     .await
     .map_err(error)??;
@@ -4657,7 +4710,7 @@ fn shutdown(state: &Shared) {
         s.quitting = true;
         (
             s.running.take(),
-            [s.helper.take(), s.sync.take()],
+            [s.helper.take(), s.unlock_child.take(), s.sync.take()],
             s.share.take(),
         )
     };
@@ -5539,6 +5592,19 @@ mod tests {
         let saved: ShareOptions = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
         assert!(!saved.write && !saved.tailscale);
     }
+    /// The built agent, or nothing when there is none to test with. CI sets
+    /// `JALANTOL_REQUIRE_AGENT`, so there a missing one fails instead.
+    fn agent_or_skip() -> Option<PathBuf> {
+        let agent = built_agent();
+        if agent.is_none() {
+            assert!(
+                std::env::var_os("JALANTOL_REQUIRE_AGENT").is_none(),
+                "no jalantol in target/release or target/debug to test with"
+            );
+            eprintln!("skipped: build jalantol first");
+        }
+        agent
+    }
     /// The newest `jalantol` built by this workspace that knows desktop
     /// shares: CI builds release first, and an older build lacks the flag.
     fn built_agent() -> Option<PathBuf> {
@@ -5605,8 +5671,7 @@ mod tests {
     #[test]
     fn a_desktop_share_starts_locks_and_stops() {
         let _turn = share_port_turn();
-        let Some(agent) = built_agent() else {
-            eprintln!("skipped: build jalantol first");
+        let Some(agent) = agent_or_skip() else {
             return;
         };
         let scratch =
@@ -5669,8 +5734,7 @@ mod tests {
     #[test]
     fn an_inbox_takes_files_only_after_the_owner_accepts() {
         let _turn = share_port_turn();
-        let Some(agent) = built_agent() else {
-            eprintln!("skipped: build jalantol first");
+        let Some(agent) = agent_or_skip() else {
             return;
         };
         let scratch =
@@ -5795,13 +5859,88 @@ mod tests {
         assert!(!path.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A command that prints `line` to stderr and then keeps running.
+    fn long_command(line: &str) -> Command {
+        #[cfg(windows)]
+        let (shell, flag, text) = (
+            "cmd",
+            "/C",
+            format!("echo {line} 1>&2 & ping -n 60 127.0.0.1 >nul"),
+        );
+        #[cfg(not(windows))]
+        let (shell, flag, text) = ("sh", "-c", format!("echo {line} >&2; exec sleep 60"));
+        let mut cmd = Command::new(shell);
+        cmd.arg(flag).arg(text);
+        cmd
+    }
+    fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[test]
+    fn unlocking_works_during_a_restore_and_leaves_it_running() {
+        let state = Shared::default();
+        let busy = claim(&state, "restore", false).unwrap();
+        let task = state.clone();
+        let restore = thread::spawn(move || {
+            let _busy = busy;
+            let cmd = long_command("restored-3-of-11");
+            run_capture(&task, cmd, None, Duration::from_secs(60))
+        });
+        until("restore progress", || {
+            state.lock().unwrap().progress.contains("restored-3-of-11")
+        });
+        state.lock().unwrap().locked = true;
+        // Other helpers still wait for the restore; the sign-in does not.
+        assert!(claim(&state, "kit search", false).is_err());
+        let first = claim_unlock(&state).unwrap();
+        assert!(claim_unlock(&state).is_err(), "one question at a time");
+        let mut quick = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        quick.args(if cfg!(windows) {
+            ["/C", "echo asked 1>&2"]
+        } else {
+            ["-c", "echo asked >&2"]
+        });
+        let o = run_capture_in(&state, quick, None, Duration::from_secs(20), Slot::Unlock).unwrap();
+        assert!(o.ok && o.err.contains("asked"));
+        drop(first);
+        drop(claim_unlock(&state).unwrap());
+        {
+            let mut s = state.lock().unwrap();
+            assert_eq!(s.busy, Some("restore"));
+            assert!(s.progress.contains("restored-3-of-11"), "{}", s.progress);
+            // Unlocked again, the restore can be stopped.
+            s.helper.as_mut().unwrap().kill().unwrap();
+        }
+        assert!(!restore.join().unwrap().unwrap().ok);
+        assert!(state.lock().unwrap().busy.is_none());
+    }
+    #[test]
+    fn closing_the_app_stops_an_open_unlock_question() {
+        let state = Shared::default();
+        let task = state.clone();
+        let asked = thread::spawn(move || {
+            let _claimed = claim_unlock(&task).unwrap();
+            let cmd = long_command("waiting");
+            run_capture_in(&task, cmd, None, Duration::from_secs(60), Slot::Unlock)
+        });
+        until("the question", || {
+            state.lock().unwrap().unlock_child.is_some()
+        });
+        shutdown(&state);
+        assert!(asked.join().unwrap().is_err());
+        assert!(claim_unlock(&state).is_err());
+    }
     #[test]
     fn claims_reject_concurrent_helpers() {
         let state = Shared::default();
         let first = claim(&state, "Google sign-in", true).unwrap();
-        assert!(claim(&state, "unlock", false).is_err());
+        assert!(claim(&state, "kit search", false).is_err());
         drop(first);
-        assert!(claim(&state, "unlock", false).is_ok());
+        assert!(claim(&state, "kit search", false).is_ok());
         state.lock().unwrap().starting = true;
         assert!(claim(&state, "Google sign-in", true).is_err());
     }

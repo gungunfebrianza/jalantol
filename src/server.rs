@@ -246,6 +246,7 @@ pub fn parse_rate(raw: &str) -> Result<u64, String> {
 const UPLOAD_SLOTS: u32 = 32;
 const LARGE_SLOTS: u32 = 8;
 /// Downloads of files up to this size get a digest even when it is not cached.
+/// A larger one is hashed while it is sent: see `pump_limited`.
 const HASH_ON_DEMAND: u64 = 1 << 30;
 /// Files hashed at once before their download starts.
 const HASHING_SLOTS: usize = 2;
@@ -336,6 +337,8 @@ struct Share {
     /// Chunk lists of big files have their own slot, so cutting one 50 GB
     /// file never holds up other devices' listings.
     chunking: Arc<Semaphore>,
+    /// The largest file hashed before its download starts.
+    hash_first: u64,
     /// Whole-file hashes made before a download starts.
     hashing: Arc<Semaphore>,
     /// Threads streaming downloads.
@@ -479,6 +482,10 @@ pub async fn serve(
         host,
         scans: Arc::new(Semaphore::new(1)),
         chunking: Arc::new(Semaphore::new(1)),
+        hash_first: std::env::var("JALANTOL_HASH_FIRST_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(HASH_ON_DEMAND),
         hashing: Arc::new(Semaphore::new(HASHING_SLOTS)),
         pumps: Arc::new(Semaphore::new(PUMP_SLOTS)),
         archives: Arc::new(Semaphore::new(2)),
@@ -1964,7 +1971,7 @@ fn digest(s: &Share, rel: &str, file: &mut std::fs::File, stamp: &Stamp) -> Opti
     if let Some(hash) = s.cache.get(rel, stamp) {
         return Some(hash);
     }
-    if stamp.size > HASH_ON_DEMAND {
+    if stamp.size > s.hash_first {
         return None;
     }
     let hash = files::hash_file(file).ok()?;
@@ -2049,15 +2056,18 @@ fn pump(
     stamp: Stamp,
     send: impl FnMut(io::Result<Bytes>) -> bool,
 ) -> (bool, u64) {
-    pump_limited(file, start, count, stamp, None, send)
+    pump_limited(file, start, count, stamp, None, None, send)
 }
 
+/// `whole` gets the SHA-256 of a complete file sent this way, before its final
+/// buffer goes out: a client that has every byte can then ask for it.
 fn pump_limited(
     mut file: std::fs::File,
     start: u64,
     count: u64,
     stamp: Stamp,
     limiter: Option<&RateLimiter>,
+    whole: Option<&dyn Fn(String)>,
     mut send: impl FnMut(io::Result<Bytes>) -> bool,
 ) -> (bool, u64) {
     if let Err(e) = file.seek(SeekFrom::Start(start)) {
@@ -2067,6 +2077,7 @@ fn pump_limited(
     let mut left = count;
     let mut sent = 0u64;
     let mut held: Option<Bytes> = None;
+    let mut hash = whole.map(|_| Sha256::new());
     // Read directly into an owned Vec per chunk and transfer ownership into Bytes
     // without zero-filling or an intermediate 512 KiB copy_from_slice memcpy.
     let chunk_cap = if count >= 4 * 1024 * 1024 {
@@ -2092,6 +2103,9 @@ fn pump_limited(
             }
             Ok(n) => {
                 left -= n as u64;
+                if let Some(hash) = &mut hash {
+                    hash.update(&chunk);
+                }
                 if let Some(previous) = held.replace(Bytes::from(chunk)) {
                     let chunk_len = previous.len() as u64;
                     if let Some(lim) = limiter {
@@ -2112,6 +2126,9 @@ fn pump_limited(
     if !file.metadata().is_ok_and(|m| Stamp::of(&m) == stamp) {
         send(Err(io::Error::other("file changed during download")));
         return (false, sent);
+    }
+    if let (Some(whole), Some(hash)) = (whole, hash) {
+        whole(hex::encode(hash.finalize()));
     }
     if let Some(last) = held {
         let chunk_len = last.len() as u64;
@@ -2181,7 +2198,7 @@ async fn stream_inner(
     .await?;
     // Hashing a file nobody hashed yet reads it all before the first byte:
     // only a few at a time, so they cannot use up the threads others need.
-    let (file, hash, path) = if hash.is_none() && hash_on_demand && stamp.size <= HASH_ON_DEMAND {
+    let (file, hash, path) = if hash.is_none() && hash_on_demand && stamp.size <= s.hash_first {
         let permit = s
             .hashing
             .clone()
@@ -2272,12 +2289,18 @@ async fn stream_inner(
     let handle = tokio::runtime::Handle::current();
     spawn_blocking(move || {
         let _pump = pump;
+        // Sent without a hash, such as a file too large to read twice: made on
+        // the way, so the client can check what it got and the next download
+        // starts with it.
+        let keep = |hash| stats_share.cache.put(&path, stamp, hash);
+        let unhashed = hash.is_none() && length == len;
         let (completed, delivered) = pump_limited(
             file,
             start,
             length,
             stamp,
             stats_share.limiter.as_deref(),
+            unhashed.then_some(&keep as &dyn Fn(String)),
             |item| {
                 handle
                     .block_on(tokio::time::timeout(idle, tx.send(item)))
@@ -3553,7 +3576,21 @@ mod tests {
             )
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The upload is under way once its staging file is there. A fixed wait
+        // was too short on a busy computer.
+        let staged = || {
+            std::fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".jalantol-"))
+        };
+        for _ in 0..1000 {
+            if staged() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(staged(), "the upload never started");
         stop.send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!server.is_finished(), "stopped before the upload finished");

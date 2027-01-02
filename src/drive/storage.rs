@@ -28,6 +28,22 @@ fn protected(path: &str) -> bool {
         || (model(path) && lower.contains("-of-"))
 }
 
+/// Days an object stays protected here after a paired device last asked for it.
+/// Each device asks again every day, so this is how long one can be away.
+const LEND_DAYS: i64 = 180;
+
+/// Keeps `remote` for a paired device that may use it, also when history here
+/// no longer does, as long as the object is still on Drive.
+fn lend(db: &Connection, remote: &str) -> Result<()> {
+    db.prepare_cached(
+        "INSERT INTO pinned SELECT ?1,NULL,?2 WHERE EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
+         OR EXISTS(SELECT 1 FROM retired WHERE remote=?1)
+         ON CONFLICT(remote) DO UPDATE SET expires=max(coalesce(expires,0),excluded.expires)",
+    )?
+    .execute(params![remote, now() + LEND_DAYS * 86400])?;
+    Ok(())
+}
+
 impl Hub {
     // Never send paths, upload sessions, credentials or keys in a content query.
     pub(super) fn local_matches(&self, v: &Value) -> Result<Value> {
@@ -39,13 +55,9 @@ impl Hub {
         if let Some(pins) = v["pin"].as_array() {
             ensure!(pins.len() <= 128, "too many pins");
             let db = self.db();
-            let mut q = db.prepare_cached(
-                "INSERT INTO pinned SELECT ?1,NULL,?2 WHERE EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
-                 ON CONFLICT(remote) DO UPDATE SET expires=max(coalesce(expires,0),excluded.expires) WHERE kit IS NULL",
-            )?;
             for remote in pins.iter().filter_map(Value::as_str) {
                 if google::valid_id(remote) {
-                    q.execute(params![remote, now() + 30 * 86400])?;
+                    lend(&db, remote)?;
                 }
             }
         }
@@ -74,11 +86,7 @@ impl Hub {
                 continue;
             }
             if v["agent"].is_string() || !self.peers.is_empty() || self.coordinator.is_some() {
-                // A peer may copy this object: keep it for 30 days after the last lookup.
-                db.execute(
-                    "INSERT INTO pinned VALUES(?,NULL,?) ON CONFLICT(remote) DO UPDATE SET expires=max(coalesce(expires,0),excluded.expires) WHERE kit IS NULL",
-                    params![j.remote, now() + 30 * 86400],
-                )?;
+                lend(&db, &j.remote)?;
             }
             let name = j
                 .original_name
@@ -97,9 +105,10 @@ impl Hub {
         Ok(json!(found))
     }
     /// Objects this device's backups reuse from paired devices: asks each peer
-    /// to keep them for another 30 days. Run once a day.
+    /// to keep them for longer. A satellite asks its coordinator, which keeps
+    /// its own and passes the request on. Run once a day.
     pub(super) fn renew_pins(&self) -> Result<()> {
-        if self.peers.is_empty() {
+        if self.peers.is_empty() && self.coordinator.is_none() {
             return Ok(());
         }
         let borrowed: Vec<String> = self
@@ -113,10 +122,27 @@ impl Hub {
         if borrowed.is_empty() {
             return Ok(());
         }
+        let chunks = borrowed.chunks(128).map(|c| json!(c));
+        if let Some(host) = &self.coordinator {
+            // One device that is away must not stop the rest of the list.
+            let mut failed = Ok(());
+            for pins in chunks {
+                let sent = self.call(host, &json!({"op":"lookup","hashes":[],"pin":pins}));
+                failed = failed.and(sent.map(|_| ()));
+            }
+            return failed;
+        }
+        self.pass_pins(&chunks.collect::<Vec<_>>(), None)
+    }
+    /// Asks every peer except `skip` to keep the objects in `chunks`.
+    fn pass_pins(&self, chunks: &[Value], skip: Option<&str>) -> Result<()> {
         let mut failed = vec![];
         for (name, host) in &self.peers {
-            for chunk in borrowed.chunks(128) {
-                let request = json!({"op":"matches","device":name,"hashes":[],"pin":chunk});
+            if Some(name.as_str()) == skip {
+                continue;
+            }
+            for pins in chunks {
+                let request = json!({"op":"matches","device":name,"hashes":[],"pin":pins});
                 if let Err(e) = self.call(host, &request) {
                     failed.push(format!("{name}: {e}"));
                     break;
@@ -132,6 +158,10 @@ impl Hub {
     }
     pub(super) fn matches(&self, v: &Value, skip: Option<&str>) -> Result<Value> {
         let mut all = self.local_matches(v)?;
+        // A satellite reaches the other devices only through this coordinator.
+        if v["pin"].is_array() {
+            self.pass_pins(std::slice::from_ref(&v["pin"]), skip)?;
+        }
         if !self.prefs()?.dedup && !(v["repair"] == true && self.prefs()?.heal) {
             return Ok(all);
         }

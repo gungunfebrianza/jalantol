@@ -57,6 +57,10 @@ impl Hub {
             .auth_prompt
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Another authentication request is pending"))?;
+        if releases(op) && !has_screen() {
+            self.log("authorized", &format!("{op} ({NO_SCREEN})"));
+            return Ok(());
+        }
         let verified = verify_user(action);
         self.log(
             if verified.is_ok() {
@@ -91,12 +95,99 @@ pub(super) fn sensitive(op: &str) -> Option<&'static str> {
         "reconnect" => "reconnect the Google account",
         "settings" => "change the Drive settings",
         "repair" => "repair damaged versions",
+        "allow" => "upload files that look damaged by ransomware",
+        "guard_off" => "turn off the ransomware guard of a folder",
         _ => return None,
     })
 }
 
+/// What a dashboard request needs approval for. Queueing an upload is only
+/// sensitive when it passes the ransomware guard or turns it off.
+pub(super) fn approval(v: &Value) -> Result<&str> {
+    let op = v["op"].as_str().context("missing op")?;
+    Ok(match op {
+        "queue" if v["guard"] == "off" => "guard_off",
+        "queue" if v["allow"] == true => "allow",
+        _ => op,
+    })
+}
+
+/// Operations that let an upload past the ransomware guard. Only these work
+/// without approval where nobody could be asked: a server would otherwise
+/// stay without backups.
+fn releases(op: &str) -> bool {
+    matches!(op, "allow" | "guard_off")
+}
+
+const NO_SCREEN: &str = "without approval: nobody is signed in at the screen";
+
+/// Approves letting a held upload through from the command line. Returns what
+/// to add to the event log.
+pub(super) fn approve_release() -> Result<String> {
+    if !has_screen() {
+        return Ok(format!(", {NO_SCREEN}"));
+    }
+    verify_user(sensitive("allow").context("unknown operation")?)?;
+    Ok(String::new())
+}
+
+/// Whether this account is signed in at a screen, where it can be asked. Read
+/// from the system, not from variables such as `DISPLAY`, which the program
+/// that asks could clear.
+#[cfg(all(target_os = "linux", not(test)))]
+fn has_screen() -> bool {
+    let ask = |args: &[&str]| {
+        crate::child::command("/usr/bin/loginctl")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() }.to_string();
+    // No answer: this account has no session, or the system has no logind.
+    let Some(ids) = ask(&["show-user", &uid, "--property=Sessions", "--value"]) else {
+        return ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some());
+    };
+    ids.split_whitespace()
+        .any(|id| ask(&["show-session", id, "--property=Type"]).is_none_or(|kind| graphical(&kind)))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn graphical(session: &str) -> bool {
+    ["Type=x11", "Type=wayland", "Type=mir"].contains(&session.trim())
+}
+
+/// The console belongs to whoever is signed in at the screen.
+#[cfg(all(target_os = "macos", not(test)))]
+fn has_screen() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    fs::metadata("/dev/console").is_ok_and(|m| m.uid() == uid)
+}
+
+/// Windows always has a desktop to ask at.
+#[cfg(all(not(any(target_os = "linux", target_os = "macos")), not(test)))]
+fn has_screen() -> bool {
+    true
+}
+
 #[cfg(test)]
-pub(super) fn verify_user(_action: &str) -> Result<()> {
+thread_local! {
+    /// Whether the person approves, and whether there is a screen to ask at.
+    pub(super) static PERSON: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((true, true)) };
+}
+#[cfg(test)]
+fn has_screen() -> bool {
+    PERSON.get().1
+}
+#[cfg(test)]
+pub(super) fn verify_user(action: &str) -> Result<()> {
+    ensure!(PERSON.get().0, "refused to {action}");
     Ok(())
 }
 
@@ -210,7 +301,15 @@ mod prompt_tests {
 
     #[test]
     fn sensitive_actions_say_what_is_approved() {
-        for op in ["kit", "revoke", "settings", "baper_pair", "apply_cleanup"] {
+        for op in [
+            "kit",
+            "revoke",
+            "settings",
+            "baper_pair",
+            "apply_cleanup",
+            "allow",
+            "guard_off",
+        ] {
             let action = sensitive(op).unwrap();
             // Read as "Jalantol wants to {action}."
             assert!(action.starts_with(|c: char| c.is_ascii_lowercase()), "{op}");
@@ -219,5 +318,11 @@ mod prompt_tests {
         for op in ["browse", "status", "restore", "audit"] {
             assert!(sensitive(op).is_none(), "{op}");
         }
+    }
+
+    #[test]
+    fn only_a_session_at_a_screen_can_be_asked() {
+        assert!(super::graphical("Type=wayland\n") && super::graphical("Type=x11"));
+        assert!(!super::graphical("Type=tty\n") && !super::graphical(""));
     }
 }

@@ -291,7 +291,7 @@ impl Hub {
           DELETE FROM managed WHERE remote NOT IN (SELECT j_remote FROM jobs WHERE j_remote!='')
             AND remote NOT IN (SELECT j_marker FROM jobs WHERE j_marker!='')
             AND remote NOT IN (SELECT remote FROM retired);
-          DELETE FROM pinned WHERE expires IS NOT NULL AND expires<CAST(strftime('%s','now') AS INTEGER);
+          DELETE FROM pinned WHERE kit IS NULL AND expires IS NOT NULL AND expires<CAST(strftime('%s','now') AS INTEGER);
           DELETE FROM hash_cache WHERE checked<CAST(strftime('%s','now') AS INTEGER)-90*86400;
           DELETE FROM remote_state WHERE remote NOT IN (SELECT j_remote FROM jobs WHERE j_remote!='') AND remote NOT IN (SELECT remote FROM retired);
           DELETE FROM meta WHERE k LIKE 'guard_allow:%' AND CAST(v AS INTEGER)<CAST(strftime('%s','now') AS INTEGER)-3600;
@@ -333,7 +333,14 @@ impl Hub {
         members::collect(&tx)?;
         tx.commit()?;
         db.execute("DELETE FROM events WHERE id IN (SELECT id FROM (SELECT id,sum(length(CAST(detail AS BLOB))+length(op)+64) OVER(ORDER BY id DESC) AS used FROM events) WHERE used>?)",[p.log_mb*MIB])?;
-        db.execute_batch("DELETE FROM outbox WHERE at<CAST(strftime('%s','now') AS INTEGER)-30*86400; DELETE FROM tickets WHERE day<date('now','-35 days'); DELETE FROM ledger WHERE day<date('now','-365 days'); DELETE FROM usage WHERE day<date('now','-365 days'); DELETE FROM quota WHERE day<date('now','-365 days'); PRAGMA incremental_vacuum(200); PRAGMA wal_checkpoint(TRUNCATE);")?;
+        db.execute_batch("DELETE FROM outbox WHERE at<CAST(strftime('%s','now') AS INTEGER)-30*86400; DELETE FROM tickets WHERE day<date('now','-35 days'); DELETE FROM ledger WHERE day<date('now','-365 days'); DELETE FROM usage WHERE day<date('now','-365 days'); DELETE FROM quota WHERE day<date('now','-365 days'); ")?;
+        {
+            // Each step frees one page: read to the end for all 200.
+            let mut q = db.prepare("PRAGMA incremental_vacuum(200)")?;
+            let mut rows = q.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let _ = db.execute_batch("INSERT INTO history_fts(history_fts) VALUES('optimize');");
         Ok(())
     }
@@ -372,15 +379,12 @@ impl Hub {
         let report = json!({"at":now(),"ok":result.is_ok(),"full":full,
             "detail":result.as_ref().err().map(|e| e.to_string()).unwrap_or_default()});
         self.set("integrity", &report.to_string())?;
-        if full {
-            // Kept apart: a later quick check must not clear a failed full one.
+        if full || result.is_err() {
+            // Kept apart: a later quick check must not clear damage that was
+            // found. Only a full check that passes does.
             self.set("integrity_full", &report.to_string())?;
         }
         if let Err(e) = &result {
-            self.set(
-                "health",
-                &format!("Catalog damaged: {e}. Restore a catalog backup."),
-            )?;
             self.log("integrity", &e.to_string());
         }
         result
@@ -399,7 +403,8 @@ impl Hub {
             .unwrap_or(Value::Null);
         ensure!(
             report["ok"] == true,
-            "Catalog check pending or failed. Wait for the check or restore a catalog backup."
+            "Catalog check pending or failed. Wait for the check, or see its backup copies with `jalantol drive restore-catalog --device {}`.",
+            self.device
         );
         let full: Value = self
             .config("integrity_full")?
@@ -407,7 +412,8 @@ impl Hub {
             .unwrap_or(Value::Null);
         ensure!(
             full["ok"] == true,
-            "The last full catalog check failed. Restore a catalog backup or wait for a full check to pass."
+            "The last full catalog check failed. Wait for a full check to pass, or see its backup copies with `jalantol drive restore-catalog --device {}`.",
+            self.device
         );
         Ok(())
     }
@@ -429,8 +435,8 @@ impl Hub {
         {
             return Ok(None);
         }
-        let slot = (last["slot"].as_u64().unwrap_or(2) + 1) % 3;
-        let out = self.dir.join(format!("catalog.bak-{slot}.jtdb"));
+        let slot = (last["slot"].as_u64().unwrap_or(COPIES - 1) + 1) % COPIES;
+        let out = copy_path(&self.dir, slot);
         let tmp = crate::files::stage(&out)?;
         let dest = tmp
             .path()
@@ -703,17 +709,7 @@ impl Hub {
             {
                 continue;
             }
-            j.modified = queue::modified(&file.metadata()?);
-            j.remote.clear();
-            j.parent.clear();
-            j.checksum.clear();
-            j.session.clear();
-            j.reservation = None;
-            j.original_name = None;
-            j.marker.clear();
-            j.done = 0;
-            j.retries = 0;
-            j.created = now();
+            j.start_over(scan::stamp(&file)?);
             let mut db = self.db();
             let tx = db.transaction()?;
             tx.execute(
@@ -878,67 +874,22 @@ impl Hub {
         members::collect(db)?;
         Ok(())
     }
-    fn unreferenced(&self, remote: &str) -> Result<bool> {
-        Ok(self.reader()?.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=?1)
-             AND NOT EXISTS(SELECT 1 FROM live_pins WHERE remote=?1)
-             AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",
-            [remote],
-            |r| r.get(0),
-        )?)
-    }
     fn cloud_plan(&self, apply: bool, approved: &Value) -> Result<Value> {
         let tag = self.catalog_tag()?;
-        let candidates = self
-            .reader()?
-            .prepare(
-                "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
-                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
-                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
-                 ORDER BY at,remote LIMIT 100",
-            )?
-            .query_map([now() - 86400], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let candidates = retired(&*self.reader()?)?;
         let mut objects = Vec::new();
-        for data in candidates {
-            let j: Job = serde_json::from_str(&data)?;
-            if !self.unreferenced(&j.remote)? {
-                continue;
-            }
-            let Some(m) = self.google.meta(&j.remote)? else {
-                // Already deleted externally: retire the zombie row so LIMIT 100 never wedges.
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
+        for j in candidates {
+            let entry = match inspect(&self.google, &tag, &j)? {
+                Retired::Ours(entry) => entry,
+                Retired::Gone => {
+                    forget(&self.db(), &j.remote)?;
+                    continue;
+                }
+                Retired::Foreign => {
+                    disown(&self.db(), &j.remote)?;
+                    continue;
+                }
             };
-            if m["trashed"] == true {
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
-            }
-            let is_marker = !j.marker.is_empty() && j.remote == j.marker;
-            let matches = m["appProperties"]["catalog"] == tag && (is_marker || j.same(&m));
-            if !matches {
-                // Externally modified or belongs to another catalog: drop from `retired`
-                // without touching Drive so mismatched rows never wedge `LIMIT 100`.
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                continue;
-            }
-            let obj_size = if is_marker {
-                m["size"]
-                    .as_str()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0)
-            } else {
-                j.total()
-            };
-            let entry = json!({"path":j.path,"dest":j.dest,"remote":j.remote,"size":obj_size,"checksum":j.checksum});
             if apply {
                 if !approved["objects"]
                     .as_array()
@@ -947,14 +898,11 @@ impl Hub {
                     continue;
                 }
                 ensure!(
-                    self.unreferenced(&j.remote)?,
+                    unreferenced(&*self.reader()?, &j.remote)?,
                     "A reference appeared. Review again"
                 );
                 self.google.move_to_trash(&j.remote)?;
-                self.db()
-                    .execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                self.db()
-                    .execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
+                forget(&self.db(), &j.remote)?;
                 self.log(
                     "Drive Trash",
                     &format!("Moved reviewed object {} to Trash", j.remote),
@@ -1044,6 +992,68 @@ impl Hub {
     }
 }
 
+// The rules for moving objects to the Drive Trash, shared by the reviewed
+// cleanup in the dashboard and `drive retention --trash`.
+
+/// What Drive says about an object that history no longer uses.
+enum Retired {
+    /// Ours and unchanged: may go to the Trash.
+    Ours(Value),
+    /// Deleted or trashed already: nothing left to track.
+    Gone,
+    /// Changed outside Jalantol, or from another catalog: never touched.
+    Foreign,
+}
+/// Objects unused for a day that nothing refers to, oldest first.
+fn retired(db: &Connection) -> Result<Vec<Job>> {
+    db.prepare(
+        "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
+         ORDER BY at,remote LIMIT 100",
+    )?
+    .query_map([now() - 86400], |r| r.get::<_, String>(0))?
+    .map(|data| Ok(serde_json::from_str(&data?)?))
+    .collect()
+}
+/// The last look right before an object goes to the Trash.
+fn unreferenced(db: &Connection, remote: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=?1)
+         AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=?1)
+         AND NOT EXISTS(SELECT 1 FROM live_pins WHERE remote=?1)
+         AND EXISTS(SELECT 1 FROM retired WHERE remote=?1)",
+        [remote],
+        |r| r.get(0),
+    )?)
+}
+fn inspect(google: &google::Google, tag: &str, j: &Job) -> Result<Retired> {
+    let Some(m) = google.meta(&j.remote)?.filter(|m| m["trashed"] != true) else {
+        return Ok(Retired::Gone);
+    };
+    let marker = !j.marker.is_empty() && j.remote == j.marker;
+    if m["appProperties"]["catalog"] != tag || !(marker || j.same(&m)) {
+        return Ok(Retired::Foreign);
+    }
+    let size = if marker {
+        m["size"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
+    } else {
+        j.total()
+    };
+    Ok(Retired::Ours(
+        json!({"path":j.path,"dest":j.dest,"remote":j.remote,"size":size,"checksum":j.checksum}),
+    ))
+}
+/// Stops offering an object, so it never blocks the ones behind it.
+fn disown(db: &Connection, remote: &str) -> Result<()> {
+    db.execute("DELETE FROM retired WHERE remote=?", [remote])?;
+    Ok(())
+}
+fn forget(db: &Connection, remote: &str) -> Result<()> {
+    db.execute("DELETE FROM managed WHERE remote=?", [remote])?;
+    disown(db, remote)
+}
+
 /// Preview or apply history pruning (and optional Drive Trash cleanup of retired
 /// objects older than 24h) directly on a device catalog, for headless satellites.
 pub(super) fn retention_cli(
@@ -1076,7 +1086,9 @@ pub(super) fn retention_cli(
             r.get::<_, String>(0)
         })
         .optional()?
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .context("the saved retention settings cannot be read, so nothing was pruned. Save the settings again in the dashboard")?
         .unwrap_or_default();
     let plan = Hub::retention_plan(&db, &prefs)?;
     let snap_count = plan["snapshots"].as_array().map_or(0, Vec::len);
@@ -1100,15 +1112,7 @@ pub(super) fn retention_cli(
         )?;
         tx.commit()?;
     }
-    let retired_rows = db
-        .prepare(
-            "SELECT data FROM retired r WHERE at<=? AND remote NOT IN(SELECT remote FROM live_pins)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_remote=r.remote)
-             AND NOT EXISTS(SELECT 1 FROM jobs WHERE j_marker=r.remote)
-             ORDER BY at,remote LIMIT 100",
-        )?
-        .query_map([now() - 86400], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let retired_rows = retired(&db)?;
     let mut trash_objects = Vec::new();
     let mut trashed = 0usize;
     if trash {
@@ -1116,61 +1120,38 @@ pub(super) fn retention_cli(
         let tag: Option<String> = db
             .query_row("SELECT v FROM meta WHERE k='catalog_tag'", [], |r| r.get(0))
             .optional()?;
-        if let Some(tag) = tag {
-            for data in &retired_rows {
-                let j: Job = serde_json::from_str(data)?;
-                let Some(m) = google.meta(&j.remote)? else {
-                    if apply {
-                        db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
-                    continue;
-                };
-                if m["trashed"] == true {
-                    if apply {
-                        db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
+        for j in tag.iter().flat_map(|_| &retired_rows) {
+            let entry = match inspect(google, tag.as_deref().unwrap_or_default(), j)? {
+                Retired::Ours(entry) => entry,
+                // A preview changes nothing, not even the list.
+                Retired::Gone if apply => {
+                    forget(&db, &j.remote)?;
                     continue;
                 }
-                let is_marker = !j.marker.is_empty() && j.remote == j.marker;
-                if m["appProperties"]["catalog"] != tag || (!is_marker && !j.same(&m)) {
-                    if apply {
-                        db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    }
+                Retired::Foreign if apply => {
+                    disown(&db, &j.remote)?;
                     continue;
                 }
-                let obj_size = if is_marker {
-                    m["size"]
-                        .as_str()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0)
-                } else {
-                    j.total()
-                };
-                let entry = json!({
-                    "path": j.path,
-                    "dest": j.dest,
-                    "remote": j.remote,
-                    "size": obj_size,
-                    "checksum": j.checksum,
-                });
-                if apply {
-                    google.move_to_trash(&j.remote)?;
-                    db.execute("DELETE FROM managed WHERE remote=?", [&j.remote])?;
-                    db.execute("DELETE FROM retired WHERE remote=?", [&j.remote])?;
-                    db.execute(
-                        "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
-                        params![
-                            now(),
-                            "Drive Trash",
-                            format!("Moved reviewed object {} to Trash from CLI", j.remote)
-                        ],
-                    )?;
-                    trashed += 1;
-                }
-                trash_objects.push(entry);
+                Retired::Gone | Retired::Foreign => continue,
+            };
+            if apply {
+                ensure!(
+                    unreferenced(&db, &j.remote)?,
+                    "A reference appeared. Run the command again"
+                );
+                google.move_to_trash(&j.remote)?;
+                forget(&db, &j.remote)?;
+                db.execute(
+                    "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+                    params![
+                        now(),
+                        "Drive Trash",
+                        format!("Moved reviewed object {} to Trash from CLI", j.remote)
+                    ],
+                )?;
+                trashed += 1;
             }
+            trash_objects.push(entry);
         }
     }
     if json_out {
@@ -1212,6 +1193,209 @@ pub(super) fn retention_cli(
         ));
     }
     Ok(lines.join("\n"))
+}
+
+/// How many copies of its catalog a device keeps.
+pub(super) const COPIES: u64 = 3;
+fn copy_path(dir: &std::path::Path, slot: u64) -> PathBuf {
+    dir.join(format!("catalog.bak-{slot}.jtdb"))
+}
+
+/// What the last check of this catalog found wrong, or nothing. Read from the
+/// check's own record, so a Drive check that works does not hide it: it stays
+/// until a full check passes.
+pub(super) fn damage(db: &Connection) -> Result<Option<String>> {
+    for k in ["integrity_full", "integrity"] {
+        let report: Option<String> = db
+            .query_row("SELECT v FROM meta WHERE k=?", [k], |r| r.get(0))
+            .optional()?;
+        let report: Value = report
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        if report["ok"] == false {
+            let detail = report["detail"].as_str().unwrap_or_default();
+            return Ok(Some(
+                if detail.is_empty() {
+                    "a check failed"
+                } else {
+                    detail
+                }
+                .into(),
+            ));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn damage_notice(detail: &str, device: &str) -> String {
+    format!(
+        "Catalog damaged: {detail}. Stop the agent, then run `jalantol drive restore-catalog --device {device}` to see its backup copies."
+    )
+}
+
+/// A copy of the catalog that passed the full check, and the newest snapshot in it.
+struct CatalogCopy {
+    slot: u64,
+    snapshots: i64,
+    newest: i64,
+}
+/// Opens a catalog file, checks every page and reads its newest snapshot. It
+/// only reads, and leaves a write-ahead log beside the file as it is.
+fn inspect_copy(path: &std::path::Path, vault: &[u8; 32]) -> Result<(i64, i64)> {
+    let db = catalog::sealed_db(path, vault)?;
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    catalog::integrity(&db, true)?;
+    Ok(db.query_row(
+        "SELECT count(*),coalesce(max(at),0) FROM ready_snapshots",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Lists the copies of a device's catalog and, with `apply`, puts one back:
+/// the one with the newest snapshot, or `chosen`. The catalog it replaces is
+/// kept beside it. Nothing on Drive changes.
+pub(super) fn restore_catalog_cli(
+    dir: &std::path::Path,
+    vault: &[u8; 32],
+    device: &str,
+    chosen: Option<u64>,
+    apply: bool,
+) -> Result<String> {
+    let cat = dir.join("catalog.jtdb");
+    let side = |suffix: &str| dir.join(format!("catalog.jtdb{suffix}"));
+    ensure!(
+        cat.is_file() || (0..COPIES).any(|n| copy_path(dir, n).is_file()),
+        "unknown device"
+    );
+    let lock = fs::File::create(dir.join("agent.lock"))?;
+    if apply {
+        lock.try_lock()
+            .context("stop the running Drive agent before restoring its catalog")?;
+    }
+    let mut lines = vec![format!("Catalog copies of {device}:")];
+    let mut good = vec![];
+    for slot in 0..COPIES {
+        let path = copy_path(dir, slot);
+        if !path.is_file() {
+            lines.push(format!("  {slot}: none yet"));
+            continue;
+        }
+        match inspect_copy(&path, vault) {
+            Ok((snapshots, newest)) => {
+                lines.push(format!(
+                    "  {slot}: passed the full check, {snapshots} snapshot(s), newest {}",
+                    status::when(newest)
+                ));
+                good.push(CatalogCopy {
+                    slot,
+                    snapshots,
+                    newest,
+                });
+            }
+            Err(e) => lines.push(format!("  {slot}: cannot be used: {e:#}")),
+        }
+    }
+    let best = good.iter().max_by_key(|c| (c.newest, c.snapshots));
+    if !apply {
+        lines.push(match best {
+            Some(c) => format!(
+                "Stop the agent, then put copy {} back with `jalantol drive restore-catalog --device {device} --apply`. Backups made after it stay on Drive, but are not in it.",
+                c.slot
+            ),
+            None => "No copy can be used. Files can still be restored from a recovery kit or with `jalantol drive restore-drive`.".into(),
+        });
+        return Ok(lines.join("\n"));
+    }
+    let pick = match chosen {
+        Some(n) => good
+            .iter()
+            .find(|c| c.slot == n)
+            .with_context(|| format!("copy {n} cannot be used\n{}", lines.join("\n")))?,
+        None => best.with_context(|| format!("no copy can be used\n{}", lines.join("\n")))?,
+    };
+    // Going back loses the newer history, so a good catalog is only replaced
+    // when a copy was named.
+    if chosen.is_none() && cat.is_file() && inspect_copy(&cat, vault).is_ok() {
+        bail!(
+            "the catalog of {device} passes its full check, so nothing was changed. To go back to an older copy anyway, name it with --copy"
+        );
+    }
+    let from = copy_path(dir, pick.slot);
+    let size = |p: &std::path::Path| fs::metadata(p).map_or(0, |m| m.len());
+    let current = ["", "-wal", "-shm"].map(side);
+    let need = size(&from) + current.iter().map(|p| size(p)).sum::<u64>();
+    let free = fs2::available_space(dir)?;
+    ensure!(
+        need <= free,
+        "not enough disk space: {} needed, {} free in {}",
+        crate::client::size(need),
+        crate::client::size(free),
+        dir.display()
+    );
+    // Prepared and checked in full before anything is touched.
+    let mut staged = crate::files::stage(&cat)?;
+    std::io::copy(&mut fs::File::open(&from)?, staged.as_file_mut())?;
+    {
+        let db = catalog::sealed_db(staged.path(), vault)?;
+        db.execute_batch(
+            "DELETE FROM meta WHERE k IN ('integrity','integrity_full','integrity_day','health')",
+        )?;
+        db.execute(
+            "INSERT INTO events(at,op,detail) VALUES(?,?,?)",
+            params![
+                now(),
+                "catalog restored",
+                format!("Copy {} was put back from the command line", pick.slot)
+            ],
+        )?;
+        catalog::integrity(&db, true)?;
+    }
+    // The old catalog is copied aside, with its write-ahead log, before it goes.
+    let mut kept = None;
+    if current.iter().any(|p| p.is_file()) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let aside = dir.join(format!("catalog.damaged-{stamp}.jtdb"));
+        for (path, suffix) in current.iter().zip(["", "-wal", "-shm"]) {
+            if !path.is_file() {
+                continue;
+            }
+            let to = dir.join(format!("catalog.damaged-{stamp}.jtdb{suffix}"));
+            let mut tmp = crate::files::stage(&to)?;
+            std::io::copy(&mut fs::File::open(path)?, tmp.as_file_mut())?;
+            ensure!(!to.exists(), "{} is there already", to.display());
+            catalog::persist_durable(tmp, &to)?;
+        }
+        kept = Some(aside);
+    }
+    // A log left behind would be applied to the restored catalog.
+    for path in &current[1..] {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| {
+                    format!("could not remove {}; close what uses it", path.display())
+                });
+            }
+            _ => {}
+        }
+    }
+    catalog::persist_durable(staged, &cat)?;
+    drop(lock);
+    let mut said = format!(
+        "Put catalog copy {} of {device} back: {} snapshot(s), newest {}.\nBackups made after it are not in it. Their files stay on Drive, and the next backup uploads what it misses again.\nStart the agent: it checks the catalog in full first.",
+        pick.slot,
+        pick.snapshots,
+        status::when(pick.newest)
+    );
+    if let Some(aside) = kept {
+        said.push_str(&format!(
+            "\nThe catalog it replaced is kept as {}.",
+            aside.display()
+        ));
+    }
+    Ok(said)
 }
 
 /// Reclaims unused SQLite pages and truncates the WAL file for an offline device catalog.

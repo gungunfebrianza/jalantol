@@ -334,9 +334,9 @@ el("start").onclick = () => task("Starting the share…", async () => {
   await refresh();
   await loadSharePresets();
 });
-el("stop").onclick = el("lockedStop").onclick = () => {
+el("stop").onclick = el("lockedStop").onclick = async () => {
   // Without a kept key, the next share has a new one: everybody is locked out.
-  if (!current?.keep && !confirm(tr("Stop sharing? The next share gets a new key, so every device that has this one loses access."))) return;
+  if (!current?.keep && !await jtAsk(tr("Stop sharing? The next share gets a new key, so every device that has this one loses access."))) return;
   task("Letting open transfers finish…", async () => {
     await invoke("stop_share");
     await refresh();
@@ -539,10 +539,10 @@ async function checkCliServices() {
   }
 }
 if (el("stopCliService")) {
-  el("stopCliService").onclick = () => {
+  el("stopCliService").onclick = async () => {
     if (!cliServiceName) return;
     const name = cliServiceName;
-    if (!confirm(tr(`Uninstall CLI service "${name}"? Its fixed access key will be removed and remote devices syncing from it will lose access.`))) return;
+    if (!await jtAsk(tr(`Uninstall CLI service "${name}"? Its fixed access key will be removed and remote devices syncing from it will lose access.`))) return;
     task(`Removing CLI service ${name}…`, async () => {
       await invoke("stop_cli_service", { name });
       await checkCliServices();

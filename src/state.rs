@@ -5,7 +5,7 @@
 //! would copy that state, and a copied folder would bring history that is not
 //! its own.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -31,6 +31,45 @@ pub fn base() -> Option<PathBuf> {
                 "jalantol"
             };
             dirs::data_local_dir().map(|d| d.join(app))
+        })
+}
+
+/// Refuses to share a folder through which visitors could reach Jalantol's own
+/// data: service keys, saved access and the Drive sign-in. Names that start
+/// with a dot are never served, which hides that data on Windows and Linux. On
+/// macOS it is in `~/Library/Application Support/jalantol`, so the home folder
+/// cannot be shared there.
+pub fn check_share(root: &Path) -> Result<()> {
+    let own = [base(), dirs::config_dir().map(|d| d.join("jalantol"))];
+    for dir in own.into_iter().flatten() {
+        ensure!(
+            !exposes(root, &real(&dir)),
+            "this folder holds Jalantol's own keys and sign-in ({}), which visitors could then read. Share a folder inside it instead, such as Documents",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// `dir` with links resolved, also when its last folders do not exist yet.
+fn real(dir: &Path) -> PathBuf {
+    for known in dir.ancestors() {
+        if let Ok(path) = known.canonicalize() {
+            return match dir.strip_prefix(known) {
+                Ok(rest) if !rest.as_os_str().is_empty() => path.join(rest),
+                _ => path,
+            };
+        }
+    }
+    dir.to_owned()
+}
+
+/// Whether a share of `root` serves `private` or anything in it.
+fn exposes(root: &Path, private: &Path) -> bool {
+    root.starts_with(private)
+        || private.strip_prefix(root).is_ok_and(|rest| {
+            rest.components()
+                .all(|c| crate::files::validate(&c.as_os_str().to_string_lossy()).is_ok())
         })
 }
 
@@ -114,6 +153,25 @@ pub fn share_uid(root: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_never_reaches_jalantols_own_data() {
+        let home = Path::new("/home/me");
+        // macOS: nothing on the way is hidden.
+        let mac = home.join("Library/Application Support/jalantol");
+        for root in [home, &home.join("Library"), &mac, &mac.join("services")] {
+            assert!(exposes(root, &mac), "{}", root.display());
+        }
+        assert!(!exposes(&home.join("Documents"), &mac));
+        // Linux: hidden below the home folder, but not from inside .local.
+        let linux = home.join(".local/share/jalantol");
+        assert!(!exposes(home, &linux));
+        assert!(exposes(&home.join(".local/share"), &linux));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        assert_eq!(real(&tmp.path().join("new/state")), root.join("new/state"));
+        assert_eq!(real(tmp.path()), root);
+    }
 
     #[test]
     fn state_lives_outside_the_folder_and_ids_last() {

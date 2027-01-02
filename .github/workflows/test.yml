@@ -78,11 +78,27 @@ jobs:
         run: |
           cargo +stable fmt --manifest-path desktop/Cargo.toml --check
           cargo +stable clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
-          cargo +stable test --locked --manifest-path desktop/Cargo.toml
+          JALANTOL_REQUIRE_AGENT=1 cargo +stable test --locked --manifest-path desktop/Cargo.toml
           cargo +stable build --locked --release --manifest-path desktop/Cargo.toml
           ext=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then ext=".exe"; fi
           cp "desktop/target/release/jalantol-desktop$ext" target/release/
+      # The real app, window and tray included: it must still run after 15
+      # seconds. The page tests use a stand-in for it.
+      - name: Start Jalantol desktop
+        if: matrix.os == 'ubuntu-24.04' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            target/release/jalantol-desktop.exe & app=$!
+            sleep 15
+            kill -0 "$app"
+            kill "$app"
+          else
+            code=0
+            HOME=$(mktemp -d) timeout 15 xvfb-run -a dbus-run-session -- target/release/jalantol-desktop || code=$?
+            test "$code" -eq 124
+          fi
       # The release's Mac folder: Jalantol.app with the agent inside, and a link to it.
       - if: runner.os == 'macOS'
         run: |

@@ -14,7 +14,14 @@ impl Hub {
             .config("scrub_report")?
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
         let limits = self.limits(&self.prefs()?);
-        let status = self.config("health")?.unwrap_or_default();
+        let damage = {
+            let db = self.reader()?;
+            reliability::damage(&db)?
+        };
+        let status = match damage {
+            Some(detail) => reliability::damage_notice(&detail, &self.device),
+            None => self.config("health")?.unwrap_or_default(),
+        };
         let source = self.config("last_source")?.unwrap_or_default();
         let audit = self.config("audit_report")?;
         let checked = self.config("last_check")?;
@@ -198,24 +205,16 @@ impl Hub {
             "new_version" => {
                 let mut j = self.version(id)?;
                 let f = scan::open_checked(&self.root, &j.path)?;
-                let m = f.metadata()?;
+                let st = scan::stamp(&f)?;
                 let mut hash = <sha2::Sha256 as sha2::Digest>::new();
                 transfer::hash_reader(&mut &f, &mut hash)?;
                 j.hash = hex::encode(sha2::Digest::finalize(hash));
-                j.size = m.len();
-                j.modified = queue::modified(&m);
+                let still = scan::same_stamp(&st, &scan::stamp(&f)?);
+                j.start_over(st);
                 ensure!(
-                    j.total() <= 5_000_000_000_000 && queue::modified(&f.metadata()?) == j.modified,
+                    still && j.total() <= 5_000_000_000_000,
                     "source too large or changing"
                 );
-                j.remote.clear();
-                j.original_name = None;
-                j.marker.clear();
-                j.parent.clear();
-                j.checksum.clear();
-                j.retries = 0;
-                j.done = 0;
-                j.created = now();
                 ensure!(!self.busy(&j.path, &j.dest)?, "already queued");
                 self.db().execute(
                     "INSERT INTO jobs(data,state) VALUES (?,'queued')",

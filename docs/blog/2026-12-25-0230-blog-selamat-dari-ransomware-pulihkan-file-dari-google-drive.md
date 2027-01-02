@@ -2,7 +2,7 @@
 title: "Selamat dari Ransomware: Mencegah, Menyadari, dan Memulihkan File dari Backup Google Drive"
 date: 2026-12-25 02:30
 author: Tim pengembang Jalantol
-version: Jalantol 0.8.6 (bagian 🆕 untuk tampilan Desktop Sync terbaru di main)
+version: Jalantol 0.8.6 (bagian 🆕 untuk tampilan Desktop Sync terbaru di main, bagian 🔐 untuk versi setelah 0.8.7)
 tags: [tutorial, ransomware, keamanan, google-drive, backup, restore, windows, pemula]
 ---
 
@@ -26,6 +26,8 @@ Yang akan kita bahas:
 - Pencegahan berlapis (3-2-1): mulai dari rem `--max-change` & `.jalantol-trash` di sinkronisasi hingga jebakan token Google 7 hari.
 
 Semua screenshot di artikel ini **asli**: serangan simulasi, backup, peringatan, rem `--max-change`, pemulihan `.jalantol-trash`, dan restore yang benar-benar dijalankan. Di bagian akhir saya jelaskan bagaimana semua screenshot-nya dibuat.
+
+> 🔐 **Diperbarui 2 Januari 2027.** Di versi **setelah 0.8.7** (belum dirilis saat catatan ini ditulis), **Upload anyway** meminta konfirmasi Windows Hello, Touch ID, atau password akunmu. Jadi, program jahat yang berjalan dengan akunmu tidak bisa diam-diam menekan tombol itu sendiri. Penjelasannya ada di [bagian 3](#3-jalantol-menahan-backup-malam-itu), ditandai 🔐. Di 0.8.7 dan sebelumnya, tombol itu langsung bekerja tanpa konfirmasi.
 
 > ⚠️ **Artikel ini bukan pengganti antivirus atau tim keamanan.** Kalau komputer kantor yang kena, laporkan dulu ke tim IT sebelum melakukan apa pun. Mereka mungkin perlu menyimpan bukti.
 
@@ -161,6 +163,8 @@ Beberapa hal penting tentang penahanan ini:
 
 - **Penahanan bertahan.** Jadwal berikutnya akan ditahan lagi selama folder masih terlihat seperti tadi. Kalau kamu sedang liburan seminggu, tujuh malam backup tidak akan menumpuk snapshot teracak.
 - **Upload anyway hanya sekali.** Tombol itu meloloskan **satu** upload berikutnya dari folder itu, dalam satu jam. Setelah itu penjaganya aktif lagi. Dari terminal, `drive holds --device NAMA --allow Archive` melakukan hal yang sama.
+- **🔐 Upload anyway meminta konfirmasimu (setelah 0.8.7).** Jendela Windows Hello, Touch ID, atau password muncul di komputer yang menjalankan dashboard, dan menyebutkan apa yang kamu setujui. Kalau kamu menolak atau tidak menjawab, upload tetap ditahan. Mengubah penjaga sebuah folder ke **Off** juga meminta konfirmasi, begitu pula `drive holds --allow` di terminal. **Kalau jendela ini muncul padahal kamu tidak menekan apa pun, tolak**, lalu ikuti [bagian 4](#4-langkah-pertama-hentikan-jangan-panik).
+- **🔐 Pengecualian untuk server tanpa layar.** Di Linux dan macOS, kalau akunmu tidak sedang login di layar komputer itu (misalnya DGX Spark yang hanya diakses lewat SSH), tidak ada yang bisa ditanya. `drive holds --allow` di sana tetap bekerja tanpa konfirmasi, dan log mencatatnya.
 - **Ada kalanya peringatan ini salah.** Misalnya kamu baru mengonversi semua foto ke format lain, atau memakai aplikasi yang menyimpan ulang semua file sekaligus. Buka beberapa file, dan kalau semuanya baik, **Upload anyway** aman.
 
 > 💡 **Kenapa bukan dihentikan selamanya?** Karena keputusan "ini serangan atau bukan" ada di tanganmu. Jalantol tidak bisa membuka foto dan melihat apakah wajah keluargamu masih ada. Yang bisa ia jamin: tidak ada snapshot teracak yang diam-diam menggeser snapshot bersihmu.
@@ -412,7 +416,7 @@ Setiap folder upload punya pengaturan penjaga sendiri, di bagian bawah pratinjau
 
 - **Normal**: aturan di [bagian 3](#3-jalantol-menahan-backup-malam-itu). Cocok untuk kebanyakan folder.
 - **Strict**: menahan perubahan yang lebih kecil: seperempat folder, satu file yang berubah jenis, satu catatan tebusan. Cocok untuk arsip yang hampir tidak pernah berubah, seperti scan dokumen atau foto lama.
-- **Off**: tidak pernah menahan. Hanya untuk folder yang memang selalu ditulis ulang seluruhnya oleh aplikasi, seperti folder hasil render atau build. Lebih baik lagi, pisahkan folder seperti itu dari dokumen penting.
+- **Off**: tidak pernah menahan. Hanya untuk folder yang memang selalu ditulis ulang seluruhnya oleh aplikasi, seperti folder hasil render atau build. Lebih baik lagi, pisahkan folder seperti itu dari dokumen penting. 🔐 Setelah 0.8.7, memilih **Off** meminta konfirmasi Windows Hello, Touch ID, atau password.
 
 ### 10.4 Buktikan secara rutin bahwa restore berjalan
 
@@ -491,6 +495,7 @@ Backup berversi adalah pertahanan yang kuat, dan penjaga ransomware menambah sat
   - **Trash Google Drive menyimpan file selama 30 hari.** Pulihkan dari Trash sebelum batas itu.
   - **Salinan offline** ([bagian 10.5](#105-simpan-satu-salinan-offline-aturan-3-2-1)) tidak bisa disentuh sama sekali.
   - Setelah serangan, **cabut akses** Jalantol ke Google ([bagian 9](#9-setelah-pulih-bersihkan-dulu-baru-kembalikan)).
+- **🔐 Konfirmasi Upload anyway mempersulit, bukan menjamin.** Ia mencegah program jahat memakai dashboard atau perintah Jalantol untuk meloloskan upload-nya sendiri. Malware yang ditulis khusus untuk Jalantol dan berjalan dengan akunmu masih bisa mencoba mengubah data lokal Jalantol secara langsung. Di server tanpa layar, konfirmasi ini tidak ada.
 - **Penjaga bisa dilewati.** Ransomware yang mengacak kurang dari separuh folder per hari, dan hanya file yang jenisnya selalu terlihat acak (ZIP, video, file yang sudah terenkripsi), bisa lolos dari semua aturan. Folder dengan kurang dari 5 file tidak diperiksa aturan "separuh folder". Pemeriksaan "terlihat terenkripsi" hanya membaca 4 KiB pertama, jadi ransomware yang hanya mengacak bagian tengah file tidak terlihat olehnya. Itu sebabnya riwayat panjang ([bagian 10.2](#102-biarkan-riwayat-panjang)) dan `--timeline` tetap penting.
 - **Penjaga tidak menghentikan ransomware.** Ia hanya mencegah file teracak masuk ke backup. File di laptopmu tetap teracak; yang menyelamatkannya adalah snapshot lama.
 - **Pekerjaan sejak backup bersih terakhir hilang.** Jadwal yang lebih sering memperkecil jendela ini, tetapi tidak menghilangkannya.
@@ -502,6 +507,9 @@ Backup berversi adalah pertahanan yang kuat, dan penjaga ransomware menambah sat
 
 **Upload saya ditahan, padahal saya yang mengubah semua file.**
 Itu wajar setelah, misalnya, mengonversi semua foto atau mengganti nama banyak file sekaligus. Buka beberapa file yang disebutkan; kalau semuanya baik, klik **Upload anyway** di kartu **Upload held** (atau di pratinjau **New upload**). Satu upload berikutnya lolos, lalu penjaganya aktif lagi.
+
+**🔐 Upload anyway gagal dengan `Local OS authorization failed`.**
+Konfirmasinya ditolak, kedaluwarsa, atau tidak tersedia, jadi upload tetap ditahan. Di Windows, pastikan Windows Hello (minimal PIN) sudah diatur di **Settings → Accounts → Sign-in options**. Di Linux dengan desktop, pasang polkit policy Jalantol sekali (lihat [artikel DGX Spark](2026-12-24-2320-blog-cara-install-jalantol-di-dgx-spark.md)). Konfirmasi muncul di layar komputer yang menjalankan dashboard, bukan di HP atau laptop yang membukanya dari jauh. Kalau kamu sedang login di layar komputer itu, `--allow` lewat SSH ditolak.
 
 **Folder hasil render atau build selalu ditahan.**
 Itu wajar: aplikasinya menulis ulang semua file setiap kali. Atur **Ransomware guard** folder itu ke **Off** di dialog **New upload** ([bagian 10.3](#103-anggap-serius-kartu-upload-held-dan-atur-penjaganya-per-folder)), atau pisahkan folder itu dari dokumen penting.
@@ -573,7 +581,7 @@ Kalau backup-mu sehat, tidak perlu. Membayar tidak menjamin kunci dikirim, dan p
 # 4. Komputer tanpa layar (SSH): cek, dan loloskan upload kalau perubahannya milikmu
 .\jalantol.exe drive status --device studio --check
 .\jalantol.exe drive holds --device studio
-.\jalantol.exe drive holds --device studio --allow Archive
+.\jalantol.exe drive holds --device studio --allow Archive   # 🔐 setelah 0.8.7: minta konfirmasi kalau kamu login di layar
 
 # 5. Pencegahan: Recovery -> Test restore, Turn on monthly test restore, Keep a recovery kit on Drive
 #    + hard disk eksternal yang dicabut + kunci di password manager
@@ -592,4 +600,4 @@ Ransomware menakutkan karena membuat kita merasa tidak punya pilihan. Backup ber
 
 ---
 
-*Diperbarui untuk Jalantol 0.8.6 (dengan pratinjau fitur Desktop Sync terbaru yang ditandai 🆕). "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard (`02`–`06`, `10`, `11`) diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell (`01`, `07`–`09`, `13`, `15`) berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) terhadap server Drive simulasi, serta `sync --replace --max-change 30` (kode keluar `5`) dan `trash list`/`trash restore` terhadap share demo lokal di `127.0.0.1` yang ditulis ulang menjadi `100.64.0.10:7433`. Screenshot Aplikasi Desktop (`12`, `14`) diambil dari halaman web asli `setup.html` dan `sync.html` dengan bridge demo. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Skrip pembuat semua screenshot ada di `scripts/docs/ransomware-shots.cjs`.*
+*Diperbarui untuk Jalantol 0.8.6 (dengan pratinjau fitur Desktop Sync terbaru yang ditandai 🆕). "Ransomware" di artikel ini adalah simulasi yang tidak berbahaya: skrip yang mengganti isi file di folder uji dengan data acak dan menulis catatan tebusan palsu. Tidak ada program jahat sungguhan yang dijalankan. Screenshot dashboard (`02`–`06`, `10`, `11`) diambil dari dashboard asli Jalantol (agent, katalog terenkripsi, dan halaman web yang sama) yang dijalankan di lingkungan uji repository dengan **server Google Drive simulasi**, sehingga nama perangkat `studio`, isi folder, angka kapasitas, dan waktunya adalah data demo. Semua langkah benar-benar dijalankan: backup bersih, jadwal harian, serangan simulasi, jadwal yang ditahan (dijalankan lewat **Run now** di tab Schedules alih-alih menunggu jam 01:00), peringatan di pratinjau, Upload anyway, Compare, dialog Restore folder, test restore, dan recovery kit di Drive. Screenshot PowerShell (`01`, `07`–`09`, `13`, `15`) berisi output asli build Windows Jalantol: `drive restore-drive` (`--timeline`, `--compare`, dan restore sungguhan) terhadap server Drive simulasi, serta `sync --replace --max-change 30` (kode keluar `5`) dan `trash list`/`trash restore` terhadap share demo lokal di `127.0.0.1` yang ditulis ulang menjadi `100.64.0.10:7433`. Screenshot Aplikasi Desktop (`12`, `14`) diambil dari halaman web asli `setup.html` dan `sync.html` dengan bridge demo. Di screenshot, folder ditampilkan sebagai `D:\Dokumen Penting` dan `D:\Pulihan`. Di komputer sungguhan, menyimpan kunci dan beberapa tindakan lain meminta konfirmasi Windows Hello, yang tidak muncul di lingkungan uji. Kunci dan alamat di lingkungan uji hanya contoh. Notifikasi desktop dan perintah `drive status`/`drive holds` diuji di test repository, tetapi tidak difoto. Bagian 🔐 juga hanya diuji di test repository dengan jawaban simulasi; jendela konfirmasi aslinya tidak difoto. Skrip pembuat semua screenshot ada di `scripts/docs/ransomware-shots.cjs`.*

@@ -22,6 +22,7 @@ const words = {
   "Largest first": "Terbesar dulu",
   "Include subfolders in search": "Cari juga di subfolder",
   "Cancel": "Batal",
+  "Continue": "Lanjutkan",
   "Retry failed": "Ulangi yang gagal",
   "Select page": "Pilih sehalaman",
   "Clear": "Bersihkan",

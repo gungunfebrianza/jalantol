@@ -154,7 +154,7 @@ impl Hub {
             "info": {
                 "remaining": remaining,
                 "held": attention.held,
-                "health": attention.health,
+                "health": attention.warning(&self.device),
                 "trashed": attention.trashed,
                 "deleted": attention.deleted,
                 "invalid": attention.trashed + attention.deleted + attention.flagged,
@@ -388,8 +388,8 @@ impl Hub {
             _ => bail!("invalid peer request"),
         }
     }
-    fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
-        self.step_up(field(v, "op")?)?;
+    pub(super) fn dashboard(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        self.step_up(security::approval(v)?)?;
         match field(v, "op")? {
             "permissions" => {
                 let device = field(v, "device")?;

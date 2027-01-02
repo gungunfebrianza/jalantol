@@ -47,6 +47,12 @@ pub fn io_error(e: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("retry: {}", e.without_url())
 }
 
+/// A download whose connection broke off. It says nothing about the object:
+/// its length was checked before the first byte.
+pub fn cut_off(e: std::io::Error) -> anyhow::Error {
+    anyhow::anyhow!("retry: the connection to Drive was cut off ({})", e.kind())
+}
+
 /// Seconds a `retry:` error asks the scheduler to wait, from Drive's Retry-After.
 pub fn retry_after(reason: &str) -> Option<i64> {
     reason
@@ -244,7 +250,7 @@ impl Google {
         format!("{}/drive/v3/{path}", self.base)
     }
     fn json(&self, r: RequestBuilder) -> Result<Value> {
-        Ok(valid(self.request(r)?)?.json()?)
+        valid(self.request(r)?)?.json().map_err(io_error)
     }
     pub fn account(&self) -> Result<Value> {
         self.json(self.http.get(self.url("about")).query(&[(

@@ -8,7 +8,26 @@ use std::path::Path;
 /// waits for the agent's writes instead of failing.
 fn catalog(dir: &Path, vault: &[u8; 32]) -> Result<rusqlite::Connection> {
     ensure!(dir.join("catalog.jtdb").is_file(), "unknown device");
-    catalog::Readers::new(dir, vault).exporter()
+    catalog::Readers::new(dir, vault)
+        .exporter()
+        .map_err(|e| point_to_copies(e, dir))
+}
+
+/// Says how to get a catalog back when its file cannot be read as one.
+pub(super) fn point_to_copies(e: anyhow::Error, dir: &Path) -> anyhow::Error {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    let unreadable = e
+        .chain()
+        .filter_map(|c| c.downcast_ref::<rusqlite::Error>())
+        .filter_map(rusqlite::Error::sqlite_error_code)
+        .any(|c| matches!(c, NotADatabase | DatabaseCorrupt));
+    if !unreadable {
+        return e;
+    }
+    let device = dir.file_name().unwrap_or_default().to_string_lossy();
+    anyhow::anyhow!(
+        "{e:#}. If the file is damaged, `jalantol drive restore-catalog --device {device}` shows its backup copies"
+    )
 }
 
 fn holds(db: &rusqlite::Connection) -> Result<Vec<Value>> {
@@ -26,6 +45,9 @@ fn holds(db: &rusqlite::Connection) -> Result<Vec<Value>> {
 pub(super) struct Attention {
     pub review: i64,
     pub held: Vec<Value>,
+    /// What a catalog check found wrong; stays until a full check passes.
+    pub damage: Option<String>,
+    /// Why the last Drive check failed.
     pub health: String,
     pub trashed: i64,
     pub deleted: i64,
@@ -75,6 +97,7 @@ impl Attention {
         Ok(Self {
             review,
             held,
+            damage: reliability::damage(db)?,
             health,
             trashed,
             deleted,
@@ -83,9 +106,17 @@ impl Attention {
             tasks,
         })
     }
+    /// The one warning the dashboard shows: damage comes before a failed Drive check.
+    pub fn warning(&self, device: &str) -> String {
+        match &self.damage {
+            Some(detail) => reliability::damage_notice(detail, device),
+            None => self.health.clone(),
+        }
+    }
     /// How many separate things need a person.
     pub fn count(&self) -> usize {
         self.held.len()
+            + usize::from(self.damage.is_some())
             + usize::from(!self.health.is_empty())
             + usize::from(self.trashed > 0 || self.deleted > 0 || self.flagged > 0)
             + self.failing.len()
@@ -102,7 +133,7 @@ fn place(h: &Value) -> String {
     }
 }
 
-fn when(at: i64) -> String {
+pub(super) fn when(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|t| {
             t.with_timezone(&chrono::Local)
@@ -156,6 +187,7 @@ pub fn status_with(
     let Attention {
         review,
         held,
+        damage,
         health,
         trashed,
         deleted,
@@ -221,6 +253,9 @@ pub fn status_with(
             };
             say!("    #{id} {label} ({rule}) · {suffix}");
         }
+    }
+    if let Some(detail) = &damage {
+        say!("  Catalog damaged: {detail}");
     }
     if !health.is_empty() {
         say!("  Last Drive check failed: {health}");
@@ -320,6 +355,11 @@ pub fn status_with(
             todo.push(format!("mTLS certificate '{}' {state}: {action}", c.name));
         }
     }
+    if damage.is_some() {
+        todo.push(format!(
+            "the catalog is damaged: stop the agent, then `jalantol drive restore-catalog --device {device}` shows its backup copies"
+        ));
+    }
     if !health.is_empty() {
         todo.push(
             "Drive could not be checked: reconnect in the dashboard if the sign-in expired".into(),
@@ -361,6 +401,7 @@ pub fn status_with(
             "trashed_outside": trashed,
             "deleted_outside": deleted,
             "flagged": flagged,
+            "catalog_damage": damage,
             "health_error": if health.is_empty() { Value::Null } else { Value::String(health) },
             "failing_schedules": failing
                 .iter()
@@ -397,7 +438,8 @@ pub fn status_with(
     Ok((out.trim_end().to_owned(), todo_count))
 }
 
-/// Lists held uploads, or lets one through once, as Upload anyway does: the
+/// Lists held uploads, or lets one through once after approval at this
+/// computer, as Upload anyway does: the
 /// next upload of that folder within an hour is not held, and its schedule
 /// runs within a minute.
 #[cfg(test)]
@@ -450,6 +492,7 @@ pub fn holds_command_with(
                 if source.is_empty() { String::new() } else { format!(" / {source}") }
             )
         })?;
+    let how = security::approve_release()?;
     let t = now();
     db.execute(
         "INSERT OR REPLACE INTO meta VALUES(?,?)",
@@ -467,7 +510,7 @@ pub fn holds_command_with(
         params![
             t,
             "guard",
-            format!("Upload anyway chosen for {dest} {source} from the command line")
+            format!("Upload anyway chosen for {dest} {source} from the command line{how}")
         ],
     )?;
     Ok(format!(

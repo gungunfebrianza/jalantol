@@ -258,12 +258,25 @@ pub enum Action {
         #[arg(long)]
         device: String,
     },
+    /// List the verified backup copies of a device's catalog, or put one back.
+    RestoreCatalog {
+        #[arg(long)]
+        device: String,
+        /// Put this copy back (0 to 2, as listed) instead of the one with the
+        /// newest snapshot.
+        #[arg(long, value_name = "N", requires = "apply", value_parser = clap::value_parser!(u64).range(0..3))]
+        copy: Option<u64>,
+        /// Put a copy back. The agent must be stopped; the catalog it replaces is kept.
+        #[arg(long)]
+        apply: bool,
+    },
     /// List uploads the ransomware guard is holding, or let one through once.
     Holds {
         #[arg(long)]
         device: String,
         /// The held upload's destination folder (as listed) to upload anyway,
-        /// once, within the next hour.
+        /// once, within the next hour. Asks for your sign-in (Windows Hello,
+        /// Touch ID or polkit) unless nobody is signed in at a screen.
         #[arg(long, value_name = "DEST")]
         allow: Option<String>,
         /// The held upload's source folder, when it is not the entire source.
@@ -1222,6 +1235,25 @@ pub fn run(action: Action) -> Result<()> {
             );
             return Ok(());
         }
+        Action::RestoreCatalog {
+            device,
+            copy,
+            apply,
+        } => {
+            validate_device(&device)?;
+            let vault = auth::vault(false)?;
+            println!(
+                "{}",
+                reliability::restore_catalog_cli(
+                    &base.join(&device),
+                    &vault,
+                    &device,
+                    copy,
+                    apply
+                )?
+            );
+            return Ok(());
+        }
         Action::Holds {
             device,
             allow,
@@ -1366,13 +1398,18 @@ pub fn run(action: Action) -> Result<()> {
     } else {
         None
     };
-    let account = google.account()?;
+    // The desktop app starts its agent again by itself; here nobody would.
+    let account = if desktop_child {
+        google.account()?
+    } else {
+        wait_for_account(&google, Duration::from_secs(5))?
+    };
     ensure!(
         account["user"]["permissionId"].is_string(),
         "Drive account ID unavailable"
     );
     let hub = Arc::new(Hub {
-        db: Mutex::new(catalog::open(&dir, &vault)?),
+        db: Mutex::new(catalog::open(&dir, &vault).map_err(|e| status::point_to_copies(e, &dir))?),
         readers: catalog::Readers::new(&dir, &vault),
         google,
         account: Mutex::new(account),
@@ -1522,4 +1559,24 @@ pub fn run(action: Action) -> Result<()> {
             }
         }
     })
+}
+
+/// The Google account, once Drive can be reached: at sign-in the network is
+/// often not there yet. Nothing is backed up before the account is known, and
+/// an expired sign-in still ends the start at once.
+fn wait_for_account(google: &google::Google, first: Duration) -> Result<Value> {
+    let mut wait = first;
+    loop {
+        match google.account() {
+            Err(e) if google::fault(&e.to_string()) == google::Fault::Transient => {
+                eprintln!(
+                    "Waiting for Google Drive ({e}). Trying again in {} seconds.",
+                    wait.as_secs()
+                );
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(300));
+            }
+            done => return done,
+        }
+    }
 }

@@ -206,7 +206,7 @@ const { createInterface } = require("node:readline");
     desktop.on("pageerror",e=>errors.push(e.message));
     await desktop.route("**/*", async route => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      if (!/^((setup|share|sync|send)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|(storage|qr|sound|theme|lang|lang-drive)\.js)$/.test(name)) return route.abort();
+      if (!/^((setup|share|sync|send)\.(html|js|css)|index\.html|(drive|workspace)\.(js|css)|(tokens|components)\.css|(storage|qr|sound|theme|ask|lang|lang-drive)\.js)$/.test(name)) return route.abort();
       await route.fulfill({path:"web/drive/"+name});
     });
     let signedIn=false, spoken=null, hashing=false, hashed=null, picked=[], sent=null, sends=[], answered=null, synced=[{host:"spark",folder:"/home/me/Read",interval:"1 hour",every_seconds:3600,watch:true,state:"",last_sync:"exit code 3 (access key refused) at 2026-12-30 10:00:00: Invalid access key"}], copied=[], page2="", menuOn=false, desk={offers:[],received:[],alerts:[]}, grants=[], port=0, locked=false, startup=false, sharing=null, opened=false, openedUrl="", saved=null, stored=false, pairStored=false, restores=0, stopRestore=null, cliServices=[], stoppedCli="";
@@ -391,10 +391,25 @@ const { createInterface } = require("node:readline");
       }
     });
     await desktop.addInitScript(()=>{
-      window.__TAURI__={core:{invoke:window.invoke},webview:{getCurrentWebview:()=>({
+      // As in the real app: the dialog plugin's confirm answers later, and
+      // without its permission it asks nothing. Pages must not rely on it.
+      window.confirm=async()=>{throw Error("dialog.message not allowed");};
+      window.emit=payload=>(window.heard||[]).forEach(f=>f({payload}));
+      window.__TAURI__={core:{invoke:window.invoke},event:{listen:async(name,f)=>{
+        if(name==="jalantol:status")(window.heard||=[]).push(f);
+        return ()=>{window.heard=window.heard.filter(x=>x!==f);};
+      }},webview:{getCurrentWebview:()=>({
         onDragDropEvent:cb=>{window.drop=cb;}
       })}};
     });
+    // Answers the question a page asks before something risky. Cancel has the
+    // focus, so a stray Enter never goes ahead.
+    const answer = async yes => {
+      await desktop.waitForSelector("dialog.ask[open]");
+      assert.equal(await desktop.evaluate(() => document.activeElement.className), "cancel");
+      await desktop.click(yes ? "dialog.ask .primary" : "dialog.ask .cancel");
+      await desktop.waitForSelector("dialog.ask", { state: "detached" });
+    };
     await desktop.goto("http://desktop.test/setup.html");
     await desktop.waitForSelector("#sign:enabled");
     await desktop.screenshot({path:"target/readme/setup.png",fullPage:true});
@@ -435,8 +450,19 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.inputValue("#pairKey"), "");
     assert.equal(await desktop.inputValue("#pairPeer"), "");
     await desktop.fill("#pairPeer", "spark");
-    desktop.once("dialog", d => d.accept());
     await desktop.click("#forgetPair");
+    await answer(false);
+    await desktop.waitForSelector("#forgetPair:enabled");
+    assert(pairStored);
+    // Escape, or the app locking itself, is a no as well.
+    await desktop.click("#forgetPair");
+    await desktop.waitForSelector("dialog.ask[open]");
+    await desktop.keyboard.press("Escape");
+    await desktop.waitForSelector("#forgetPair:enabled");
+    assert(pairStored);
+    await desktop.fill("#pairPeer", "spark");
+    await desktop.click("#forgetPair");
+    await answer(true);
     await desktop.waitForFunction(() => !document.getElementById("keyStatus").textContent.includes("Pairing key (spark)"));
     assert.equal(await desktop.inputValue("#pairPeer"), "");
     // A recovery kit restores a chosen snapshot into a new folder.
@@ -454,6 +480,19 @@ const { createInterface } = require("node:readline");
     await desktop.click("#chooseKitInto");
     // A running restore shows progress and can be stopped.
     await desktop.click("#runKit");
+    await desktop.getByText(/Restored 3 of 11 files/).waitFor();
+    // The app locks itself meanwhile: the restore goes on, and after Unlock
+    // the same page shows its progress and can still stop it.
+    locked = true;
+    await desktop.evaluate(() => window.emit({ locked: true }));
+    await desktop.waitForSelector("#fromKit[hidden]", { state: "attached" });
+    assert.equal(await desktop.textContent("#kitProgress"), "");
+    assert.equal(await desktop.textContent("#open"), "Unlock");
+    await desktop.click("#open");
+    await desktop.waitForSelector("#fromKit:not([hidden])");
+    assert(!locked);
+    assert(desktop.url().endsWith("/setup.html"));
+    assert.equal(restores, 1);
     await desktop.getByText(/Restored 3 of 11 files/).waitFor();
     await desktop.click("#cancelKit");
     await desktop.getByText(/Restore stopped/).waitFor();
@@ -557,8 +596,11 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.inputValue("#link"), "");
     assert(!(await desktop.content()).includes("ab".repeat(24)));
     // Stopping asks first: the key may not be kept, which locks everyone out.
-    desktop.once("dialog", d => d.accept());
     await desktop.click("#lockedStop");
+    await answer(false);
+    assert(sharing);
+    await desktop.click("#lockedStop");
+    await answer(true);
     await desktop.waitForSelector("#lockedStop[hidden]", {state:"attached"});
     assert(!sharing);
     await desktop.click("#unlock");
@@ -576,11 +618,11 @@ const { createInterface } = require("node:readline");
     assert.equal(await desktop.inputValue("#folder"), "/shared");
     assert(await desktop.isChecked("#write"));
     await desktop.waitForSelector("#serviceNotice:not([hidden])");
-    desktop.once("dialog", d => d.dismiss());
     await desktop.click("#stopCliService");
+    await answer(false);
     assert.equal(stoppedCli, "");
-    desktop.once("dialog", d => d.accept());
     await desktop.click("#stopCliService");
+    await answer(true);
     await desktop.waitForSelector("#serviceNotice[hidden]", {state:"attached"});
     assert.equal(stoppedCli, "share");
     // Sync a folder: save the key, preview, a long sync stopped from the
@@ -660,8 +702,13 @@ const { createInterface } = require("node:readline");
     await desktop.click("#trashBox summary");
     await desktop.click("#checkTrash");
     await desktop.waitForSelector("#trashActions button");
-    desktop.once("dialog", d => d.accept());
     await desktop.click("#trashActions button");
+    await desktop.waitForSelector("dialog.ask[open]");
+    await desktop.evaluate(() => window.emit({ locked: true }));
+    await desktop.waitForSelector("dialog.ask", { state: "detached" });
+    await desktop.evaluate(() => window.emit({ locked: false }));
+    await desktop.click("#trashActions button");
+    await answer(true);
     await desktop.getByText(/Restored 1 file from the trash of 2026-12-25/).waitFor();
     await desktop.waitForSelector("#trashList li button");
     await desktop.click("#trashList li button");

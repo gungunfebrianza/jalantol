@@ -2039,6 +2039,8 @@ impl Peer {
             let computed = hex::encode(digest.finalize());
             if let Some(hash) = claimed.as_deref() {
                 ensure!(computed == hash, "source changed during transfer");
+            } else {
+                self.check_received(path, &computed)?;
             }
             return Ok(());
         }
@@ -2254,8 +2256,24 @@ impl Peer {
         let computed = hex::encode(digest.finalize());
         if let Some(hash) = expected.or(claimed.as_deref()) {
             ensure!(computed == hash, "source changed during transfer");
+        } else {
+            self.check_received(path, &computed)?;
         }
         finish(tmp, dest, old, rel, cache, Some(&computed))
+    }
+
+    /// A host sends a very large file without its hash in front, and knows it
+    /// once the file went out: asks for it then. A host that cannot say (one
+    /// that stopped after this download, say) leaves only the size checked,
+    /// which is said and does not throw the download away.
+    fn check_received(&self, path: &str, computed: &str) -> Result<()> {
+        match self.remote_sha256(path) {
+            Ok(Some(hash)) => ensure!(computed == hash, "source changed during transfer"),
+            Ok(None) | Err(_) => eprintln!(
+                "Warning: only the size of {path} was checked, because the host gave no SHA-256 for it"
+            ),
+        }
+        Ok(())
     }
 
     /// Download into `.jalantol-<hash16>.part` beside the target, continuing a
@@ -2666,7 +2684,7 @@ impl Peer {
             return Ok(Some(hash.to_owned()));
         }
         let features = self.learn(&resp);
-        // Files larger than HASH_ON_DEMAND (64 MiB) that are not yet cached omit
+        // Files larger than HASH_ON_DEMAND (1 GiB) that are not yet cached omit
         // `x-jalantol-sha256` on HEAD; ask `/chunks` to hash just this file when
         // supported, or fall back to listing its parent folder on legacy hosts.
         if features.delta {

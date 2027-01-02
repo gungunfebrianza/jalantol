@@ -741,9 +741,10 @@ fn linux_uninstall(name: &str, keep_key: bool) -> Result<()> {
     let p = paths(name)?;
     let service = format!("jalantol-{name}");
     ensure!(p.unit.exists(), "no service named {name}");
-    let _ = run("systemctl", &["--user", "disable", "--now", &service]);
+    // While systemd cannot be asked, the share would go on without its unit.
+    run("systemctl", &["--user", "disable", "--now", &service])?;
     fs::remove_file(&p.unit)?;
-    run("systemctl", &["--user", "daemon-reload"])?;
+    let _ = run("systemctl", &["--user", "daemon-reload"]);
     if !keep_key {
         let _ = fs::remove_file(&p.env);
     }
@@ -782,6 +783,7 @@ pub fn install(
     if mode.drop_only {
         crate::access::check_inbox(&folder)?;
     }
+    crate::state::check_share(&folder)?;
     let exe = std::env::current_exe()?.canonicalize()?;
     if cfg!(target_os = "linux") {
         return linux_install(&folder, name, mode, port, bind, rotate, &exe);
@@ -858,13 +860,11 @@ pub fn status(name: &str, show_key: bool, json_out: bool) -> Result<()> {
         })?;
     let (service_label, state) = if cfg!(windows) {
         let task = task_name(name);
-        let text =
-            crate::schedule::schtasks(&["/Query", "/TN", &task, "/FO", "LIST"]).unwrap_or_default();
-        let state = text
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("Status:"))
-            .map_or("missing from Task Scheduler (install it again)", str::trim)
-            .to_owned();
+        let state = match crate::schedule::task_info(&task) {
+            Ok(Some(t)) => t.state,
+            Ok(None) => "missing from Task Scheduler (install it again)".into(),
+            Err(e) => format!("unknown ({e:#})"),
+        };
         (format!("{task} (Task Scheduler)"), state)
     } else {
         let label = label(name);
@@ -1016,14 +1016,12 @@ pub fn uninstall(name: &str, keep_key: bool) -> Result<()> {
         let task = task_name(name);
         let _ = crate::schedule::schtasks(&["/End", "/TN", &task]);
         stop_windows_share(&f.key);
-        let _ = crate::schedule::schtasks(&["/Delete", "/TN", &task, "/F"]);
-        crate::schedule::remove_empty_folder();
+        // Kept until the task is gone, so the command can be run again.
+        crate::schedule::remove_task(&task)?;
         task
     } else {
         let label = label(name);
-        let target = format!("{}/{label}", crate::schedule::unix::domain());
-        let _ = crate::schedule::unix::run("launchctl", &["bootout", &target]);
-        let _ = fs::remove_file(crate::schedule::unix::plist_path(&label)?);
+        crate::schedule::unix::remove_agent(&label)?;
         label
     };
     let _ = fs::remove_file(&f.about);

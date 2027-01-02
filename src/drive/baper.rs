@@ -33,9 +33,9 @@ impl Hub {
                 let db = self.db();
                 // Only transient errors exhausted by the ordinary retry loop may restart.
                 // Respect explicit holds, cancellations and integrity failures.
-                db.execute("UPDATE jobs SET state='queued',next=0,error='',data=json_set(data,'$.retries',0)
-                    WHERE state='review' AND hold=0 AND error LIKE 'retry:%' AND next<=?
-                    AND json_extract(data,'$.path') GLOB ? AND json_extract(data,'$.dest')=(SELECT dest FROM snapshots WHERE id=?)",
+                db.execute(&format!("UPDATE jobs SET state='queued',next=0,error='',data=json_set(data,'$.retries',0)
+                    WHERE state='review' AND hold=0 AND {} AND next<=?
+                    AND json_extract(data,'$.path') GLOB ? AND json_extract(data,'$.dest')=(SELECT dest FROM snapshots WHERE id=?)", queue::GAVE_UP),
                     params![now()-3600, format!("{prefix}*"), snap])?;
                 if !db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM ready_snapshots WHERE id=?)",

@@ -221,7 +221,7 @@ for(const [name,id,btn] of [["backup","backupKey","storeBackup"],["recovery","re
       // A different stored key, or not the key this computer's backups use.
       const why=String(e);
       if(!why.includes("--replace"))throw e;
-      if(!confirm(tr(why.replace(/\.? ?(Add --replace|Check it in your password manager, or add --replace).*$/,"."))+"\n\n"+tr("Store this key anyway?")))return;
+      if(!await jtAsk(tr(why.replace(/\.? ?(Add --replace|Check it in your password manager, or add --replace).*$/,"."))+"\n\n"+tr("Store this key anyway?")))return;
       done=await invoke("store_key",payload(true));
     }
     clearTimeout(genMaskTimer);
@@ -235,7 +235,7 @@ for(const [name,id,btn] of [["backup","backupKey","storeBackup"],["recovery","re
 el("forgetPair").onclick=()=>task("Authenticate to remove the pairing key…",async()=>{
   const peer=el("pairPeer").value.trim();
   const label=peer?"the stored pairing key for "+peer:"the stored shared pairing key";
-  if(!confirm(tr("Remove "+label+" from this computer?")))return;
+  if(!await jtAsk(tr("Remove "+label+" from this computer?")))return;
   const done=await invoke("forget_key",peer?{name:"pair",peer}:{name:"pair"});
   el("pairKey").value="";
   el("pairPeer").value="";
@@ -397,6 +397,31 @@ if (el("copyReport")) {
   };
 }
 let activeRestoreTimer = null, lastDriveRestoreFolder = "";
+// A restore goes on while the app is locked. Unlocking then stays on this page,
+// where its progress, Stop and result are, instead of opening the dashboard.
+let lockedRestore = false;
+function restoreLocked() {
+  lockedRestore = true;
+  el("running").hidden = false;
+  el("agentStatus").textContent = "Jalantol is locked. The restore goes on. Unlock to follow or stop it.";
+  el("open").textContent = "Unlock";
+  el("open").disabled = false;
+}
+async function unlockRestore() {
+  el("open").disabled = true;
+  el("message").textContent = "Waiting for this computer's sign-in…";
+  try { await invoke("unlock"); }
+  catch (e) { el("message").textContent = String(e); return; }
+  finally { el("open").disabled = false; }
+  lockedRestore = false;
+  el("message").textContent = "";
+  el("open").textContent = "Open dashboard →";
+  el("open").disabled = busy;
+  el("agentStatus").textContent = state?.port ? "The agent is running on port " + state.port + "." : "";
+  el("running").hidden = !state?.port;
+  el("setup").hidden = !!state?.port;
+  el("fromKit").hidden = el("fromDrive").hidden = false;
+}
 if (el("testBackup")) {
   el("testBackup").onclick = () => task("Checking backup key against this computer's backups…", async () => {
     const res = await invoke("test_backup_key", { key: el("backupKey")?.value || "" });
@@ -536,7 +561,7 @@ async function start(){
   location.replace("index.html");
 }
 el("start").onclick=()=>task("",start);
-el("open").onclick=()=>task("Checking keyring…",async()=>{await invoke("unlock");location.replace("index.html");});
+el("open").onclick=()=>lockedRestore?unlockRestore():task("Checking keyring…",async()=>{await invoke("unlock");location.replace("index.html");});
 el("recheck").onclick=()=>task("Checking…",()=>inspect());
 for(const id of ["startup","launch"])el(id).onchange=()=>task("",async()=>{
   try{await invoke("startup",{enable:el(id).checked});}finally{await inspect();}
@@ -582,7 +607,8 @@ trackUnlisten(window.__TAURI__?.event?.listen?.("jalantol:status", ({ payload })
     if (el("fromKit")) el("fromKit").hidden = true;
     if (el("fromDrive")) el("fromDrive").hidden = true;
     for (const id of ["kitProgress","driveProgress","kitResult","driveRestoreResult","folderWarn","missing"]) { if (el(id)) el(id).textContent = ""; }
-    if (!busy) inspect().catch(() => {});
+    if (activeRestoreTimer) restoreLocked();
+    else if (!busy && !lockedRestore) inspect().catch(() => {});
   }
 }));
 task("",async()=>{await inspect(true);await keyStatus();});
