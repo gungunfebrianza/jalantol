@@ -565,6 +565,126 @@ fn downloads_carry_digests_and_ranges() {
     assert_eq!(head.headers()["x-jalantol-sha256"], hash.as_str());
 }
 
+/// A host file too large to read twice, by the limit the tests set.
+fn large_file(host: &Path) -> Vec<u8> {
+    let data = noise(3_000_000, 11);
+    fs::write(host.join("big.bin"), &data).unwrap();
+    // A hash is only remembered for a file that has settled.
+    fs::File::options()
+        .write(true)
+        .open(host.join("big.bin"))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    data
+}
+
+#[test]
+fn large_downloads_are_hashed_on_the_way_and_checked() {
+    let host = tempdir().unwrap();
+    let out = tempdir().unwrap();
+    let data = large_file(host.path());
+    let s = Server::start_with(host.path(), false, &[("JALANTOL_HASH_FIRST_MAX", "1000")]);
+    let c = client();
+    let url = format!("{}/file?path=big.bin", s.1);
+    let hash_now = || {
+        let head = c.head(&url).bearer_auth(KEY).send().unwrap();
+        head.headers()
+            .get("x-jalantol-sha256")
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    // Not hashed first, and a part of it says nothing about the whole.
+    assert_eq!(hash_now(), None);
+    let part = c
+        .get(&url)
+        .bearer_auth(KEY)
+        .header("range", "bytes=0-99")
+        .send()
+        .unwrap();
+    assert_eq!(part.bytes().unwrap().len(), 100);
+    assert_eq!(hash_now(), None);
+    let done = s.command(out.path(), "get", &["big.bin"]).output().unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    assert!(!said.contains("only the size"), "{said}");
+    assert_eq!(fs::read(out.path().join("big.bin")).unwrap(), data);
+    // The next download starts with the hash, so it can also resume.
+    assert_eq!(hash_now(), Some(sha(&data)));
+}
+
+/// A host that sends "hello" without a hash and answers `after` when asked
+/// for the hash once the file went out.
+fn host_without_a_hash(after: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let mut sent = false;
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut first = String::new();
+            let mut lines = BufReader::new(socket.try_clone().unwrap());
+            lines.read_line(&mut first).unwrap();
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let file = first.contains(" /file");
+            let (status, extra, body) = if first.starts_with("GET") && file {
+                sent = true;
+                ("200 OK", "Content-Length: 5\r\n", "hello")
+            } else if file && sent {
+                (
+                    after.split_once('|').unwrap().0,
+                    after.split_once('|').unwrap().1,
+                    "",
+                )
+            } else if file {
+                ("200 OK", "Content-Length: 5\r\n", "")
+            } else {
+                ("404 Not Found", "Content-Length: 0\r\n", "")
+            };
+            let _ = write!(
+                socket,
+                "HTTP/1.1 {status}\r\n{extra}Connection: close\r\n\r\n{body}"
+            );
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_download_without_a_hash_is_checked_afterwards() {
+    let get = |addr: &str, dir: &Path| {
+        Command::new(BIN)
+            .env("JALANTOL_TOKEN", KEY)
+            .env("JALANTOL_STATE_DIR", state())
+            .env("JALANTOL_PATIENCE", "1")
+            .current_dir(dir)
+            .args(["get", addr, "big.bin"])
+            .output()
+            .unwrap()
+    };
+    // Other bytes than the host has: refused, and nothing is left behind.
+    let wrong = "200 OK|Content-Length: 5\r\nx-jalantol-sha256: 00000000000000000000000000000000\
+                 00000000000000000000000000000000\r\n";
+    let out = tempdir().unwrap();
+    let done = get(&host_without_a_hash(wrong), out.path());
+    let said = String::from_utf8_lossy(&done.stderr).into_owned();
+    assert!(!done.status.success(), "{said}");
+    assert!(said.contains("source changed during transfer"), "{said}");
+    assert!(!out.path().join("big.bin").exists());
+    // A host that cannot say keeps the download, and says what was checked.
+    let gone = "403 Forbidden|Content-Length: 0\r\n";
+    let done = get(&host_without_a_hash(gone), out.path());
+    let said = String::from_utf8_lossy(&done.stderr).into_owned();
+    assert!(done.status.success(), "{said}");
+    assert!(
+        said.contains("only the size of big.bin was checked"),
+        "{said}"
+    );
+    assert_eq!(fs::read(out.path().join("big.bin")).unwrap(), b"hello");
+}
+
 #[test]
 fn interrupted_downloads_resume_from_part_files() {
     let host = tempdir().unwrap();

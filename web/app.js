@@ -3215,22 +3215,25 @@ function scheduleHashWorkerIdle() {
   }, 30000);
 }
 function digest(file, progress) {
-  if (!globalThis.Worker) return Promise.resolve(null);
+  // Never sent unchecked: without a hash the host could only compare the size.
+  const unchecked = () => new Error('This browser could not check the file, so it was not sent. Try again.');
+  if (!globalThis.Worker) return Promise.reject(unchecked());
   clearTimeout(hashWorkerIdle);
   hashWorkerIdle = null;
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const worker = hashWorker || (hashWorker = new Worker('/hash-worker.js'));
     let done = false;
-    const finish = (hash, kill = false) => {
+    const finish = (hash, kill = false, failed = !hash) => {
       if (done) return;
       done = true;
       stopHashing = null;
       worker.onmessage = worker.onerror = null;
       if (kill) { worker.terminate(); hashWorker = null; }
       else scheduleHashWorkerIdle();
-      resolve(hash);
+      if (failed) reject(unchecked());
+      else resolve(hash);
     };
-    stopHashing = () => finish(null, true);
+    stopHashing = () => finish(null, true, false);
     worker.onmessage = ({data}) => 'done' in data ? progress(data.done / file.size) : finish(data.hash);
     worker.onerror = () => finish(null, true);
     worker.postMessage(file);
